@@ -1,9 +1,12 @@
 import java.util.Properties
 
 pluginManagement {
+    // 镜像地址定义在 gradle.properties 的 mavenCentralMirrorUrl，插件与依赖两处共用。
+    val mavenCentralMirrorUrl: String by settings
     repositories {
         maven("https://api.xposed.info/")
         google()
+        maven(mavenCentralMirrorUrl)
         mavenCentral()
         gradlePluginPortal()
     }
@@ -14,8 +17,10 @@ plugins {
 
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    val mavenCentralMirrorUrl: String by settings
     repositories {
         google()
+        maven(mavenCentralMirrorUrl)
         mavenCentral()
         maven { url = uri("https://jitpack.io") }
         maven { url = uri("https://s01.oss.sonatype.org/content/repositories/releases/") }
