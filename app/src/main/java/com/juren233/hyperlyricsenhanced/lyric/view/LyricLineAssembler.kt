@@ -9,6 +9,7 @@ package com.juren233.hyperlyricsenhanced.lyric.view
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricLine
+import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.ILyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.IRichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
 
@@ -16,6 +17,10 @@ internal const val METADATA_NEXT_LINE_PREVIEW = "nextLinePreview"
 internal const val METADATA_NEXT_LINE_PREVIEW_ALIGNED_RIGHT = "nextLinePreviewAlignedRight"
 internal const val METADATA_NEXT_LINE_PREVIEW_CENTERED = "nextLinePreviewCentered"
 internal const val METADATA_NEXT_LINE_RIGHT_TEXT = "nextLineRightText"
+internal const val METADATA_STATIC_CONTENT = "staticContent"
+
+internal fun ILyricLine?.isStaticContent(): Boolean =
+    this?.metadata?.getBoolean(METADATA_STATIC_CONTENT) == true
 
 internal fun shouldHandoffRightPreview(previewText: String?, incomingText: String?, lineAdvanced: Boolean): Boolean =
     lineAdvanced && !previewText.isNullOrBlank() && previewText == incomingText
@@ -135,13 +140,16 @@ internal class LyricLineAssembler(
     fun buildMain(source: IRichLyricLine?): MainResult {
         if (source == null) return MainResult(LyricLine(), false)
 
-        val hasOriginalWords = !source.words.isNullOrEmpty()
-        val shouldGen = enableRelativeProgress && source.isTitleLine().not()
-        val words = if (shouldGen) {
-            wordBuilder.build(source, source.text, source.words)
-        } else source.words
+        val staticContent = source.isStaticContent()
+        val hasOriginalWords = !staticContent && !source.words.isNullOrEmpty()
+        val shouldGen = !staticContent && enableRelativeProgress && source.isTitleLine().not()
+        val words = when {
+            staticContent -> emptyList()
+            shouldGen -> wordBuilder.build(source, source.text, source.words)
+            else -> source.words
+        }
 
-        val generated = !hasOriginalWords && words !== source.words
+        val generated = !staticContent && !hasOriginalWords && words !== source.words
         val line = LyricLine(
             begin = source.begin, end = source.end, duration = source.duration,
             isAlignedRight = source.isAlignedRight, metadata = source.metadata,
@@ -161,6 +169,7 @@ internal class LyricLineAssembler(
         if (source == null) return SecondaryResult(LyricLine(), false, false, false)
 
         var generated = false
+        val isStaticContent = source.isStaticContent()
         val isNextLinePreview = source.metadata?.getBoolean(METADATA_NEXT_LINE_PREVIEW) == true
         val line = LyricLine().apply {
             begin = source.begin; end = source.end; duration = source.duration
@@ -197,38 +206,61 @@ internal class LyricLineAssembler(
             when {
                 hasSecondary -> {
                     text = source.secondary
-                    if (isNextLinePreview) {
-                        // 下一句只是预览文本，不能继承当前行时间轴或生成相对时间轴。
-                        words = emptyList()
-                        metadata = lyricMetadataOf(METADATA_NEXT_LINE_PREVIEW to "true")
-                    } else {
-                        words = if (secondaryTextUnitProgress) {
-                            wordBuilder.buildByTextUnit(source, source.secondary, source.secondaryWords)
-                        } else {
-                            wordBuilder.build(source, source.secondary, source.secondaryWords)
+                    when {
+                        isStaticContent -> {
+                            words = emptyList()
+                            metadata = source.metadata
                         }
-                        generated = words !== source.secondaryWords
+                        isNextLinePreview -> {
+                            // 下一句只是预览文本，不能继承当前行时间轴或生成相对时间轴。
+                            words = emptyList()
+                            metadata = lyricMetadataOf(METADATA_NEXT_LINE_PREVIEW to "true")
+                        }
+                        else -> {
+                            words = if (secondaryTextUnitProgress) {
+                                wordBuilder.buildByTextUnit(source, source.secondary, source.secondaryWords)
+                            } else {
+                                wordBuilder.build(source, source.secondary, source.secondaryWords)
+                            }
+                            generated = words !== source.secondaryWords
+                        }
                     }
                 }
                 effectiveSecondary == SecondaryChoice.Translation -> {
                     text = source.translation
-                    words = if (secondaryTextUnitProgress) {
-                        wordBuilder.buildByTextUnit(source, source.translation, source.translationWords)
+                    if (isStaticContent) {
+                        words = emptyList()
+                        metadata = lyricMetadataOf(
+                            "translation" to "true",
+                            METADATA_STATIC_CONTENT to "true",
+                        )
                     } else {
-                        wordBuilder.build(source, source.translation, source.translationWords)
+                        words = if (secondaryTextUnitProgress) {
+                            wordBuilder.buildByTextUnit(source, source.translation, source.translationWords)
+                        } else {
+                            wordBuilder.build(source, source.translation, source.translationWords)
+                        }
+                        metadata = lyricMetadataOf("translation" to "true")
+                        generated = words !== source.translationWords
                     }
-                    metadata = lyricMetadataOf("translation" to "true")
-                    generated = words !== source.translationWords
                 }
                 effectiveSecondary == SecondaryChoice.Roma -> {
                     text = source.roma
-                    words = if (secondaryTextUnitProgress) {
-                        wordBuilder.buildByTextUnit(source, source.roma, null)
+                    if (isStaticContent) {
+                        words = emptyList()
+                        metadata = lyricMetadataOf(
+                            "roma" to "true",
+                            METADATA_STATIC_CONTENT to "true",
+                        )
                     } else {
-                        wordBuilder.build(source, source.roma, null)
+                        words = if (secondaryTextUnitProgress) {
+                            wordBuilder.buildByTextUnit(source, source.roma, null)
+                        } else {
+                            wordBuilder.build(source, source.roma, null)
+                        }
+                        metadata = lyricMetadataOf("roma" to "true")
+                        generated = words != null
                     }
-                    metadata = lyricMetadataOf("roma" to "true")
-                    generated = true
                 }
             }
         }

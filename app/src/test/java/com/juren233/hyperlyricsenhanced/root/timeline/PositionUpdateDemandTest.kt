@@ -13,6 +13,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.METADATA_NEXT_LINE_PREVIEW
 import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
 import com.juren233.hyperlyricsenhanced.lyric.view.line.PositionUpdateConsumer
 import com.juren233.hyperlyricsenhanced.lyric.view.line.PositionUpdateDemand
+import com.juren233.hyperlyricsenhanced.root.island.IslandSlotContentAssembler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -66,6 +67,22 @@ class PositionUpdateDemandTest {
         val consumer = Consumer(!result.line.words.isNullOrEmpty())
         demand.attach(consumer)
         assertEquals(250L, interval(source, demand))
+    }
+
+    @Test fun `metadata second row contributes no generated word demand under text unit progress`() {
+        val source = IslandSlotContentAssembler.buildMetadataLine(
+            mode = 5,
+            songName = "Song Title",
+            artistName = "Artist Name",
+            albumName = "Album",
+        )!!
+        val result = LyricLineAssembler(secondaryTextUnitProgress = true).buildSecondary(source)
+        assertTrue(result.line.words.isNullOrEmpty())
+        assertFalse(result.isScrollOnly)
+        val demand = PositionUpdateDemand()
+        val consumer = Consumer(!result.line.words.isNullOrEmpty())
+        demand.attach(consumer)
+        assertEquals(250L, interval(source as RichLyricLine, demand))
     }
 
     @Test fun `demand follows current consumers across detach reattach and content changes`() {

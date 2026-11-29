@@ -19,6 +19,8 @@ import com.juren233.hyperlyricsenhanced.lyric.model.LyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricMetadata
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
 import com.juren233.hyperlyricsenhanced.lyric.model.extensions.TimingNavigator
+import com.juren233.hyperlyricsenhanced.lyric.view.METADATA_STATIC_CONTENT
+import com.juren233.hyperlyricsenhanced.lyric.view.isStaticContent
 
 data class LyricModel(
     val begin: Long = 0,
@@ -34,7 +36,7 @@ data class LyricModel(
 
     val wordText: String by lazy { words.toText() }
     val wordTimingNavigator: TimingNavigator<WordModel> by lazy { TimingNavigator(words.toTypedArray()) }
-    val isPlainText: Boolean = words.isEmpty()
+    val isPlainText: Boolean = words.isEmpty() || metadata?.getBoolean(METADATA_STATIC_CONTENT) == true
 
     fun updateSizes(
         paint: Paint,
@@ -143,7 +145,7 @@ internal fun LyricLine.createModel(): LyricModel = LyricModel(
     end = end,
     duration = duration,
     text = text.orEmpty(),
-    words = words?.toWordModels() ?: emptyList(),
+    words = if (isStaticContent()) emptyList() else words?.toWordModels() ?: emptyList(),
     isAlignedRight = isAlignedRight,
     metadata = metadata
 )

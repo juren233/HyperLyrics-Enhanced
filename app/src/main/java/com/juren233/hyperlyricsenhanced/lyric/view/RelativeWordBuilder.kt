@@ -54,11 +54,13 @@ internal class RelativeWordBuilder {
                 )
             }
         }
-        if (text.isNullOrEmpty()) return words
+        if (text.isNullOrBlank() || timing.begin < 0L) return words
+        val resolvedEnd = effectiveEnd(timing.begin, timing.end, timing.duration)
+        if (resolvedEnd <= timing.begin) return words
         return splitTimedText(
             text = text,
             begin = timing.begin,
-            end = effectiveEnd(timing.begin, timing.end, timing.duration),
+            end = resolvedEnd,
             metadata = null,
         )
     }

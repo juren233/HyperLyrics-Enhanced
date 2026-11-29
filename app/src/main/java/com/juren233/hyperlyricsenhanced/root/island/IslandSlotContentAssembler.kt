@@ -25,6 +25,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.METADATA_NEXT_LINE_PREVIEW
 import com.juren233.hyperlyricsenhanced.lyric.view.METADATA_NEXT_LINE_PREVIEW_ALIGNED_RIGHT
 import com.juren233.hyperlyricsenhanced.lyric.view.METADATA_NEXT_LINE_PREVIEW_CENTERED
 import com.juren233.hyperlyricsenhanced.lyric.view.METADATA_NEXT_LINE_RIGHT_TEXT
+import com.juren233.hyperlyricsenhanced.lyric.view.METADATA_STATIC_CONTENT
 import com.juren233.hyperlyricsenhanced.lyric.view.RichLyricLineView
 import com.juren233.hyperlyricsenhanced.lyric.view.SpaceGateRichLyricLineView
 import com.juren233.hyperlyricsenhanced.lyric.view.line.MixedTypefaceText
@@ -592,6 +593,8 @@ internal object IslandSlotContentAssembler {
         )
     }
 
+    private val staticContentMetadata = lyricMetadataOf(METADATA_STATIC_CONTENT to "true")
+
     fun applyFullNextSongPreviewContent(
         view: View,
         prefs: SharedPreferences,
@@ -602,9 +605,10 @@ internal object IslandSlotContentAssembler {
         playbackActive: Boolean = true
     ): Boolean {
         val line = if (isLeft) {
-            RichLyricLine(text = label, words = emptyList())
+            RichLyricLine(metadata = staticContentMetadata, text = label, words = emptyList())
         } else {
             RichLyricLine(
+                metadata = staticContentMetadata,
                 text = nextSong.title,
                 words = emptyList(),
                 secondary = nextSong.artist,
@@ -666,6 +670,7 @@ internal object IslandSlotContentAssembler {
         }
         return if (weight == RootConstants.ISLAND_NEXT_SONG_PREVIEW_WEIGHT_BOTTOM) {
             RichLyricLine(
+                metadata = staticContentMetadata,
                 text = label,
                 words = emptyList(),
                 secondary = songInfo,
@@ -673,6 +678,7 @@ internal object IslandSlotContentAssembler {
             )
         } else {
             RichLyricLine(
+                metadata = staticContentMetadata,
                 text = songInfo,
                 words = emptyList(),
                 secondary = label,
@@ -1415,8 +1421,13 @@ internal object IslandSlotContentAssembler {
             else -> ""
         }
         return when (mode) {
-            1, 2, 3, 4 -> RichLyricLine(text = singleModeText, words = emptyList())
+            1, 2, 3, 4 -> RichLyricLine(
+                metadata = staticContentMetadata,
+                text = singleModeText,
+                words = emptyList()
+            )
             5 -> RichLyricLine(
+                metadata = staticContentMetadata,
                 text = songName,
                 words = emptyList(),
                 secondary = artistName,
@@ -1425,6 +1436,7 @@ internal object IslandSlotContentAssembler {
             6 -> {
                 val secondary = if (albumName.isEmpty()) artistName else "$artistName - $albumName"
                 RichLyricLine(
+                    metadata = staticContentMetadata,
                     text = songName,
                     words = emptyList(),
                     secondary = secondary,

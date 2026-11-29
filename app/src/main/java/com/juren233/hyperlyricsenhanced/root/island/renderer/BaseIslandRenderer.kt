@@ -678,6 +678,8 @@ object BaseIslandRenderer : IslandRenderer {
                     IslandHostFacade.clearAndRefresh(cv)
                 }
             }
+        synchronized(nextSongPreviewActive) { nextSongPreviewActive.clear() }
+        IslandSlotContentAssembler.clearAllNextSongPreviewContent()
     }
 
     /** Called synchronously inside the settled batch; it deliberately reads the latest model. */
@@ -751,7 +753,7 @@ object BaseIslandRenderer : IslandRenderer {
         return true
     }
 
-    private fun updateLyricContentForView(
+    internal fun updateLyricContentForView(
         cv: ViewGroup,
         prefs: android.content.SharedPreferences,
         config: IslandSlotRuntimeConfig
@@ -880,9 +882,10 @@ object BaseIslandRenderer : IslandRenderer {
         config: IslandSlotRuntimeConfig,
         mediaInfo: MediaMetadataHelper.MediaInfo
     ): Boolean {
+        val iconVisibilityChanged = syncIconVisibility(cv, config)
         val leftRestored = updateSlot(cv, IslandProbeUtils.LEFT_TEST_VIEW_TAG, config.leftMode, prefs, config, mediaInfo)
         val rightRestored = updateSlot(cv, IslandProbeUtils.RIGHT_TEST_VIEW_TAG, config.rightMode, prefs, config, mediaInfo)
-        return leftRestored || rightRestored
+        return leftRestored || rightRestored || iconVisibilityChanged
     }
 
     private fun refreshLyricTimingCache(song: Song?) {
@@ -905,23 +908,21 @@ object BaseIslandRenderer : IslandRenderer {
             .maxOrNull()
     }
 
-    private fun updateEndOfSongPreview(
+    internal fun updateEndOfSongPreview(
         cv: ViewGroup,
         packageName: String,
         prefs: android.content.SharedPreferences,
         config: IslandSlotRuntimeConfig,
         position: Long
     ): Boolean {
-        if (IslandSlotContentAssembler.isInterludeMinimalDisplayActive(config)) return false
         var previewState = synchronized(nextSongPreviewActive) {
             nextSongPreviewActive[cv]
         }
-        if (!config.nextSongPreviewEnabled && previewState == null) {
+        if (!config.nextSongPreviewEnabled && previewState == null &&
+            !IslandSlotContentAssembler.hasAnyNextSongPreviewContent()
+        ) {
             synchronized(nextSongPreviewFailures) { nextSongPreviewFailures.remove(cv) }
-            if (!clearNextSongPreviewContentMarkers(cv)) return false
-            // 标记真的被释放时必须立刻写回歌词，不能等下一次进度回调。
-            val mediaInfo = MediaMetadataHelper.getMediaInfo(cv.context, packageName, HookLogger)
-            return restoreSlotsAfterPreviewRelease(cv, prefs, config, mediaInfo)
+            return false
         }
 
         val song = LyriconDataBridge.currentSong
@@ -932,14 +933,16 @@ object BaseIslandRenderer : IslandRenderer {
             mediaDurationMs = mediaInfo.duration,
             lyricDurationMs = song?.duration ?: -1L
         )
-        val shouldShow = config.nextSongPreviewEnabled && NextSongPreviewPolicy.shouldShow(
-            positionMs = position,
-            durationMs = duration,
-            lastLyricStartMs = lyricTimingLastLineStart,
-            lastSyllableEndMs = lyricTimingLastSyllableEnd,
-            previewDurationMs = config.nextSongDurationMs,
-            force = config.shouldForceNextSongPreview
-        )
+        val shouldShow = config.nextSongPreviewEnabled &&
+            !IslandSlotContentAssembler.isInterludeMinimalDisplayActive(config) &&
+            NextSongPreviewPolicy.shouldShow(
+                positionMs = position,
+                durationMs = duration,
+                lastLyricStartMs = lyricTimingLastLineStart,
+                lastSyllableEndMs = lyricTimingLastSyllableEnd,
+                previewDurationMs = config.nextSongDurationMs,
+                force = config.shouldForceNextSongPreview
+            )
 
         if (!shouldShow) {
             synchronized(nextSongPreviewFailures) { nextSongPreviewFailures.remove(cv) }

@@ -8,10 +8,12 @@ package com.juren233.hyperlyricsenhanced.lyric.view
 
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
+import com.juren233.hyperlyricsenhanced.lyric.model.LyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
 import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
 import com.juren233.hyperlyricsenhanced.lyric.view.line.model.createModel
+import com.juren233.hyperlyricsenhanced.root.island.IslandSlotContentAssembler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -520,6 +522,138 @@ class LyricLineAssemblerTest {
                 incomingLine = RichLyricLine(begin = 2_000, end = 3_000, text = "Third"),
             )
         )
+    }
+
+    @Test
+    fun `two-line song metadata with zero timing stays plain text without generated words under text unit progress`() {
+        val metadataLine = IslandSlotContentAssembler.buildMetadataLine(
+            mode = 5,
+            songName = "Song Title",
+            artistName = "Artist Name",
+            albumName = "Album Name",
+        )!!
+        val assembler = LyricLineAssembler(
+            displayMode = RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_TRANSLATION,
+            fallback = true,
+            hideSecondaryContent = false,
+            enableRelativeProgress = true,
+            enableRelativeHighlight = false,
+            secondaryTextUnitProgress = true,
+        )
+
+        val main = assembler.buildMain(metadataLine)
+        val secondary = assembler.buildSecondary(metadataLine)
+
+        assertTrue(main.line.words.isNullOrEmpty())
+        assertFalse(main.isScrollOnly)
+        assertTrue(secondary.alwaysShow)
+        assertEquals("Artist Name", secondary.line.text)
+        assertTrue("歌曲信息第二行不得生成逐字词表", secondary.line.words.isNullOrEmpty())
+        assertFalse("歌曲信息第二行 generated 必须为 false（isScrollOnly=false）", secondary.isScrollOnly)
+        assertTrue(secondary.line.createModel().isPlainText)
+    }
+
+    @Test
+    fun `relative word builders skip word generation when timing window is invalid`() {
+        val builder = RelativeWordBuilder()
+        val invalidLines = listOf(
+            RichLyricLine(begin = 0, end = 0, text = "Zero window", secondary = "Zero secondary"),
+            RichLyricLine(begin = 1_000, end = 1_000, text = "Zero span", secondary = "Zero span"),
+            RichLyricLine(begin = 2_000, end = 1_000, text = "Reversed", secondary = "Reversed"),
+            RichLyricLine(begin = -1, end = 1_000, text = "Negative begin", secondary = "Negative begin"),
+        )
+        for (line in invalidLines) {
+            assertNull(builder.build(line, line.text, null))
+            assertNull(builder.buildByTextUnit(line, line.secondary, null))
+            val existing = emptyList<LyricWord>()
+            assertEquals(existing, builder.build(line, line.text, existing))
+            assertEquals(existing, builder.buildByTextUnit(line, line.secondary, existing))
+        }
+
+        val untimedRoma = RichLyricLine(begin = 0, end = 0, text = "Main", roma = "ka na")
+        val romaResult = LyricLineAssembler(
+            displayMode = RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_PRONUNCIATION,
+            enableRelativeHighlight = false,
+            secondaryTextUnitProgress = true,
+        ).buildSecondary(untimedRoma)
+        assertNull(romaResult.line.words)
+        assertFalse(romaResult.isScrollOnly)
+    }
+
+    @Test
+    fun `static content metadata forces plain text even with valid timings or words`() {
+        val staticLine = RichLyricLine(
+            begin = 1_000,
+            end = 5_000,
+            text = "Static main",
+            words = listOf(LyricWord(begin = 1_000, end = 5_000, text = "Static main")),
+            secondary = "Static secondary",
+            secondaryWords = listOf(LyricWord(begin = 1_000, end = 5_000, text = "Static secondary")),
+            metadata = lyricMetadataOf(METADATA_STATIC_CONTENT to "true"),
+        )
+        val assembler = LyricLineAssembler(
+            enableRelativeProgress = true,
+            enableRelativeHighlight = false,
+            secondaryTextUnitProgress = true,
+        )
+
+        val main = assembler.buildMain(staticLine)
+        val secondary = assembler.buildSecondary(staticLine)
+
+        assertTrue(main.line.words.isNullOrEmpty())
+        assertFalse(main.isScrollOnly)
+        assertTrue(main.line.createModel().isPlainText)
+        assertTrue(secondary.line.words.isNullOrEmpty())
+        assertFalse(secondary.isScrollOnly)
+        assertTrue(secondary.line.createModel().isPlainText)
+        assertTrue(
+            LyricLine(
+                begin = 1_000,
+                end = 5_000,
+                text = "Direct",
+                words = listOf(LyricWord(begin = 1_000, end = 5_000, text = "Direct")),
+                metadata = lyricMetadataOf(METADATA_STATIC_CONTENT to "true"),
+            ).createModel().isPlainText,
+        )
+    }
+
+    @Test
+    fun `buildByTextUnit keeps duration fallback window for untimed translation while rejecting zero duration`() {
+        val builder = RelativeWordBuilder()
+        val durationOnlyTranslation = RichLyricLine(
+            begin = 1_000,
+            end = 0,
+            duration = 2_000,
+            text = "Main",
+            translation = "你好世界",
+        )
+        val builtUnits = builder.buildByTextUnit(durationOnlyTranslation, durationOnlyTranslation.translation, null)
+        assertEquals(listOf("你", "好", "世", "界"), builtUnits?.map { it.text })
+        assertEquals(1_000L, builtUnits?.first()?.begin)
+        assertEquals(3_000L, builtUnits?.last()?.end)
+        assertEquals(listOf(1_000L to 1_500L, 1_500L to 2_000L, 2_000L to 2_500L, 2_500L to 3_000L), builtUnits?.map { it.begin to it.end })
+
+        val assembler = LyricLineAssembler(
+            displayMode = RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_TRANSLATION,
+            enableRelativeHighlight = false,
+            secondaryTextUnitProgress = true,
+        )
+        val translationResult = assembler.buildSecondary(durationOnlyTranslation)
+        assertEquals(1_000L, translationResult.line.words?.first()?.begin)
+        assertEquals(3_000L, translationResult.line.words?.last()?.end)
+        assertTrue(translationResult.isScrollOnly)
+
+        val zeroTranslation = RichLyricLine(
+            begin = 0,
+            end = 0,
+            duration = 0,
+            text = "Main",
+            translation = "你好世界",
+        )
+        assertNull(builder.buildByTextUnit(zeroTranslation, zeroTranslation.translation, null))
+        val zeroResult = assembler.buildSecondary(zeroTranslation)
+        assertNull(zeroResult.line.words)
+        assertFalse(zeroResult.isScrollOnly)
     }
 
 }
