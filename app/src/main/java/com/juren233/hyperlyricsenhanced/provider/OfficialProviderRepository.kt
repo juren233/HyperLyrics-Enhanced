@@ -204,6 +204,26 @@ object OfficialProviderRepository {
             }
         }
 
+    /**
+     * 目录条目与内置定义合并：名称与目标包名都以本 App 的内置定义为准。
+     * 目录顶层字段为照顾旧版 App 停在「最低仍支持的主程序也能用的版本」，其
+     * targetPackages 可能比本 App 支持的少（如 QQ 音乐顶层是 1.0.30，没有 QQ 音乐简洁版），
+     * 直接沿用会让插件卡片上的包名在刷新后变少，「立即生效」与移除也漏掉这些 App。
+     */
+    internal fun catalogEntryFor(
+        definition: OfficialProviderCatalog.Definition,
+        remote: ProviderCatalogEntry?,
+    ): ProviderCatalogEntry =
+        remote?.copy(
+            displayName = definition.displayName,
+            targetPackages = definition.targetPackages.toList(),
+        ) ?: ProviderCatalogEntry(
+            id = definition.id,
+            displayName = definition.displayName,
+            targetPackages = definition.targetPackages.toList(),
+            available = false,
+        )
+
     suspend fun loadItems(
         context: Context? = null,
         includeTargetState: Boolean = true,
@@ -251,14 +271,7 @@ object OfficialProviderRepository {
         }
 
         return OfficialProviderCatalog.definitions.map { definition ->
-            val entry = entriesById[definition.id]?.copy(
-                displayName = definition.displayName,
-            ) ?: ProviderCatalogEntry(
-                id = definition.id,
-                displayName = definition.displayName,
-                targetPackages = definition.targetPackages.toList(),
-                available = false,
-            )
+            val entry = catalogEntryFor(definition, entriesById[definition.id])
             val installedVersionCode = PrefsBridge.getInt(
                 OfficialProviderCatalog.installedVersionKey(definition.id),
                 0,
