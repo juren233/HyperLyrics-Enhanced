@@ -367,6 +367,7 @@
     <plurals name="lyricon_hero_ready">
         <item quantity="other">%d 个插件已启用</item>
     </plurals>
+    <string name="lyricon_hero_ready_summary">点击插件可展开更多操作</string>
     <plurals name="lyricon_hero_needs_repair">
         <item quantity="other">%d 个插件需要修复</item>
     </plurals>

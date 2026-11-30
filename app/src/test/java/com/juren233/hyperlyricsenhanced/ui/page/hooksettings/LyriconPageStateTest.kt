@@ -6,11 +6,13 @@
 
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings
 
+import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderItem
 import com.juren233.hyperlyricsenhanced.provider.ProviderCatalogEntry
 import com.juren233.hyperlyricsenhanced.provider.ProviderCatalogRelease
 import com.juren233.hyperlyricsenhanced.ui.component.HeroTone
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.MoreCircle
@@ -114,5 +116,22 @@ class LyriconPageStateTest {
     fun `only the busy hero uses the gray tone`() {
         val gray = LyriconOverviewKind.entries.filter { lyriconHeroAppearance(it).first == HeroTone.Neutral }
         assertEquals(listOf(LyriconOverviewKind.Busy), gray)
+    }
+
+    @Test
+    fun `ready hero shows the tap-for-more hint instead of plugin names`() {
+        assertEquals(R.string.lyricon_hero_ready_summary, lyriconHeroSummaryRes(LyriconOverviewKind.Ready))
+    }
+
+    @Test
+    fun `other hero states keep their summaries`() {
+        assertEquals(R.string.lyricon_hero_empty_summary, lyriconHeroSummaryRes(LyriconOverviewKind.Empty))
+        assertEquals(R.string.lyricon_hero_all_disabled_summary, lyriconHeroSummaryRes(LyriconOverviewKind.AllDisabled))
+        listOf(
+            LyriconOverviewKind.NeedsRepair,
+            LyriconOverviewKind.Busy,
+            LyriconOverviewKind.RestartPending,
+            LyriconOverviewKind.UpdatesAvailable,
+        ).forEach { assertNull("$it 应列出插件名", lyriconHeroSummaryRes(it)) }
     }
 }

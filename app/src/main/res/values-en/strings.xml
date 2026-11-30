@@ -367,6 +367,7 @@
         <item quantity="one">%d plugin enabled</item>
         <item quantity="other">%d plugins enabled</item>
     </plurals>
+    <string name="lyricon_hero_ready_summary">Tap a plugin for more actions</string>
     <plurals name="lyricon_hero_needs_repair">
         <item quantity="one">%d plugin needs repair</item>
         <item quantity="other">%d plugins need repair</item>

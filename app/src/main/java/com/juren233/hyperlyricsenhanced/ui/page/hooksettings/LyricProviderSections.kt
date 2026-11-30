@@ -196,17 +196,21 @@ private fun LyriconHeroCard(
             LyriconOverviewKind.AllDisabled -> stringResource(R.string.lyricon_hero_all_disabled)
             LyriconOverviewKind.Ready -> pluralStringResource(R.plurals.lyricon_hero_ready, count, count)
         },
-        subtitle = when (overview.kind) {
-            LyriconOverviewKind.Empty -> stringResource(R.string.lyricon_hero_empty_summary)
-            LyriconOverviewKind.AllDisabled -> stringResource(R.string.lyricon_hero_all_disabled_summary)
-            else -> names
-        },
+        subtitle = lyriconHeroSummaryRes(overview.kind)?.let { stringResource(it) } ?: names,
         tone = tone,
         decorationIcon = icon,
         // 还没有插件时头卡也是添加入口。
         onClick = if (overview.kind == LyriconOverviewKind.Empty) onOpenDownloads else null,
         modifier = Modifier.settingsHeroCard(),
     )
+}
+
+/** 头卡副标题用固定文案的状态返回对应字符串；返回 null 时副标题列出 [LyriconOverview.names]。 */
+internal fun lyriconHeroSummaryRes(kind: LyriconOverviewKind): Int? = when (kind) {
+    LyriconOverviewKind.Empty -> R.string.lyricon_hero_empty_summary
+    LyriconOverviewKind.AllDisabled -> R.string.lyricon_hero_all_disabled_summary
+    LyriconOverviewKind.Ready -> R.string.lyricon_hero_ready_summary
+    else -> null
 }
 
 internal fun lyriconHeroAppearance(kind: LyriconOverviewKind): Pair<HeroTone, ImageVector> = when (kind) {
