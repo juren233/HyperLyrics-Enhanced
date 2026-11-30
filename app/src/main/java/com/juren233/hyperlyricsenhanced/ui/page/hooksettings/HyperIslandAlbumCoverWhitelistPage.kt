@@ -70,11 +70,22 @@ fun HyperIslandAlbumCoverWhitelistPage() {
     fun updateAppEnabled(packageName: String, enabled: Boolean) {
         val updated = IslandAlbumCoverWhitelist.updateEnabledPackages(
             current = StringSetPreferences.read(prefs, RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST, null),
+            seenCatalog = StringSetPreferences.read(
+                prefs,
+                RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG,
+                null,
+            ),
             packageName = packageName,
             enabled = enabled,
         )
+        val seenCatalog = IslandMusicAppCatalog.packageNames
         enabledPackages = updated
-        prefs.edit { putStringSet(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST, updated) }
+        prefs.edit {
+            putStringSet(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG, seenCatalog)
+            putStringSet(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST, updated)
+        }
+        // 先同步已见目录再同步白名单：白名单到 SystemUI 时已见目录已是新的，刚关掉的新适配 App 不会被旧目录推算成启用。
+        PrefsBridge.putStringSet(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG, seenCatalog)
         PrefsBridge.putStringSet(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST, updated)
     }
 

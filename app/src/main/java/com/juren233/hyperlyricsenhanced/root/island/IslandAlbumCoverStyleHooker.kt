@@ -26,7 +26,6 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.graphics.createBitmap
 import com.juren233.hyperlyricsenhanced.BuildConfig
-import com.juren233.hyperlyricsenhanced.common.IslandAlbumCoverWhitelist
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.root.HookEntry
@@ -498,12 +497,7 @@ internal object IslandAlbumCoverStyleHooker {
         if (configuredStyle == RootConstants.ISLAND_ALBUM_COVER_STYLE_DEFAULT) {
             return configuredStyle
         }
-        val enabledPackages = IslandRuntimePreferenceReader.getStringSet(
-            sharedPrefs,
-            RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST,
-            null,
-        )
-        return if (IslandAlbumCoverWhitelist.isEnabled(enabledPackages, packageName)) {
+        return if (IslandAlbumCoverWhitelistRuntime.isEnabled(sharedPrefs, packageName)) {
             configuredStyle
         } else {
             RootConstants.ISLAND_ALBUM_COVER_STYLE_DEFAULT

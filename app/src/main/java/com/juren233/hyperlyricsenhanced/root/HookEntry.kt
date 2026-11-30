@@ -945,6 +945,7 @@ class HookEntry : XposedModule() {
                     }
                     RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE,
                     RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST,
+                    RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG,
                     RootConstants.KEY_HOOK_ISLAND_LEFT_ALBUM -> {
                         postRuntimeUpdate {
                             IslandAlbumCoverStyleHooker.refresh()
@@ -1314,7 +1315,9 @@ class HookEntry : XposedModule() {
                 if (key == RootConstants.KEY_HOOK_ISLAND_KEEP_VISIBLE) {
                     IslandKeepVisibleHooker.reapply()
                 }
-                if (key == RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST) {
+                if (key == RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST ||
+                    key == RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG
+                ) {
                     IslandAlbumCoverStyleHooker.refresh()
                 }
                 if (key == RootConstants.KEY_HOOK_ISLAND_MUSIC_WAVE_COLOR ||

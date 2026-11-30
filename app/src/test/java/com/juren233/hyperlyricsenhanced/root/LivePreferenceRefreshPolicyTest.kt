@@ -98,6 +98,15 @@ class LivePreferenceRefreshPolicyTest {
     }
 
     @Test
+    fun `album cover whitelist seen catalog changes refresh SystemUI immediately`() {
+        assertTrue(
+            LivePreferenceRefreshPolicy.contains(
+                RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG
+            )
+        )
+    }
+
+    @Test
     fun `music wave color mode changes refresh SystemUI immediately`() {
         assertTrue(
             LivePreferenceRefreshPolicy.contains(

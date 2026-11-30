@@ -19,6 +19,7 @@ class IslandAlbumCoverWhitelistTest {
         assertTrue(
             IslandAlbumCoverWhitelist.isEnabled(
                 enabledPackages = null,
+                seenCatalog = null,
                 packageName = "music.primary",
                 supportedPackages = supportedPackages,
             )
@@ -26,6 +27,7 @@ class IslandAlbumCoverWhitelistTest {
         assertFalse(
             IslandAlbumCoverWhitelist.isEnabled(
                 enabledPackages = null,
+                seenCatalog = null,
                 packageName = "other.app",
                 supportedPackages = supportedPackages,
             )
@@ -37,6 +39,7 @@ class IslandAlbumCoverWhitelistTest {
         assertTrue(
             IslandAlbumCoverWhitelist.isEnabled(
                 enabledPackages = setOf("other.app"),
+                seenCatalog = supportedPackages,
                 packageName = "other.app",
                 supportedPackages = supportedPackages,
             )
@@ -44,6 +47,7 @@ class IslandAlbumCoverWhitelistTest {
         assertFalse(
             IslandAlbumCoverWhitelist.isEnabled(
                 enabledPackages = setOf("other.app"),
+                seenCatalog = supportedPackages,
                 packageName = "music.primary",
                 supportedPackages = supportedPackages,
             )
@@ -54,6 +58,7 @@ class IslandAlbumCoverWhitelistTest {
     fun `toggle starts from all apps enabled`() {
         val disabled = IslandAlbumCoverWhitelist.updateEnabledPackages(
             current = null,
+            seenCatalog = null,
             packageName = "music.primary",
             enabled = false,
             supportedPackages = supportedPackages,
@@ -68,6 +73,7 @@ class IslandAlbumCoverWhitelistTest {
             setOf("music.primary", "music.secondary"),
             IslandAlbumCoverWhitelist.updateEnabledPackages(
                 current = setOf("music.secondary"),
+                seenCatalog = supportedPackages,
                 packageName = "music.primary",
                 enabled = true,
                 supportedPackages = supportedPackages,

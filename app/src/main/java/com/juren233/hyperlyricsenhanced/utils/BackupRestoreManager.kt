@@ -20,6 +20,8 @@ import org.json.JSONObject
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import com.juren233.hyperlyricsenhanced.common.FloatPreferences
+import com.juren233.hyperlyricsenhanced.common.IslandAlbumCoverWhitelist
+import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.SensitivePreferences
 import com.juren233.hyperlyricsenhanced.common.StorageKeyMigrator
 import com.juren233.hyperlyricsenhanced.common.StringSetPreferences
@@ -81,6 +83,9 @@ object BackupRestoreManager {
                         is Long -> putLong(key, value)
                         is String -> putString(key, value)
                     }
+                }
+                IslandAlbumCoverWhitelist.seenCatalogBackfillForRestore(restoredKeys)?.let {
+                    putStringSet(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG, it)
                 }
             }
             // 旧版备份带的旧键立即换算成当前键（启动时的迁移要等进程重启），随后的全量同步推送的就是迁移后的值。

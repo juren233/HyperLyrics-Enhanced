@@ -160,6 +160,9 @@ object RootConstants {
     const val KEY_HOOK_ISLAND_ALBUM_COVER_STYLE = "key_hook_island_album_cover_style"
     const val KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST =
         "key_hook_island_album_cover_style_app_whitelist"
+    /** 保存封面样式白名单时当时的音乐 App 目录；用来让之后新适配的 App 默认启用，不把用户关掉的打开。 */
+    const val KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG =
+        "key_hook_island_album_cover_style_app_whitelist_seen_catalog"
     const val KEY_HOOK_ISLAND_INTERLUDE_MINIMAL_DISPLAY =
         "key_hook_island_interlude_minimal_display"
     /** 极简显示期间岛右侧显示的内容，取值见 ISLAND_INTERLUDE_MINIMAL_RIGHT_*。 */

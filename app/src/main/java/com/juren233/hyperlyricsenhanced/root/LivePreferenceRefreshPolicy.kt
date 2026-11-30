@@ -51,6 +51,7 @@ internal object LivePreferenceRefreshPolicy {
         RootConstants.KEY_HOOK_ISLAND_MUSIC_WAVE_GRADIENT,
         RootConstants.KEY_HOOK_ISLAND_MUSIC_WAVE_COLOR_MODE,
         RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST,
+        RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG,
         RootConstants.KEY_ACTIVE_MEDIA_SESSION_PACKAGES,
     )
 
