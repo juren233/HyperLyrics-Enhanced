@@ -417,9 +417,9 @@ class BundledProviderInstallTest {
     private fun openRemote(path: String, failWrites: Boolean): ParcelFileDescriptor {
         val file = File(remoteDir, path)
         if (failWrites && !file.exists()) {
-            // 远程文件只读：安装器写入失败，读回校验拦下。
+            // 写入中断：留下空文件，交给安装器的是只读描述符，写入失败。文件本身保持可写，
+            // 下次服务正常时能照常读写（不改文件权限：非 root 环境下只读文件打不开读写模式）。
             file.writeBytes(ByteArray(0))
-            file.setReadOnly()
             return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         return ParcelFileDescriptor.open(
