@@ -216,11 +216,10 @@ internal class OfficialProviderHookHost(
     }.getOrNull()
 
     override fun openDexKit(application: Application): DexKitBridge? = runCatching {
-        ensureDexKitLoaded(module)
-        DexKitBridge.create(application.applicationInfo.sourceDir).also { bridge ->
-            bridge.setThreadNum(Runtime.getRuntime().availableProcessors().coerceIn(1, 4))
-            bridge.setMaxConcurrentQueries(1)
-        }
+        createDexKitBridge(
+            application = application,
+            threadCount = Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
+        )
     }.onFailure { error ->
         module.persistentLog(
             Log.ERROR,
@@ -841,6 +840,21 @@ internal class OfficialProviderHookHost(
         }
     }
 
+    /**
+     * 加载 libdexkit.so 后为目标 App 创建 DexKitBridge，并设置线程数与单并发查询。
+     *
+     * 这是源码里唯一创建 DexKitBridge 的地方。DexKit 自带的 DuplicateCreateDexKit 检查用静态集合按参数文本判重，
+     * 同一进程内并行分析 debug、release 时会把这一处报成重复创建，因此在此处抑制。
+     */
+    @Suppress("DuplicateCreateDexKit")
+    private fun createDexKitBridge(application: Application, threadCount: Int): DexKitBridge {
+        ensureDexKitLoaded(module)
+        return DexKitBridge.create(application.applicationInfo.sourceDir).also { bridge ->
+            bridge.setThreadNum(threadCount)
+            bridge.setMaxConcurrentQueries(1)
+        }
+    }
+
     internal inner class DexKitSession(
         private val application: Application,
     ) : AutoCloseable {
@@ -848,10 +862,7 @@ internal class OfficialProviderHookHost(
 
         fun bridge(threadCount: Int): DexKitBridge {
             bridge?.let { return it }
-            ensureDexKitLoaded(module)
-            return DexKitBridge.create(application.applicationInfo.sourceDir).also { created ->
-                created.setThreadNum(threadCount)
-                created.setMaxConcurrentQueries(1)
+            return createDexKitBridge(application, threadCount).also { created ->
                 bridge = created
             }
         }
