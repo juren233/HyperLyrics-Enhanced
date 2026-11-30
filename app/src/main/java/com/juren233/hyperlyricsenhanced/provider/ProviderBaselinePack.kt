@@ -14,7 +14,9 @@ import java.util.zip.ZipFile
 /**
  * Baseline Provider Pack shipped inside the module APK under `assets/providers/`.
  *
- * It keeps a Provider working when no remote Pack is installed yet. The Pack is fully
+ * The app process installs it as a regular remote Pack after the module is installed or
+ * upgraded ([BundledProviderInstall]); target processes read it from the APK only as a fallback
+ * while no installed Pack can be loaded (for example before the app is first opened). The Pack is fully
  * verified (catalog signature, SHA-256, Ed25519 and manifest compatibility) by the
  * `prepareAppleMusicBaselinePack` build task; at runtime it only gets the structural and
  * manifest checks of [ProviderPackVerifier.loadBundled], because it lives in the same APK as
@@ -59,7 +61,14 @@ internal object ProviderBaselinePack {
      */
     fun manifest(module: XposedModule, pluginId: String): ProviderPackManifest? =
         runCatching { module.getModuleApplicationInfo().sourceDir }.getOrNull()
-            ?.let { apkPath -> cachedManifest(apkPath, pluginId) ?: readManifest(apkPath, pluginId) }
+            ?.let { apkPath -> manifest(apkPath, pluginId) }
+
+    /** 只读包内清单，供主程序判断内置包是否需要转存为已安装插件。 */
+    fun manifest(apkPath: String, pluginId: String): ProviderPackManifest? =
+        cachedManifest(apkPath, pluginId) ?: readManifest(apkPath, pluginId)
+
+    /** 内置包原始字节，交给 [OfficialProviderInstaller.install] 按远程包完整校验后安装。 */
+    fun bytes(apkPath: String, pluginId: String): ByteArray? = readBytes(apkPath, pluginId)
 
     private fun cachedManifest(apkPath: String, pluginId: String): ProviderPackManifest? {
         val key = "$apkPath|$pluginId|${BuildConfig.VERSION_CODE}"

@@ -23,11 +23,13 @@ object OfficialProviderInstaller {
      *   直接失败让 Worker 重试，禁止退回应用私有目录（目标进程会因此报
      *   remote_file_missing，界面却显示已更新）。偏好只会在文件写入并读回
      *   校验成功后才会落盘。
+     * @param enabled 安装后的启用状态。用户安装默认启用；内置包自动转存时沿用用户原来的开关。
      */
     fun install(
         context: Context,
         packBytes: ByteArray,
         requireRemoteFile: Boolean = false,
+        enabled: Boolean = true,
     ): ProviderPackManifest {
         val verified = ProviderPackVerifier.verify(packBytes)
         val manifest = verified.manifest
@@ -55,17 +57,22 @@ object OfficialProviderInstaller {
         // 变 null），届时 PrefsBridge 的远程同步会被静默跳过，目标进程只能读到旧的
         // installedVersion/activeFile 而报 remote_file_missing，因此用捕获的实例兜底补推。
         val serviceAtWrite = RootApplication.xposedService
+        val recordedVersionCodes = setOf(
+            PrefsBridge.getInt(OfficialProviderCatalog.installedVersionKey(manifest.pluginId), 0),
+            PrefsBridge.getInt(OfficialProviderCatalog.previousVersionKey(manifest.pluginId), 0),
+        )
         writeRemoteFile(
             context = context,
             remoteName = remoteName,
             packBytes = packBytes,
             allowPrivateFallback = !requireRemoteFile,
+            replaceUnrecorded = manifest.versionCode !in recordedVersionCodes,
         )
         writeVerificationCache(remoteName, verified)
 
         PrefsBridge.putBoolean(
             OfficialProviderCatalog.enabledKey(manifest.pluginId),
-            true,
+            enabled,
         )
         PrefsBridge.putBoolean(
             OfficialProviderCatalog.removedKey(manifest.pluginId),
@@ -96,14 +103,17 @@ object OfficialProviderInstaller {
             manifest = manifest,
             remoteName = remoteName,
             previousVersionCode = previousVersionCode,
+            enabled = enabled,
         )
         pruneObsoletePackFiles(
             pluginId = manifest.pluginId,
             keepVersionCodes = setOf(manifest.versionCode, previousVersionCode),
         )
-        OfficialProviderScopeManager.requestPluginScopes(manifest.pluginId)
+        if (enabled) {
+            OfficialProviderScopeManager.requestPluginScopes(manifest.pluginId)
+        }
         OfficialProviderAcquisitionLog.info(
-            "插件已写入并启用: id=${manifest.pluginId} remoteFile=$remoteName",
+            "插件已写入: id=${manifest.pluginId} remoteFile=$remoteName enabled=$enabled",
         )
         revision.bump()
         return manifest
@@ -132,11 +142,12 @@ object OfficialProviderInstaller {
         manifest: ProviderPackManifest,
         remoteName: String,
         previousVersionCode: Int,
+        enabled: Boolean,
     ) {
         if (service == null) return
         runCatching {
             service.getRemotePreferences(UIConstants.PREF_NAME).edit().apply {
-                putBoolean(OfficialProviderCatalog.enabledKey(manifest.pluginId), true)
+                putBoolean(OfficialProviderCatalog.enabledKey(manifest.pluginId), enabled)
                 putBoolean(OfficialProviderCatalog.removedKey(manifest.pluginId), false)
                 putInt(
                     OfficialProviderCatalog.installedVersionKey(manifest.pluginId),
@@ -320,6 +331,7 @@ object OfficialProviderInstaller {
         remoteName: String,
         packBytes: ByteArray,
         allowPrivateFallback: Boolean,
+        replaceUnrecorded: Boolean,
     ) {
         val service = RootApplication.xposedService
         if (service != null) {
@@ -328,13 +340,22 @@ object OfficialProviderInstaller {
                 val current = service.openRemoteFile(remoteName).use { pfd ->
                     android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { it.readBytes() }
                 }
-                require(current.contentEquals(packBytes)) {
+                if (current.contentEquals(packBytes)) {
+                    OfficialProviderAcquisitionLog.info(
+                        "插件文件已存在且内容一致，跳过写入: name=$remoteName bytes=${packBytes.size}",
+                    )
+                    return
+                }
+                // 安装记录（当前版本、上一版本）没有指向这个文件：是之前写入中断留下的残缺文件，
+                // 删掉重写；记录指向的文件内容不同则仍按完整性错误拒绝。
+                require(replaceUnrecorded) {
                     "同一 Provider 版本对应了不同内容"
                 }
-                OfficialProviderAcquisitionLog.info(
-                    "插件文件已存在且内容一致，跳过写入: name=$remoteName bytes=${packBytes.size}",
+                OfficialProviderAcquisitionLog.warn(
+                    "未被安装记录引用的同名插件文件内容不同，删除后重写: name=$remoteName " +
+                        "existingBytes=${current.size} bytes=${packBytes.size}",
                 )
-                return
+                check(service.deleteRemoteFile(remoteName)) { "插件残留文件删除失败: $remoteName" }
             }
 
             OfficialProviderAcquisitionLog.info(

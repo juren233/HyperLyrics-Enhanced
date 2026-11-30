@@ -103,6 +103,15 @@
             </intent-filter>
         </service>
 
+        <!-- 模块升级安装完成后拉起进程，把随 APK 内置的插件转存为已安装插件。 -->
+        <receiver
+            android:name=".provider.BundledProviderReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"

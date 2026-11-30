@@ -14,6 +14,7 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.StorageKeyMigrator
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.common.bridge.sendBroadcastSharingIdentity
+import com.juren233.hyperlyricsenhanced.provider.BundledProviderInstall
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderScopeManager
 import com.juren233.hyperlyricsenhanced.root.utils.RuntimePerfDiagnostics
 import com.juren233.hyperlyricsenhanced.ui.utils.AppUtils
@@ -48,6 +49,8 @@ class RootApplication : Application() {
                 LogManager.i("PrefsBridge", "xposed_service_bound")
                 syncAllPreferences(this@RootApplication)
                 OfficialProviderScopeManager.requestConfiguredScopes(service)
+                // 模块装好或升级后首次拿到服务：把随 APK 内置的插件转存为已安装插件。
+                BundledProviderInstall.syncInBackground(this@RootApplication)
             }
             override fun onServiceDied(service: XposedService) {
                 xposedService = null

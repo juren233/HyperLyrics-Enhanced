@@ -89,11 +89,39 @@ object OfficialProviderRuntime {
                 )
             }
 
-            // 模块升级后内置基线包可能比之前下载的远程包更新，此时优先加载基线包；
-            // 只读基线包清单比较版本，不读取 DEX。
-            // Debug 核心对所有插件开放：本地调试插件放进 app/src/debug/assets/providers/<id>.hlp
-            // 随调试包安装（Release 只有 Apple Music 有基线包）。
-            if ((isAppleMusic || BuildConfig.DEBUG) && installedVersion > 0 &&
+            // Apple Music 的内置包由主程序在模块安装或升级后转存为已安装插件
+            // （BundledProviderInstall）。转存完成前内置包比已安装的新时先加载内置包；
+            // 转存完成后只按已安装记录加载，不再读 APK。
+            if (isAppleMusic && BundledProviderInstall.preferBundledBeforeSync(
+                    syncedCoreVersionCode = preferences.getInt(
+                        BundledProviderInstall.SYNCED_CORE_VERSION_KEY,
+                        0,
+                    ),
+                    coreVersionCode = BuildConfig.VERSION_CODE,
+                    installedVersionCode = installedVersion,
+                    removedByUser = preferences.getBoolean(
+                        OfficialProviderCatalog.removedKey(definition.id),
+                        false,
+                    ),
+                    bundledVersionCode = {
+                        ProviderBaselinePack.manifest(module, definition.id)?.versionCode ?: 0
+                    },
+                )
+            ) {
+                loadBaseline(
+                    module = module,
+                    targetClassLoader = targetClassLoader,
+                    definition = definition,
+                    packageName = packageName,
+                    processName = processName,
+                    badVersionCodes = ProviderTargetStateStore.forTargetProcess(packageName)
+                        ?.readBadVersions(definition.id)
+                        .orEmpty(),
+                )?.let { return it }
+            }
+            // Debug 核心的本地调试插件（app/src/debug/assets/providers/<id>.hlp，可能未签名，
+            // 不能走安装器）保留「内置版本更新就直接加载」的调试通道。
+            if (BuildConfig.DEBUG && !isAppleMusic && installedVersion > 0 &&
                 (ProviderBaselinePack.manifest(module, definition.id)?.versionCode ?: 0) >
                 installedVersion
             ) {
@@ -103,9 +131,12 @@ object OfficialProviderRuntime {
                     definition = definition,
                     packageName = packageName,
                     processName = processName,
+                    badVersionCodes = emptySet(),
                 )?.let { return it }
             }
             if (installedVersion <= 0 || remoteName == null) {
+                // 主程序还没转存（模块激活后还没打开过 App）或转存失败：没有已安装插件可加载，
+                // 才读 APK 内置包兜底。
                 if (isAppleMusic) {
                     loadBaseline(
                         module = module,
@@ -113,6 +144,9 @@ object OfficialProviderRuntime {
                         definition = definition,
                         packageName = packageName,
                         processName = processName,
+                        badVersionCodes = ProviderTargetStateStore.forTargetProcess(packageName)
+                            ?.readBadVersions(definition.id)
+                            .orEmpty(),
                     )?.let { return it }
                 }
                 return logUnavailable(
@@ -203,6 +237,7 @@ object OfficialProviderRuntime {
                                 definition = definition,
                                 packageName = packageName,
                                 processName = processName,
+                                badVersionCodes = badVersionCodes + decision.badVersionCode,
                             )?.let { return it }
                         }
                         return logUnavailable(
@@ -221,6 +256,7 @@ object OfficialProviderRuntime {
                                 definition = definition,
                                 packageName = packageName,
                                 processName = processName,
+                                badVersionCodes = badVersionCodes + decision.badVersionCode,
                             )?.let { return it }
                         }
                         return logUnavailable(
@@ -255,6 +291,7 @@ object OfficialProviderRuntime {
                                 definition = definition,
                                 packageName = packageName,
                                 processName = processName,
+                                badVersionCodes = badVersionCodes,
                             )?.let { return it }
                         }
                         return logUnavailable(
@@ -300,12 +337,30 @@ object OfficialProviderRuntime {
         definition: OfficialProviderCatalog.Definition,
         packageName: String,
         processName: String,
+        badVersionCodes: Set<Int>,
     ): Boolean? {
         val removedByUser = runCatching {
             module.getRemotePreferences(UIConstants.PREF_NAME)
                 .getBoolean(OfficialProviderCatalog.removedKey(definition.id), false)
         }.getOrDefault(false)
         if (removedByUser) return null
+        val bundledVersionCode = ProviderBaselinePack.manifest(module, definition.id)?.versionCode ?: 0
+        if (!BundledProviderInstall.fallbackAllowed(
+                removedByUser = removedByUser,
+                bundledVersionCode = bundledVersionCode,
+                badVersionCodes = badVersionCodes,
+            )
+        ) {
+            if (bundledVersionCode > 0) {
+                module.persistentLog(
+                    Log.WARN,
+                    TAG,
+                    "内置包版本已被判为坏版本，不再兜底加载: id=${definition.id} " +
+                        "version=$bundledVersionCode bad=${badVersionCodes.sorted()}",
+                )
+            }
+            return null
+        }
         val verified = ProviderBaselinePack.verified(module, definition.id) ?: return null
         // 不匹配时返回 null 而不是抛出，调用方还能继续尝试远程包。
         if (verified.manifest.pluginId != definition.id ||
