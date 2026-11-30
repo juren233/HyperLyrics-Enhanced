@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -57,7 +60,11 @@ import com.juren233.hyperlyricsenhanced.provider.OfficialProviderItem
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderUiState
 import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
+import com.juren233.hyperlyricsenhanced.ui.component.PinnedHeaderBarLayout
 import com.juren233.hyperlyricsenhanced.ui.component.ProComponent
+import com.juren233.hyperlyricsenhanced.ui.component.pinnedHeaderProgress
+import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderContentMinHeight
+import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderState
 import com.juren233.hyperlyricsenhanced.ui.component.SuperSwitchPreference
 import com.juren233.hyperlyricsenhanced.ui.component.TagComponent
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
@@ -98,7 +105,6 @@ import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.Download
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -142,6 +148,20 @@ fun LyricProviderPage() {
     val removeFailedFormat = stringResource(R.string.provider_remove_failed)
     val legacyProviderReleaseHome = stringResource(R.string.legacy_provider_release_home)
     val providerErrorTexts = rememberProviderErrorTexts()
+    val autoUpdate = rememberProviderAutoUpdateChoice()
+    val lazyListState = rememberLazyListState()
+    val tabsHeader = rememberPinnedHeaderState(key = "lyricon_tabs")
+    val tabs = LyriconTabsState(
+        pagerState = rememberPagerState { LyriconTab.entries.size },
+        header = tabsHeader,
+        listState = lazyListState,
+        // 分页至少填满标签栏以下的区域：标签栏停住时切到较短的标签页，列表不会被拉回。
+        pagesMinHeight = rememberPinnedHeaderContentMinHeight(tabsHeader, lazyListState),
+    )
+    val pinnedHeaderHeight = with(LocalDensity.current) { tabsHeader.heightPx.toDp() }
+    val pinnedProgress by remember(lazyListState, tabsHeader) {
+        derivedStateOf { lazyListState.pinnedHeaderProgress(tabsHeader) }
+    }
 
     LaunchedEffect(Unit) {
         loadLocalProviderState(context, providerUiStateFlow, officialUiStateFlow)
@@ -394,30 +414,33 @@ fun LyricProviderPage() {
             }
         },
         topBar = {
-            BlurredBar(backdrop, blurActive) {
-                TopAppBar(
-                    color = barColor,
-                    title = stringResource(id = R.string.title_lyric_provider),
-                    scrollBehavior = topAppBarScrollBehavior,
-                    navigationIcon = {
-                        IconButton(onClick = { navigator.pop() }) {
-                            Icon(
-                                imageVector = MiuixIcons.Back,
-                                contentDescription = stringResource(id = R.string.back),
-                            )
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = { navigator.navigate(Route.LyricProviderDownloads) }) {
-                            Icon(
-                                imageVector = MiuixIcons.Download,
-                                contentDescription = stringResource(R.string.provider_action_download),
-                                tint = MiuixTheme.colorScheme.onBackground,
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
-                    },
-                )
+            // 标签切换器在顶栏这一层画在顶栏之上，见 PinnedHeader.kt。
+            PinnedHeaderBarLayout(
+                state = tabsHeader,
+                listState = lazyListState,
+                // 没有模糊（设备不支持）时顶栏是实色，标签栏也铺同一底色。
+                background = if (blurActive) null else MiuixTheme.colorScheme.surface,
+            ) {
+                BlurredBar(
+                    backdrop = backdrop,
+                    blurEnabled = blurActive,
+                    pinnedHeight = pinnedHeaderHeight,
+                    pinnedProgress = pinnedProgress,
+                ) {
+                    TopAppBar(
+                        color = barColor,
+                        title = stringResource(id = R.string.title_lyric_provider),
+                        scrollBehavior = topAppBarScrollBehavior,
+                        navigationIcon = {
+                            IconButton(onClick = { navigator.pop() }) {
+                                Icon(
+                                    imageVector = MiuixIcons.Back,
+                                    contentDescription = stringResource(id = R.string.back),
+                                )
+                            }
+                        },
+                    )
+                }
             }
         },
     ) { innerPadding ->
@@ -445,7 +468,6 @@ fun LyricProviderPage() {
                 ),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                val lazyListState = rememberLazyListState()
                 val top = innerPadding.calculateTopPadding()
                 val bottom = innerPadding.calculateBottomPadding()
                 val contentPadding = remember(top, bottom) {
@@ -460,17 +482,30 @@ fun LyricProviderPage() {
                     ),
                     contentPadding = contentPadding,
                 ) {
-                    providerSections(
-                        officialUiState = officialUiState.value,
-                        uiState = providerUiState.value,
-                        groupedModules = groupedModules,
-                        expandedStates = expandedStates,
-                        onOfficialEnabledChange = setOfficialProviderEnabled,
-                        onUpdateOfficial = updateOfficialProvider,
-                        onRepairOfficial = repairOfficialProvider,
-                        onRemoveOfficial = removeOfficialProvider,
-                        onApplyNowOfficial = applyNowOfficialProvider,
-                        legacyProviderReleaseHome = legacyProviderReleaseHome,
+                    lyriconSections(
+                        official = officialUiState.value,
+                        autoUpdate = autoUpdate,
+                        tabs = tabs,
+                        onOpenDownloads = { navigator.navigate(Route.LyricProviderDownloads) },
+                        pluginContent = {
+                            OfficialProviderTabContent(
+                                officialUiState = officialUiState.value,
+                                expandedStates = expandedStates,
+                                onOfficialEnabledChange = setOfficialProviderEnabled,
+                                onUpdateOfficial = updateOfficialProvider,
+                                onRepairOfficial = repairOfficialProvider,
+                                onRemoveOfficial = removeOfficialProvider,
+                                onApplyNowOfficial = applyNowOfficialProvider,
+                            )
+                        },
+                        legacyContent = {
+                            LegacyProviderTabContent(
+                                uiState = providerUiState.value,
+                                groupedModules = groupedModules,
+                                expandedStates = expandedStates,
+                                legacyProviderReleaseHome = legacyProviderReleaseHome,
+                            )
+                        },
                     )
                 }
             }

@@ -252,10 +252,11 @@ private val TileIconSize = 26.dp
 private val TileInsideMargin = 14.dp
 
 /**
- * 头卡的色调：[Accent] 取主题色（主页）；[Success]、[Warning]、[Error] 取对应状态色。
- * 四种色调都按 [tonalPalette] 配成浅色底。
+ * 头卡的色调：[Accent] 取主题色（主页）；[Success]、[Warning]、[Error] 取对应状态色；
+ * [Neutral] 取灰色，用于不需要用户处理的过渡状态（如插件处理中）。
+ * 所有色调都按 [tonalPalette] 配成浅色底。
  */
-enum class HeroTone { Accent, Success, Warning, Error }
+enum class HeroTone { Accent, Success, Warning, Error, Neutral }
 
 /** 头卡最小高度。 */
 private val HeroMinHeight = 124.dp
@@ -268,6 +269,7 @@ private const val HeroDecorationOffsetY = 26f / 124f
 private val HeroSuccessHue = Color(0xFF2DB55D)
 private val HeroWarningHue = Color(0xFFF2A516)
 private val HeroErrorHue = Color(0xFFE5484D)
+private val HeroNeutralHue = Color(0xFF8E8E93)
 
 internal class TonalPalette(
     val container: Color,
@@ -307,6 +309,7 @@ internal fun heroPalette(tone: HeroTone): TonalPalette = tonalPalette(
         HeroTone.Success -> HeroSuccessHue
         HeroTone.Warning -> HeroWarningHue
         HeroTone.Error -> HeroErrorHue
+        HeroTone.Neutral -> HeroNeutralHue
     }
 )
 

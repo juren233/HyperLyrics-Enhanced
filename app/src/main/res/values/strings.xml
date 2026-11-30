@@ -294,9 +294,7 @@
     <string name="title_lyric_anim">歌词切换动画</string>
     <string name="title_lyric_provider">Lyricon配置</string>
     <string name="title_builtin_provider">内置 Provider</string>
-    <string name="title_official_provider_plugins">已添加的插件</string>
     <string name="title_provider_downloads">未添加的插件</string>
-    <string name="title_legacy_provider_modules">已安装的独立 Provider 模块</string>
     <string name="title_legacy_provider_repository">点我可跳转原仓库下载独立 Provider 模块</string>
     <string name="summary_legacy_provider_repository">独立 Provider 模块可以在无需词幕服务模块的情况下直接使用，但插件优先级更高，使用插件可获得针对性维护与更方便的使用体验</string>
     <string name="legacy_provider_release_home">https://github.com/tomakino/LyricProvider/releases</string>
@@ -333,8 +331,6 @@
     <string name="provider_remove">移除插件</string>
     <string name="provider_remove_success">插件已移除</string>
     <string name="provider_remove_failed">插件移除失败：%1$s</string>
-    <string name="provider_no_installed_plugins">暂未添加其他插件</string>
-    <string name="provider_no_installed_plugins_summary">进入右上角来添加你所使用的音乐软件歌词插件</string>
     <string name="provider_no_available_plugins">好像所有插件都被你添加完啦！有想要官方适配的音乐软件？在 GitHub 上提 issue 或酷安 App 发帖 @juren233 告诉我，或许你的愿望真的会被实现呢？</string>
     <string name="provider_add_success">插件已添加，请重启%1$s与系统界面</string>
     <string name="provider_add_success_system_ui">插件已添加，请重启系统界面</string>
@@ -365,6 +361,32 @@
     <string name="summary_no_legacy_provider">如果你需要，可点击上方跳转原仓库下载</string>
     <string name="title_lyric_delay">歌词延迟</string>
     <string name="summary_lyric_delay">正数延后显示，负数提前显示</string>
+    <!-- Lyricon 配置页改版：头卡、「插件」标签页的两枚小磁贴、插件 / 独立 Provider 标签页 -->
+    <string name="lyricon_hero_empty">还没有添加插件</string>
+    <string name="lyricon_hero_empty_summary">点这里添加你在用的音乐 App 的歌词插件</string>
+    <plurals name="lyricon_hero_ready">
+        <item quantity="other">%d 个插件已启用</item>
+    </plurals>
+    <plurals name="lyricon_hero_needs_repair">
+        <item quantity="other">%d 个插件需要修复</item>
+    </plurals>
+    <plurals name="lyricon_hero_restart_pending">
+        <item quantity="other">%d 个插件重启后生效</item>
+    </plurals>
+    <plurals name="lyricon_hero_updates">
+        <item quantity="other">%d 个插件可更新</item>
+    </plurals>
+    <string name="lyricon_hero_busy">正在处理插件…</string>
+    <string name="lyricon_hero_all_disabled">插件都没有启用</string>
+    <string name="lyricon_hero_all_disabled_summary">在下方卡片上打开开关即可启用</string>
+    <string name="lyricon_name_separator">、</string>
+    <string name="lyricon_tile_auto_update">插件自动更新</string>
+    <string name="lyricon_tile_auto_update_every">每 %1$s</string>
+    <string name="lyricon_tile_auto_update_off">已关闭</string>
+    <string name="lyricon_tile_add_plugin">添加插件</string>
+    <string name="lyricon_tile_add_plugin_summary">浏览并下载歌词插件</string>
+    <string name="lyricon_tab_plugins">插件</string>
+    <string name="lyricon_tab_legacy">独立 Provider (APP)</string>
     <string name="title_lyric_whitelist">歌词白名单</string>
 
     <!-- ———————————————————————— DynamicIslandNotificationPage ———————————————————————— -->

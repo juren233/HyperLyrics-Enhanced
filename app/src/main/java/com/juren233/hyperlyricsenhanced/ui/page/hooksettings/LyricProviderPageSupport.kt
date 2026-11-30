@@ -26,9 +26,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -96,7 +96,6 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.icon.extended.Download
@@ -242,183 +241,153 @@ internal fun rememberProviderAutoUpdateChoice(): ProviderAutoUpdateChoice {
     )
 }
 
-internal fun LazyListScope.providerSections(
+/**
+ * 「插件」标签页：已添加的插件卡片（开关 + 点开展开歌词延迟与操作按钮），与改版前一致。
+ * 标签页放在横向分页里，不在 LazyColumn 中，所以用 Column 排列。
+ */
+@Composable
+internal fun OfficialProviderTabContent(
     officialUiState: OfficialProviderUiState,
-    uiState: ProviderUiState,
-    groupedModules: List<ModuleCategory>,
     expandedStates: MutableMap<String, Boolean>,
     onOfficialEnabledChange: (OfficialProviderItem, Boolean) -> Unit,
     onUpdateOfficial: (OfficialProviderItem) -> Unit,
     onRepairOfficial: (OfficialProviderItem) -> Unit,
     onRemoveOfficial: (OfficialProviderItem) -> Unit,
     onApplyNowOfficial: (OfficialProviderItem) -> Unit,
-    legacyProviderReleaseHome: String,
 ) {
-    item(key = "official_header") {
-        SmallTitle(text = stringResource(R.string.title_official_provider_plugins))
-    }
-
-    item(key = "official_auto_update") {
-        val autoUpdate = rememberProviderAutoUpdateChoice()
-        Card(
-            modifier = Modifier
-                .padding(horizontal = 12.dp)
-                .padding(bottom = 12.dp)
-                .fillMaxWidth(),
-        ) {
-            WindowDropdownPreference(
-                title = stringResource(R.string.provider_auto_update_title),
-                summary = autoUpdate.summary,
-                items = autoUpdate.items,
-                selectedIndex = autoUpdate.selectedIndex,
-                onSelectedIndexChange = autoUpdate.select,
-            )
-        }
-    }
-
-    if (officialUiState.items.isEmpty()) {
-        item(key = "official_empty") {
-            Card(
-                modifier = Modifier
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 12.dp)
-                    .fillMaxWidth(),
-            ) {
-                ProComponent(
-                    title = stringResource(R.string.provider_no_installed_plugins),
-                    summary = stringResource(R.string.provider_no_installed_plugins_summary),
-                    showIndication = false,
-                )
-            }
-        }
-    } else {
-        items(
-            count = officialUiState.items.size,
-            key = { "official_${officialUiState.items[it].catalog.id}" },
-        ) { index ->
-            val item = officialUiState.items[index]
-            val packageName = OfficialProviderCatalog.OFFICIAL_PROVIDER_PACKAGE_PREFIX + item.catalog.id
-            // Apple Music 走直连桥，上报的提供器包名是主程序包名。
-            val delayPackageName = if (
-                item.catalog.id == OfficialProviderCatalog.APPLE_MUSIC_PLUGIN_ID
-            ) {
-                OfficialProviderCatalog.CORE_PACKAGE_NAME
-            } else {
-                packageName
-            }
-            val isExpanded = expandedStates[packageName] ?: false
-            val busy = item.catalog.id in officialUiState.busyPluginIds
-            val installedVersionName = item.displayVersionName ?: stringResource(R.string.unknown)
-            val providerDescription = OfficialProviderCatalog
-                .definitionForId(item.catalog.id)
-                ?.description
-            Card(
-                modifier = Modifier
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 12.dp)
-                    .fillMaxWidth(),
-                onClick = { expandedStates[packageName] = !isExpanded },
-            ) {
-                Column {
-                    SuperSwitchPreference(
-                        checked = item.enabled,
-                        onCheckedChange = { onOfficialEnabledChange(item, it) },
-                        title = item.catalog.displayName,
-                        summary = buildString {
-                            append(
-                                when {
-                                    busy -> stringResource(R.string.provider_status_downloading)
-                                    item.needsRepair -> stringResource(
-                                        R.string.provider_status_needs_repair,
-                                        installedVersionName,
+    // 没有插件时不再放空状态卡片：上方头卡和「添加插件」磁贴已经说明并给出入口。
+    Column {
+        officialUiState.items.forEach { item ->
+            key(item.catalog.id) {
+                val packageName = OfficialProviderCatalog.OFFICIAL_PROVIDER_PACKAGE_PREFIX + item.catalog.id
+                // Apple Music 走直连桥，上报的提供器包名是主程序包名。
+                val delayPackageName = if (
+                    item.catalog.id == OfficialProviderCatalog.APPLE_MUSIC_PLUGIN_ID
+                ) {
+                    OfficialProviderCatalog.CORE_PACKAGE_NAME
+                } else {
+                    packageName
+                }
+                val isExpanded = expandedStates[packageName] ?: false
+                val busy = item.catalog.id in officialUiState.busyPluginIds
+                val installedVersionName = item.displayVersionName ?: stringResource(R.string.unknown)
+                val providerDescription = OfficialProviderCatalog
+                    .definitionForId(item.catalog.id)
+                    ?.description
+                Card(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 12.dp)
+                        .fillMaxWidth(),
+                    onClick = { expandedStates[packageName] = !isExpanded },
+                ) {
+                    Column {
+                        SuperSwitchPreference(
+                            checked = item.enabled,
+                            onCheckedChange = { onOfficialEnabledChange(item, it) },
+                            title = item.catalog.displayName,
+                            summary = buildString {
+                                append(
+                                    when {
+                                        busy -> stringResource(R.string.provider_status_downloading)
+                                        item.needsRepair -> stringResource(
+                                            R.string.provider_status_needs_repair,
+                                            installedVersionName,
+                                        )
+                                        item.enabled -> stringResource(
+                                            R.string.provider_status_installed_enabled,
+                                            installedVersionName,
+                                        )
+                                        else -> stringResource(
+                                            R.string.provider_status_installed_disabled,
+                                            installedVersionName,
+                                        )
+                                    },
+                                )
+                                if (!busy && item.updateAvailable) {
+                                    append(" · ")
+                                    append(
+                                        stringResource(
+                                            R.string.provider_status_update_available,
+                                            item.updateVersionName ?: stringResource(R.string.unknown),
+                                        ),
                                     )
-                                    item.enabled -> stringResource(
-                                        R.string.provider_status_installed_enabled,
-                                        installedVersionName,
+                                }
+                                if (!busy && item.coreUpdateRequired && !item.updateAvailable) {
+                                    append(" · ")
+                                    append(stringResource(R.string.provider_status_core_update_required))
+                                }
+                                if (!busy && item.rolledBack) {
+                                    append(" · ")
+                                    append(
+                                        stringResource(
+                                            R.string.provider_status_rolled_back,
+                                            item.rolledBackVersionName ?: stringResource(R.string.unknown),
+                                        ),
                                     )
-                                    else -> stringResource(
-                                        R.string.provider_status_installed_disabled,
-                                        installedVersionName,
-                                    )
+                                } else if (!busy && item.disabledByBadVersion) {
+                                    append(" · ")
+                                    append(stringResource(R.string.provider_status_disabled_by_bad_version))
+                                } else if (!busy && item.restartPending) {
+                                    append(" · ")
+                                    append(stringResource(R.string.provider_status_restart_pending))
+                                }
+                                providerDescription?.takeIf(String::isNotBlank)?.let { description ->
+                                    append("\n")
+                                    append(description)
+                                }
+                                if (item.catalog.id == "salt-player") {
+                                    append("\n")
+                                    append(stringResource(R.string.provider_salt_player_upgrade_hint))
+                                }
+                                append("\n")
+                                append(item.catalog.targetPackages.joinToString())
+                            },
+                            onClick = { expandedStates[packageName] = !isExpanded },
+                            enabled = !busy,
+                        )
+                        AnimatedVisibility(visible = isExpanded, enter = SectionEnter, exit = SectionExit) {
+                            ProviderDelayEditor(
+                                delayKey = RootConstants.KEY_HOOK_LYRICON_PROVIDER_DELAY_PREFIX + delayPackageName,
+                                onUpdate = if (item.updateAvailable && !busy) {
+                                    { onUpdateOfficial(item) }
+                                } else {
+                                    null
+                                },
+                                // 因坏版本被停用时同样提供重装入口：重装会清掉目标进程里的坏版本记录。
+                                onRepair = if ((item.needsRepair || item.disabledByBadVersion) && !busy) {
+                                    { onRepairOfficial(item) }
+                                } else {
+                                    null
+                                },
+                                onRemove = if (!busy) {
+                                    { onRemoveOfficial(item) }
+                                } else {
+                                    null
+                                },
+                                onApplyNow = if (item.restartPending && !busy) {
+                                    { onApplyNowOfficial(item) }
+                                } else {
+                                    null
                                 },
                             )
-                            if (!busy && item.updateAvailable) {
-                                append(" · ")
-                                append(
-                                    stringResource(
-                                        R.string.provider_status_update_available,
-                                        item.updateVersionName ?: stringResource(R.string.unknown),
-                                    ),
-                                )
-                            }
-                            if (!busy && item.coreUpdateRequired && !item.updateAvailable) {
-                                append(" · ")
-                                append(stringResource(R.string.provider_status_core_update_required))
-                            }
-                            if (!busy && item.rolledBack) {
-                                append(" · ")
-                                append(
-                                    stringResource(
-                                        R.string.provider_status_rolled_back,
-                                        item.rolledBackVersionName ?: stringResource(R.string.unknown),
-                                    ),
-                                )
-                            } else if (!busy && item.disabledByBadVersion) {
-                                append(" · ")
-                                append(stringResource(R.string.provider_status_disabled_by_bad_version))
-                            } else if (!busy && item.restartPending) {
-                                append(" · ")
-                                append(stringResource(R.string.provider_status_restart_pending))
-                            }
-                            providerDescription?.takeIf(String::isNotBlank)?.let { description ->
-                                append("\n")
-                                append(description)
-                            }
-                            if (item.catalog.id == "salt-player") {
-                                append("\n")
-                                append(stringResource(R.string.provider_salt_player_upgrade_hint))
-                            }
-                            append("\n")
-                            append(item.catalog.targetPackages.joinToString())
-                        },
-                        onClick = { expandedStates[packageName] = !isExpanded },
-                        enabled = !busy,
-                    )
-                    AnimatedVisibility(visible = isExpanded, enter = SectionEnter, exit = SectionExit) {
-                        ProviderDelayEditor(
-                            delayKey = RootConstants.KEY_HOOK_LYRICON_PROVIDER_DELAY_PREFIX + delayPackageName,
-                            onUpdate = if (item.updateAvailable && !busy) {
-                                { onUpdateOfficial(item) }
-                            } else {
-                                null
-                            },
-                            // 因坏版本被停用时同样提供重装入口：重装会清掉目标进程里的坏版本记录。
-                            onRepair = if ((item.needsRepair || item.disabledByBadVersion) && !busy) {
-                                { onRepairOfficial(item) }
-                            } else {
-                                null
-                            },
-                            onRemove = if (!busy) {
-                                { onRemoveOfficial(item) }
-                            } else {
-                                null
-                            },
-                            onApplyNow = if (item.restartPending && !busy) {
-                                { onApplyNowOfficial(item) }
-                            } else {
-                                null
-                            },
-                        )
+                        }
                     }
                 }
             }
         }
     }
+}
 
-    item(key = "legacy_header") {
-        SmallTitle(text = stringResource(R.string.title_legacy_provider_modules))
-    }
-    item(key = "legacy_repository") {
+/** 「独立 Provider (APP)」标签页：原仓库下载入口与已安装的独立 Provider 模块，与改版前一致。 */
+@Composable
+internal fun LegacyProviderTabContent(
+    uiState: ProviderUiState,
+    groupedModules: List<ModuleCategory>,
+    expandedStates: MutableMap<String, Boolean>,
+    legacyProviderReleaseHome: String,
+) {
+    Column {
         val context = LocalContext.current
         Card(
             modifier = Modifier
@@ -449,10 +418,7 @@ internal fun LazyListScope.providerSections(
                 },
             )
         }
-    }
-
-    if (!uiState.isLoading && uiState.modules.isEmpty()) {
-        item(key = "no_legacy_provider") {
+        if (!uiState.isLoading && uiState.modules.isEmpty()) {
             Card(
                 modifier = Modifier
                     .padding(horizontal = 12.dp)
@@ -465,23 +431,19 @@ internal fun LazyListScope.providerSections(
                     showIndication = false,
                 )
             }
-        }
-    } else {
-        groupedModules.forEach { category ->
-            if (category.name.isNotBlank()) {
-                item(key = "header_${category.name}") {
+        } else {
+            groupedModules.forEach { category ->
+                if (category.name.isNotBlank()) {
                     SmallTitle(text = category.name)
                 }
-            }
-            items(
-                count = category.items.size,
-                key = { "provider_${category.items[it].packageInfo.packageName}" },
-            ) { index ->
-                val module = category.items[index]
-                LegacyProviderCard(
-                    module = module,
-                    expandedStates = expandedStates,
-                )
+                category.items.forEach { module ->
+                    key(module.packageInfo.packageName) {
+                        LegacyProviderCard(
+                            module = module,
+                            expandedStates = expandedStates,
+                        )
+                    }
+                }
             }
         }
     }
