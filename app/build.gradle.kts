@@ -49,7 +49,7 @@ android {
         minSdk = 33
         targetSdk = 37
         versionCode = 250105
-        versionName = ciVersionName ?: "8.5.0-beta"
+        versionName = ciVersionName ?: "8.5.0-canary"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
