@@ -110,6 +110,60 @@ jobs:
       - name: 授权脚本 Grant Permission
         run: chmod +x gradlew
 
+      # Robolectric 在测试运行时才下载 android-all（SDK 37 约 240 MB，SDK 23 约 80 MB）到 ~/.m2，
+      # 不走 Gradle 依赖解析，setup-gradle 的缓存不含这部分；它自己下载失败时不重试，对应的测试类直接失败。
+      # 这里单独缓存 ~/.m2 下的 Robolectric 目录：按 Robolectric 版本前缀恢复最近一份，
+      # 测试跑完后按目录里实际有哪些 jar 生成新键，jar 有变化才另存一份。
+      - name: 读取 Robolectric 版本 Read Robolectric Version
+        id: robolectric
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^robolectric = "\(.*\)"$/\1/p' gradle/libs.versions.toml)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: 恢复 Robolectric SDK 缓存 Restore Robolectric SDK Cache
+        id: robolectric-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-sdk-${{ runner.os }}-${{ steps.robolectric.outputs.version }}-restore
+          restore-keys: |
+            robolectric-sdk-${{ runner.os }}-${{ steps.robolectric.outputs.version }}-
+
+      # 先单独跑两个测试类，让 Robolectric 自己把 SDK 37（@Config(sdk = [37])）和 SDK 23（未指定 sdk 的测试类）下好；
+      # 缓存里已有时不会再下载。--rerun 避免测试结果直接取自构建缓存而跳过下载。
+      # 前两次从 Maven Central 下载，之后改用 Google 托管的 Maven Central 镜像；每次失败后按 20、40、80、160 秒退避。
+      # Robolectric 按 .sha512 校验后才把文件放进 ~/.m2。只为预先下载，失败不中断，后面的完整测试照常执行。
+      - name: 预下载 Robolectric SDK Prefetch Robolectric SDK
+        id: robolectric-prefetch
+        continue-on-error: true
+        env:
+          FULL_NAME: ${{ needs.gate.outputs.full_name }}
+          MIRROR_URL: https://maven-central.storage-download.googleapis.com/maven2
+        run: |
+          set -uo pipefail
+          base_tool_options="${JAVA_TOOL_OPTIONS:-}"
+          delay=20
+          for attempt in 1 2 3 4 5; do
+            if [[ "$attempt" -ge 3 ]]; then
+              export JAVA_TOOL_OPTIONS="$base_tool_options -Drobolectric.dependency.repo.url=$MIRROR_URL"
+              echo "第 $attempt 次预下载，使用镜像 $MIRROR_URL"
+            fi
+            if ./gradlew --no-daemon --max-workers=4 :app:testDebugUnitTest --rerun \
+                --tests 'com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchersUsageTest' \
+                --tests 'com.juren233.hyperlyricsenhanced.online.cache.OnlineLyricCacheIpcTest' \
+                --build-cache -PciVersionName="$FULL_NAME"; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 5 ]]; then
+              echo "预下载第 $attempt 次失败，${delay} 秒后重试"
+              sleep "$delay"
+              delay=$((delay * 2))
+            fi
+          done
+          exit 1
+
       # lintRelease 需要先把 release 整套编译一遍（约 3.5～5 分钟），
       # 只在真正要发 stable / beta 的推送上跑；canary 与 PR 只跑 Debug 检查。
       - name: 本地逻辑与静态检查 Unit Tests and Lint
@@ -127,6 +181,39 @@ jobs:
 
           ./gradlew --no-daemon --max-workers=4 "${tasks[@]}" \
             --build-cache -PciVersionName="$FULL_NAME"
+
+      - name: 计算 Robolectric SDK 缓存键 Compute Robolectric SDK Cache Key
+        id: robolectric-key
+        if: always() && steps.robolectric.outputs.version != ''
+        env:
+          VERSION: ${{ steps.robolectric.outputs.version }}
+          RESTORED_KEY: ${{ steps.robolectric-cache.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          dir="$HOME/.m2/repository/org/robolectric"
+          jars=$(cd "$dir" 2>/dev/null && find . -name '*.jar' -type f | LC_ALL=C sort || true)
+          if [[ -z "$jars" ]]; then
+            echo "Robolectric 目录里没有 jar，不保存缓存"
+            echo "save=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$jars"
+          digest=$(printf '%s\n' "$jars" | sha256sum | cut -c1-16)
+          key="robolectric-sdk-${RUNNER_OS}-${VERSION}-${digest}"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          if [[ "$key" == "$RESTORED_KEY" ]]; then
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # actions/cache 自带的保存只在作业成功时执行；测试因别的原因失败时，已下载的 SDK 也要留下。
+      - name: 保存 Robolectric SDK 缓存 Save Robolectric SDK Cache
+        if: always() && steps.robolectric-key.outputs.save == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ steps.robolectric-key.outputs.key }}
 
   build:
     needs: gate
