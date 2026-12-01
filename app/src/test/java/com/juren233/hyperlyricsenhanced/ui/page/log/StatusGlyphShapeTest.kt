@@ -19,10 +19,13 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
 import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheckStatus
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,6 +46,12 @@ import kotlin.math.abs
 @Config(sdk = [37], qualifiers = "w393dp-h851dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class StatusGlyphShapeTest {
+
+    /** 每个用例结束时 Compose 主线程调度器里不能留任务，否则后面别的测试类改状态不再重组。 */
+    @After
+    fun composeMainDispatcherHasNoPendingWork() {
+        assertNull("Compose 主线程调度器还有没跑的任务", ComposeMainDispatcher.pendingWork())
+    }
 
     @Test
     fun shape_warningIsRoundedTriangle_othersAreCircles() {
@@ -99,9 +108,7 @@ class StatusGlyphShapeTest {
         val looper = shadowOf(Looper.getMainLooper())
         looper.idleFor(Duration.ofSeconds(1))
         val bitmap = WindowScreenshot.capture(activity)
-        activity.setContent { }
-        repeat(20) { looper.runOneTask() }
-        controller.pause().stop().destroy()
+        ComposeMainDispatcher.closeActivity(controller)
 
         fun at(box: Rect, ux: Float, uy: Float): Int =
             bitmap.getPixel((box.left + box.width * ux / 24f).toInt(), (box.top + box.height * uy / 24f).toInt())
@@ -151,9 +158,7 @@ class StatusGlyphShapeTest {
         looper.idleFor(Duration.ofSeconds(1))
         val bitmap = WindowScreenshot.capture(activity)
         // 收尾：清空内容、销毁 Activity，不让窗口留到下一个测试的截图里。
-        activity.setContent { }
-        repeat(20) { looper.runOneTask() }
-        controller.pause().stop().destroy()
+        ComposeMainDispatcher.closeActivity(controller)
         return Shot(bitmap, boxes, content, ink)
     }
 
@@ -224,9 +229,7 @@ class StatusGlyphShapeTest {
         val looper = shadowOf(Looper.getMainLooper())
         looper.idleFor(Duration.ofSeconds(1))
         val bitmap = WindowScreenshot.capture(activity)
-        activity.setContent { }
-        repeat(20) { looper.runOneTask() }
-        controller.pause().stop().destroy()
+        ComposeMainDispatcher.closeActivity(controller)
 
         val cx = box.center.x.toInt()
         val inkArgb = ink.toArgb()
