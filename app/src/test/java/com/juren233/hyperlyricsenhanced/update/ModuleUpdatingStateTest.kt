@@ -46,10 +46,12 @@ class ModuleUpdatingStateTest {
     fun setUp() {
         app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences(ModuleUpdatePrefs.PREF_NAME, 0).edit().clear().commit()
+        // 别的用例前台检查时记下的更新信息不能带进来。
+        ModuleUpdateInfoCache.shared.clear()
         ModuleUpdatePrefs(app).channel = ModuleUpdateChannel.CANARY
         // Robolectric 里没有已安装的 APK 路径，给一个临时文件代替。
         app.applicationInfo.sourceDir = File.createTempFile("installed", ".apk").apply { deleteOnExit() }.absolutePath
-        UpdateData.endUpdating(UpdateData.updating.value ?: return)
+        UpdateData.resetForTest()
     }
 
     private val canaryManifest = Json.encodeToString(

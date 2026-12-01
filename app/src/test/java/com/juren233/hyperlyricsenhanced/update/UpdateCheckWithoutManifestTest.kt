@@ -41,6 +41,8 @@ class UpdateCheckWithoutManifestTest {
     fun setUp() {
         app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences(ModuleUpdatePrefs.PREF_NAME, 0).edit().clear().commit()
+        // 别的用例前台检查时记下的更新信息不能带进来。
+        ModuleUpdateInfoCache.shared.clear()
     }
 
     /**

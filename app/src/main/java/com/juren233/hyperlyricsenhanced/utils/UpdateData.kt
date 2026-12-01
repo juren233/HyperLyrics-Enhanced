@@ -4,6 +4,7 @@ import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.update.ModuleBuildVariant
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateChannel
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateHttp
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateInfoCache
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePlanner
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateSources
 import com.juren233.hyperlyricsenhanced.update.ReleaseSource
@@ -47,6 +48,12 @@ object UpdateData {
         _updating.compareAndSet(update, null)
     }
 
+    /** 只给单测用：清掉别的用例留下的「有新版本」「正在更新」。 */
+    internal fun resetForTest() {
+        _availableUpdate.value = null
+        _updating.value = null
+    }
+
     /** 回到前台时调用：按所选通道刷新版本号下面那行「有新版本」。 */
     suspend fun refresh(
         channel: ModuleUpdateChannel,
@@ -62,6 +69,7 @@ object UpdateData {
      * - 开了自动更新就按所选通道看（Beta 看正式版和 Beta，Canary 三个都看），没开只看正式版；
      * - 正式版还没有更新信息文件时（8.4.1 及更早），正式版部分用发布接口返回的这个正式版判断；
      * - 成功时返回比当前新的版本（没有为 null）；通道里有一个来源读取失败就返回失败，[availableUpdate] 保持不变。
+     * - 读成功的更新信息记到 [infoCache]，接着点版本号或立即切换时直接拿来下载。
      * 关于页点版本号、未开启自动更新时也用这个。
      */
     internal suspend fun check(
@@ -71,10 +79,12 @@ object UpdateData {
         currentVersionCode: Long,
         fetcher: TextFetcher = ModuleUpdateHttp(),
         api: ReleaseApi = fetcher as? ReleaseApi ?: ModuleUpdateHttp(),
+        infoCache: ModuleUpdateInfoCache = ModuleUpdateInfoCache.shared,
     ): Result<AvailableUpdate?> {
         val lookup = if (channel == ModuleUpdateChannel.OFF) ModuleUpdateChannel.STABLE else channel
         val loaded = withContext(ModuleDispatchers.IO) { ModuleUpdateSources.loadAll(lookup, fetcher, api) }
         if (loaded.failed.isNotEmpty()) return Result.failure(IOException(loaded.failureReason()))
+        infoCache.put(lookup, loaded)
         val fromManifests = ModuleUpdatePlanner.pickNewest(loaded.manifests, lookup, variant, currentVersionCode)
             ?.let { AvailableUpdate(versionName = it.versionName, versionCode = it.versionCode) }
         val fromStableRelease = loaded.releases[ReleaseSource.STABLE]?.let { release ->

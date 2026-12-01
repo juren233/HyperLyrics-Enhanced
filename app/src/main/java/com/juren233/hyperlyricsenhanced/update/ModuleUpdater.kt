@@ -68,6 +68,7 @@ object ModuleUpdater {
         api: ReleaseApi = fetcher as? ReleaseApi ?: ModuleUpdateHttp(),
         downloader: ReleaseDownloader = fetcher as? ReleaseDownloader ?: ModuleUpdateHttp(),
         installer: (File) -> Boolean = { RootPackageInstaller().install(it) },
+        infoCache: ModuleUpdateInfoCache = ModuleUpdateInfoCache.shared,
         onProgress: (ModuleUpdateProgress) -> Unit = {},
     ): Outcome = withContext(ModuleDispatchers.IO) {
         // 下载是阻塞读，每收到一段数据就看一次有没有被取消，取消了就停下。
@@ -79,71 +80,94 @@ object ModuleUpdater {
         if (channel == ModuleUpdateChannel.OFF) return@withContext Outcome.Disabled
         if (!hasRoot()) return@withContext Outcome.NoRoot
 
-        val loaded = ModuleUpdateSources.loadAll(channel, fetcher, api, ModuleUpdateLog::info)
-        val manifests = loaded.manifests
-        prefs.lastCheckMs = System.currentTimeMillis()
-        val installedCode = BuildConfig.VERSION_CODE.toLong()
-        val (variant, manifest) = when (request) {
-            Request.Auto -> prefs.wantedVariant.let { it to ModuleUpdatePlanner.pickNewest(manifests, channel, it, installedCode) }
-            is Request.SwitchVariant -> request.variant to
-                ModuleUpdatePlanner.pickForVariantSwitch(manifests, channel, request.variant, installedCode)
-            is Request.SwitchChannel -> {
-                // 有来源没读到就不能断定通道最新是哪一版，直接算失败，不拿读到的部分判断降级。
-                if (loaded.failed.isNotEmpty()) return@withContext Outcome.Failed(loaded.failureReason())
-                when (val pick = ModuleUpdatePlanner.pickForChannelSwitch(manifests, channel, request.variant, installedCode)) {
-                    is ChannelSwitchPick.Downgrade -> {
-                        ModuleUpdateLog.info("切换通道会降级: $installedCode -> ${pick.newest.versionCode}，不切换")
-                        return@withContext Outcome.Downgrade(pick.newest.versionName, pick.newest.versionCode)
+        /**
+         * 按 [loaded] 选版本、下载、安装。[fromCache] 为真时用的是之前查到的更新信息：
+         * 里面没有能装的版本、或按它下载失败（比如 Canary 期间又发了新构建，旧文件已被替换），返回 null，由外面重新检查。
+         */
+        suspend fun attempt(loaded: ModuleUpdateSources.Loaded, fromCache: Boolean): Outcome? {
+            val manifests = loaded.manifests
+            val installedCode = BuildConfig.VERSION_CODE.toLong()
+            val (variant, manifest) = when (request) {
+                Request.Auto -> prefs.wantedVariant.let { it to ModuleUpdatePlanner.pickNewest(manifests, channel, it, installedCode) }
+                is Request.SwitchVariant -> request.variant to
+                    ModuleUpdatePlanner.pickForVariantSwitch(manifests, channel, request.variant, installedCode)
+                is Request.SwitchChannel -> {
+                    // 有来源没读到就不能断定通道最新是哪一版，直接算失败，不拿读到的部分判断降级。
+                    if (loaded.failed.isNotEmpty()) return Outcome.Failed(loaded.failureReason())
+                    when (val pick = ModuleUpdatePlanner.pickForChannelSwitch(manifests, channel, request.variant, installedCode)) {
+                        is ChannelSwitchPick.Downgrade -> {
+                            if (fromCache) return null
+                            ModuleUpdateLog.info("切换通道会降级: $installedCode -> ${pick.newest.versionCode}，不切换")
+                            return Outcome.Downgrade(pick.newest.versionName, pick.newest.versionCode)
+                        }
+                        is ChannelSwitchPick.Install -> request.variant to pick.manifest
+                        ChannelSwitchPick.NoneAvailable -> request.variant to null
                     }
-                    is ChannelSwitchPick.Install -> request.variant to pick.manifest
-                    ChannelSwitchPick.NoneAvailable -> request.variant to null
                 }
             }
-        }
-        if (manifest == null) {
-            // 通道的每个来源都读到了，或发布接口确认没有 manifest，才算已是最新；有一个来源读取失败就是失败。
-            if (loaded.failed.isNotEmpty()) return@withContext Outcome.Failed(loaded.failureReason())
-            return@withContext Outcome.UpToDate
-        }
-        val installedApk = File(appContext.applicationInfo.sourceDir)
-        val installedSha = if (request !is Request.SwitchVariant && variant == installedVariant) {
-            runCatching { PatchBase.sha256(installedApk) }.getOrNull()
-        } else {
-            null
-        }
-        val plan = ModuleUpdatePlanner.plan(manifest, variant, installedSha)
-            ?: return@withContext Outcome.Failed("更新信息不完整")
-        ModuleUpdateLog.info(
-            "准备更新: $installedCode -> ${manifest.versionCode} (${manifest.versionName}) " +
-                "variant=${variant.key} plan=${plan::class.simpleName}",
-        )
-        // 每次更新用自己的临时目录：取消后上一次还在收尾时，新开始的那次不会被它删掉文件。
-        val workDir = newWorkDir(File(appContext.cacheDir, WORK_DIR))
-        // 自动更新开始下载安装：主页头卡和关于页的「有新版本」改成「正在更新」，没装上就改回来。
-        val updating = if (request is Request.Auto) AvailableUpdate(manifest.versionName, manifest.versionCode) else null
-        updating?.let(UpdateData::beginUpdating)
-        try {
-            val prepared = ModuleUpdateEngine(downloader, AndroidApkVerifier(appContext), ModuleUpdateLog::info)
-                .prepare(plan, installedApk, workDir, report)
-            job?.ensureActive()
-            when (prepared) {
-                is PreparedUpdate.Failed -> Outcome.Failed(prepared.reason)
-                is PreparedUpdate.Ready -> {
-                    ModuleUpdateLog.info("开始安装 ${manifest.versionName}，usedPatch=${prepared.usedPatch}")
-                    prefs.pendingVersionCode = manifest.versionCode
-                    val installed = installer(prepared.apk)
-                    // 走到这里说明本进程没被替换：安装失败。
-                    prefs.pendingVersionCode = 0L
-                    if (installed) Outcome.Failed("安装后模块未重启") else Outcome.InstallFailed(manifest.versionName)
-                }
+            if (manifest == null) {
+                if (fromCache) return null
+                // 通道的每个来源都读到了，或发布接口确认没有 manifest，才算已是最新；有一个来源读取失败就是失败。
+                if (loaded.failed.isNotEmpty()) return Outcome.Failed(loaded.failureReason())
+                return Outcome.UpToDate
             }
-        } catch (e: CancellationException) {
-            ModuleUpdateLog.info("模块更新已取消，清理临时文件")
-            throw e
-        } finally {
-            workDir.deleteRecursively()
-            updating?.let(UpdateData::endUpdating)
+            val installedApk = File(appContext.applicationInfo.sourceDir)
+            val installedSha = if (request !is Request.SwitchVariant && variant == installedVariant) {
+                runCatching { PatchBase.sha256(installedApk) }.getOrNull()
+            } else {
+                null
+            }
+            val plan = ModuleUpdatePlanner.plan(manifest, variant, installedSha)
+                ?: return if (fromCache) null else Outcome.Failed("更新信息不完整")
+            ModuleUpdateLog.info(
+                "准备更新: $installedCode -> ${manifest.versionCode} (${manifest.versionName}) " +
+                    "variant=${variant.key} plan=${plan::class.simpleName}",
+            )
+            // 每次更新用自己的临时目录：取消后上一次还在收尾时，新开始的那次不会被它删掉文件。
+            val workDir = newWorkDir(File(appContext.cacheDir, WORK_DIR))
+            // 自动更新开始下载安装：主页头卡和关于页的「有新版本」改成「正在更新」，没装上就改回来。
+            val updating = if (request is Request.Auto) AvailableUpdate(manifest.versionName, manifest.versionCode) else null
+            updating?.let(UpdateData::beginUpdating)
+            try {
+                val prepared = ModuleUpdateEngine(downloader, AndroidApkVerifier(appContext), ModuleUpdateLog::info)
+                    .prepare(plan, installedApk, workDir, report)
+                job?.ensureActive()
+                return when (prepared) {
+                    is PreparedUpdate.Failed -> {
+                        if (fromCache) {
+                            ModuleUpdateLog.info("按之前查到的更新信息下载失败（${prepared.reason}），重新检查后再试一次")
+                            null
+                        } else {
+                            Outcome.Failed(prepared.reason)
+                        }
+                    }
+                    is PreparedUpdate.Ready -> {
+                        ModuleUpdateLog.info("开始安装 ${manifest.versionName}，usedPatch=${prepared.usedPatch}")
+                        prefs.pendingVersionCode = manifest.versionCode
+                        val installed = installer(prepared.apk)
+                        // 走到这里说明本进程没被替换：安装失败。
+                        prefs.pendingVersionCode = 0L
+                        if (installed) Outcome.Failed("安装后模块未重启") else Outcome.InstallFailed(manifest.versionName)
+                    }
+                }
+            } catch (e: CancellationException) {
+                ModuleUpdateLog.info("模块更新已取消，清理临时文件")
+                throw e
+            } finally {
+                workDir.deleteRecursively()
+                updating?.let(UpdateData::endUpdating)
+            }
         }
+
+        // 回到前台时刚查过、里面有能装的版本：直接下载，不再把各通道重新读一遍。
+        infoCache.get(channel)?.let { cached ->
+            ModuleUpdateLog.info("沿用 ${cached.ageMs / 1000} 秒前查到的更新信息，不重新检查")
+            attempt(cached.loaded, fromCache = true)?.let { return@withContext it }
+            infoCache.clear()
+        }
+        val loaded = ModuleUpdateSources.loadAll(channel, fetcher, api, ModuleUpdateLog::info)
+        prefs.lastCheckMs = System.currentTimeMillis()
+        attempt(loaded, fromCache = false)!!
     }
 
     private const val WORK_DIR = "module-update"
