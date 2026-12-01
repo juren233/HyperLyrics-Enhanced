@@ -9,6 +9,8 @@ package com.juren233.hyperlyricsenhanced.root.source
 import com.juren233.hyperlyricsenhanced.lyric.LrcLine
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceMetadata
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceStatus
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionCodec
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionLine
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationContentPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.OnlineSourceContentState
@@ -357,25 +359,36 @@ internal fun restoreAppleNativeContent(
 /**
  * 「Apple Music 原生」在当前歌词上的内容。当前就是原生歌词时即它本身；当前歌词来自三方歌词源时，
  * 行上的译文/发音属于歌词源，不算 Apple 的：清空后把 [appleNativeSong] 的译文和发音按行匹配到当前歌词上，
- * 匹配方式与在线来源相同（拆行、时间偏差照样能对上）。没有同曲的原生歌曲时没有 Apple 内容。
+ * 匹配方式与在线来源相同（拆行、时间偏差照样能对上）。同曲原生歌曲还没到或还没有译文和发音时，
+ * 用补充歌词随附的同曲 Apple 原生内容（[LyricMetadataKeys.APPLE_NATIVE_COMPANION]）；两者都没有时没有 Apple 内容。
  */
 internal fun appleNativeContentFor(currentSong: Song, appleNativeSong: Song?): Song {
     if (!currentSong.isMissingLyricsSupplement()) return currentSong
     val stripped = OnlineSourceOverride.strip(currentSong, translation = true, pronunciation = true)
-    val native = appleNativeSong
+    val nativeLines = appleNativeSong
         ?.takeIf { it.id == currentSong.id && !it.isMissingLyricsSupplement() }
+        ?.lyrics.orEmpty()
+        .mapNotNull { line -> appleNativeLrcLine(line.begin, line.text, line.translation, line.roma) }
+        .takeIf { lines -> lines.any { it.translation != null || it.romanization != null } }
+        ?: currentSong.appleNativeCompanionLines()
+            ?.mapNotNull { line -> appleNativeLrcLine(line.begin, line.text, line.translation, line.roma) }
+            ?.takeIf { lines -> lines.any { it.translation != null || it.romanization != null } }
         ?: return stripped
-    val nativeLines = native.lyrics.orEmpty().mapNotNull { line ->
-        val text = line.text?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-        LrcLine(
-            startTimeMs = line.begin,
-            content = text,
-            translation = OnlineTranslationContentPolicy.sanitize(line.translation),
-            romanization = line.roma?.trim()?.takeIf(String::isNotEmpty),
-        )
-    }
-    if (nativeLines.none { it.translation != null || it.romanization != null }) return stripped
     return OnlineTranslationMatcher.apply(stripped, nativeLines).song
+}
+
+/** 补充歌词随附的同曲 Apple 原生歌词各行；没有或整首没有译文也没有发音时为 null。 */
+internal fun Song.appleNativeCompanionLines(): List<AppleNativeCompanionLine>? =
+    AppleNativeCompanionCodec.decode(metadata?.getString(LyricMetadataKeys.APPLE_NATIVE_COMPANION))
+
+private fun appleNativeLrcLine(begin: Long, text: String?, translation: String?, roma: String?): LrcLine? {
+    val content = text?.takeIf(String::isNotBlank) ?: return null
+    return LrcLine(
+        startTimeMs = begin,
+        content = content,
+        translation = OnlineTranslationContentPolicy.sanitize(translation),
+        romanization = roma?.trim()?.takeIf(String::isNotEmpty),
+    )
 }
 
 private fun Song.isMissingLyricsSupplement(): Boolean =

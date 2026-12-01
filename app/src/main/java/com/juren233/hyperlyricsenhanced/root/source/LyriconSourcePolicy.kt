@@ -185,7 +185,8 @@ internal fun shouldKeepRunningAppleEnrichment(
 /**
  * 当前歌词是三方补充歌词时，同曲 Apple 原生歌曲重发带来了不同的译文或发音（例如译文晚到）。
  * 这时「Apple Music 原生」在翻译/发音切换里的内容变了，需要按已有检索结果重新合成。
- * 当前就是原生歌词时由原生歌词的更新流程处理，这里不算。
+ * 原生歌曲没有译文和发音时，与 appleNativeContentFor 一样以补充歌词随附的 Apple 原生内容为准；
+ * 原生歌曲带来的内容与随附的相同时不算变化。当前就是原生歌词时由原生歌词的更新流程处理，这里不算。
  */
 internal fun appleNativeContentChangedUnderSupplement(
     previousNative: LocalSong?,
@@ -196,8 +197,9 @@ internal fun appleNativeContentChangedUnderSupplement(
     if (incomingSong.isAppleMissingLyricsSupplement() || !currentSong.isAppleMissingLyricsSupplement()) return false
     val songId = incomingSong.id?.takeIf(String::isNotBlank) ?: return false
     if (currentSong.id != songId) return false
-    val before = previousNative?.takeIf { it.id == songId }?.appleNativeContent().orEmpty()
-    return before != incomingSong.appleNativeContent()
+    val companion = currentSong.appleNativeCompanionContent()
+    val before = previousNative?.takeIf { it.id == songId }?.appleNativeContent().orEmpty().ifEmpty { companion }
+    return before != incomingSong.appleNativeContent().ifEmpty { companion }
 }
 
 private fun LocalSong.isAppleMissingLyricsSupplement(): Boolean =
@@ -214,6 +216,16 @@ private fun LocalSong.appleNativeContent(): List<Triple<String?, String?, String
     }
     return lines.takeIf { content -> content.any { it.second != null || it.third != null } }.orEmpty()
 }
+
+/** 补充歌词随附的 Apple 原生内容，形式同 [appleNativeContent]。 */
+private fun LocalSong.appleNativeCompanionContent(): List<Triple<String?, String?, String?>> =
+    appleNativeCompanionLines().orEmpty().map { line ->
+        Triple(
+            line.text,
+            OnlineTranslationContentPolicy.sanitize(line.translation),
+            line.roma?.trim()?.takeIf(String::isNotEmpty),
+        )
+    }.takeIf { content -> content.any { it.second != null || it.third != null } }.orEmpty()
 
 internal fun shouldClearAppleOnlineTranslationAttempt(
     sameTrack: Boolean,
@@ -349,6 +361,7 @@ internal fun mergeMissingLyricsSupplementMetadata(
         LyricMetadataKeys.TTML_SOURCE_RAW,
         LyricMetadataKeys.TTML_SOURCE_LYRIC_ID,
         LyricMetadataKeys.TTML_SOURCE_SHA256,
+        LyricMetadataKeys.APPLE_NATIVE_COMPANION,
     ).forEach { key ->
         if (merged[key].isNullOrBlank()) {
             previousMetadata.getString(key)?.let { merged[key] = it }

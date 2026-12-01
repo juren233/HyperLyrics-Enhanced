@@ -6,6 +6,8 @@
 
 package com.juren233.hyperlyricsenhanced.root.source
 
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionCodec
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionLine
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.lyric.OnlineSourceContentStatesCodec
 import com.juren233.hyperlyricsenhanced.lyric.LrcLine
@@ -347,6 +349,98 @@ class AppleNativeTranslationAcrossLyricsSourcesTest {
         }
     }
 
+    // ---------- 切歌：缓存恢复的补充歌词先到，Apple 原生歌曲还没到 ----------
+
+    @Test
+    fun `cached lyrics restored on track change show Apple translation before Apple native arrives`() {
+        thirdPartySources.forEach { source ->
+            val flow = restoredFromCache(english, previous = japanese, source = source)
+
+            val result = flow.composeWith(appleNativeTranslation(), onlineLines = allSourceLines(english))
+
+            assertAppleTranslationOnEveryLine(english, result, "缓存恢复 $source 手选 Apple 原生")
+            assertAppleNativeReported(result, translation = true, label = "缓存恢复 $source")
+        }
+    }
+
+    @Test
+    fun `cached lyrics restored on track change show Apple pronunciation before Apple native arrives`() {
+        thirdPartySources.forEach { source ->
+            val flow = restoredFromCache(japanese, previous = english, source = source)
+
+            val result = flow.composeWith(appleNativePronunciation(), onlineLines = allSourceLines(japanese))
+
+            assertApplePronunciationOnEveryLine(result, "缓存恢复 $source 手选 Apple 原生发音")
+            assertAppleNativeReported(result, pronunciation = true, label = "缓存恢复 $source")
+        }
+    }
+
+    @Test
+    fun `picking Apple native right after a cache restore emits Apple content on every step`() {
+        thirdPartySources.forEach { source ->
+            val translationFlow = restoredFromCache(english, previous = japanese, source = source)
+            val published = translationFlow.composeWith(nothingSelected(), onlineLines = allSourceLines(english)).song
+            translationFlow.pickAppleNative(published, translation = true, onlineLines = allSourceLines(english))
+                .forEachIndexed { step, song ->
+                    song.lyrics.orEmpty().forEachIndexed { i, line ->
+                        assertEquals("缓存恢复 $source 第 ${step + 1} 次发出 第 ${i + 1} 行", english.translations[i], line.translation)
+                    }
+                }
+
+            val pronunciationFlow = restoredFromCache(japanese, previous = english, source = source)
+            val publishedJapanese = pronunciationFlow.composeWith(nothingSelected(), onlineLines = allSourceLines(japanese)).song
+            pronunciationFlow.pickAppleNative(publishedJapanese, translation = false, onlineLines = allSourceLines(japanese))
+                .forEachIndexed { step, song ->
+                    song.lyrics.orEmpty().forEachIndexed { i, line ->
+                        assertEquals("缓存恢复 $source 发音 第 ${step + 1} 次发出 第 ${i + 1} 行", japanese.pronunciations!![i], line.roma)
+                    }
+                }
+        }
+    }
+
+    @Test
+    fun `cached lyrics restored on track change keep the lyrics source translation by default`() {
+        thirdPartySources.forEach { source ->
+            val flow = restoredFromCache(english, previous = japanese, source = source)
+
+            val result = flow.composeWith(nothingSelected(), onlineLines = allSourceLines(english))
+
+            result.song.lyrics.orEmpty().forEachIndexed { i, line ->
+                assertEquals("缓存恢复 $source 默认 第 ${i + 1} 行", sourceTranslation(source, i), line.translation)
+            }
+        }
+    }
+
+    @Test
+    fun `Apple native arriving after a cache restore only recomposes when its content differs`() {
+        val same = restoredFromCache(english, previous = japanese, source = Source.NE)
+        assertFalse("原生先到无译文版本，不重算", same.deliver(nativeSong(english, translated = false)))
+        assertFalse("原生带同样译文，不重算", same.deliver(nativeSong(english, translated = true)))
+        assertAppleTranslationOnEveryLine(english, same.composeWith(appleNativeTranslation(), onlineLines = allSourceLines(english)))
+
+        val changed = restoredFromCache(english, previous = japanese, source = Source.NE)
+        val updated = nativeSong(english, translated = true).let { song ->
+            song.copy(lyrics = song.lyrics.orEmpty().map { it.copy(translation = "更新后的 ${it.translation}") })
+        }
+        assertTrue("原生译文与缓存里的不同，要重算", changed.deliver(updated))
+        changed.composeWith(appleNativeTranslation(), onlineLines = allSourceLines(english)).song.lyrics.orEmpty()
+            .forEachIndexed { i, line -> assertEquals("第 ${i + 1} 行用最新的 Apple 译文", "更新后的 ${english.translations[i]}", line.translation) }
+    }
+
+    @Test
+    fun `cached lyrics of another song never lend their Apple translation`() {
+        val flow = AppleFlow(authoritativeSource = Source.NE, lineToWordReplaced = true)
+        flow.deliver(nativeSong(japanese, translated = true))
+        // 缓存里带的是另一首歌的 Apple 原生内容：不能用到这首上。
+        flow.deliver(cachedSupplement(english, Source.NE, companionOf = japanese))
+
+        val result = flow.composeWith(appleNativeTranslation(), onlineLines = allSourceLines(english))
+
+        result.song.lyrics.orEmpty().forEach { line ->
+            assertTrue("不能用别的歌的 Apple 译文: ${line.translation}", line.translation !in japanese.translations)
+        }
+    }
+
     // ---------- helpers ----------
 
     /**
@@ -439,6 +533,34 @@ class AppleNativeTranslationAcrossLyricsSourcesTest {
                 ),
             )
         }
+    }
+
+    /**
+     * 上一首 [previous] 播完切到 [track]：Apple Music 先从缓存恢复这首的三方逐字歌词（补充歌词），
+     * 缓存里带着上次 Apple 原生歌词的译文与发音；这首的 Apple 原生歌曲还没到。
+     */
+    private fun restoredFromCache(track: Track, previous: Track, source: Source) =
+        AppleFlow(authoritativeSource = source, lineToWordReplaced = true).apply {
+            deliver(nativeSong(previous, translated = true))
+            deliver(cachedSupplement(track, source))
+        }
+
+    /** 缓存恢复的补充歌词：与插件发布的一样，带 [companionOf] 那首 Apple 原生歌词的各行内容。 */
+    private fun cachedSupplement(track: Track, source: Source, companionOf: Track = track): Song {
+        val song = wordTimedSupplement(track, source)
+        val companion = AppleNativeCompanionCodec.encode(
+            companionOf.texts.indices.map { i ->
+                AppleNativeCompanionLine(
+                    begin = companionOf.begins[i],
+                    text = companionOf.texts[i],
+                    translation = companionOf.translations[i],
+                    roma = companionOf.pronunciations?.get(i),
+                )
+            },
+        )
+        val entries = song.metadata.orEmpty().entries.map { it.key to it.value } +
+            (LyricMetadataKeys.APPLE_NATIVE_COMPANION to companion)
+        return song.copy(metadata = lyricMetadataOf(*entries.toTypedArray()))
     }
 
     /** 来源弹窗开启、本曲没手选（与 LyriconSourceOnlineTranslation.sourceControl() 一致）。 */

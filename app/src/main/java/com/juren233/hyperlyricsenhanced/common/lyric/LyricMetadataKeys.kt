@@ -18,6 +18,12 @@ object LyricMetadataKeys {
     const val APPLE_LYRICS_CACHE_SOURCE = "appleLyricsCacheSource"
     const val APPLE_NATIVE_LYRICS_CONFIRMED = "appleNativeLyricsConfirmed"
     const val APPLE_NATIVE_LYRICS_UNTIMED = "appleNativeLyricsUntimed"
+
+    /**
+     * 补充歌词携带的同曲 Apple 原生歌词各行正文、开始时间、译文与发音，编码见 AppleNativeCompanionCodec。
+     * 切歌时缓存补充歌词先于 Apple 原生歌曲送达，核心在原生歌曲到达前用它计算「Apple Music 原生」翻译与发音。
+     */
+    const val APPLE_NATIVE_COMPANION = "appleNativeCompanion"
     /**
      * Set by the Apple Music Pack on a confirmed native publication when it has withdrawn a
      * TTML catalog supplement for the song, so the core stops treating that catalog as the
