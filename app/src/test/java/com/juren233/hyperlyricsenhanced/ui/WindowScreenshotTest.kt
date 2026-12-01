@@ -135,9 +135,8 @@ class WindowScreenshotTest {
     fun `窗口最后一帧落后于当前界面时_截到的是当前界面`() {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         val decor = activity.window.decorView
-        decor.setBackgroundColor(Color.RED)
-        looper.idle()
-        assertEquals(Color.RED, center(lastWindowFrame(activity)))
+        // 窗口画面停在 setup 画出的那一帧（窗口的第一帧，不会被当作重复帧丢掉）。
+        val oldFrame = center(lastWindowFrame(activity))
 
         // 让窗口的下一帧画不出来，界面已经变了，窗口画面还停在旧帧（CI 上丢帧时就是这个状态）。
         val renderer = windowRenderer(decor)
@@ -145,7 +144,8 @@ class WindowScreenshotTest {
         try {
             decor.setBackgroundColor(Color.BLUE)
             looper.idle()
-            assertEquals("窗口画面应还是旧帧", Color.RED, center(lastWindowFrame(activity)))
+            assertNotEquals("旧帧不应已经是新界面的颜色", Color.BLUE, oldFrame)
+            assertEquals("窗口画面应还是旧帧", oldFrame, center(lastWindowFrame(activity)))
             assertEquals("截图应是当前界面", Color.BLUE, center(WindowScreenshot.capture(activity)))
         } finally {
             renderer.start()
