@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
  * 后台自动更新的调度入口：常驻周期任务 + 打开 App 时的节流补充检查
  * （国产 ROM 对后台任务限制严格，打开 App 的检查才是实际主路径）。
  *
- * 用户选择的间隔只影响打开 App 的节流；周期任务固定 24 小时，并带弹性窗口
+ * 用户选择的间隔影响打开 App 的节流；周期任务默认 24 小时（自定义超过 24 小时时按所选间隔），并带弹性窗口
  * 与「电量不低」约束，让系统把它并入别的唤醒，而不是单独把设备叫醒。选择
  * 「不开启」时取消全部任务；选择 24 小时时只保留周期任务。
  * 安装/升级 App 后的首次进入不受间隔节流，补一次检查以更新随包基线插件。
@@ -33,8 +33,7 @@ object ProviderAutoUpdateScheduler {
     private const val APP_OPEN_WORK_NAME = "provider_auto_update_app_open"
     private const val AFTER_MODULE_UPDATE_WORK_NAME = "provider_update_after_module_update"
 
-    /** 周期任务的重复间隔与弹性窗口：只在每个周期的最后 [FLEX_HOURS] 小时内择机运行。 */
-    private const val PERIOD_HOURS = 24L
+    /** 周期任务的弹性窗口：只在每个周期的最后 [FLEX_HOURS] 小时内择机运行。 */
     private const val FLEX_HOURS = 6L
     private const val BACKOFF_MINUTES = 30L
 
@@ -62,7 +61,7 @@ object ProviderAutoUpdateScheduler {
             .setRequiresBatteryNotLow(true)
             .build()
         val periodic = PeriodicWorkRequestBuilder<ProviderAutoUpdateWorker>(
-            PERIOD_HOURS,
+            ProviderAutoUpdatePolicy.periodHours(intervalHours),
             TimeUnit.HOURS,
             FLEX_HOURS,
             TimeUnit.HOURS,

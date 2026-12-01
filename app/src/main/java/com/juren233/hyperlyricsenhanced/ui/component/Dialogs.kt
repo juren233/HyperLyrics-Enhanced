@@ -1,5 +1,6 @@
 package com.juren233.hyperlyricsenhanced.ui.component
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,10 +17,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.juren233.hyperlyricsenhanced.R
+import com.juren233.hyperlyricsenhanced.common.CustomUpdateInterval
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
@@ -34,8 +37,11 @@ fun NumberInputDialog(
     min: Int,
     max: Int,
     onDismiss: () -> Unit,
+    /** 给了就不再把超范围的值夹到边界：弹出这句提示，弹窗留着，不保存。 */
+    outOfRangeMessage: String? = null,
     onConfirm: (Int) -> Unit
 ) {
+    val context = LocalContext.current
     var inputValue by remember { mutableStateOf(initialValue.toString()) }
     LaunchedEffect(show, initialValue) {
         if (show) inputValue = initialValue.toString()
@@ -58,9 +64,14 @@ fun NumberInputDialog(
                 TextButton(
                     text = stringResource(id = R.string.confirm),
                     onClick = {
-                        inputValue.toIntOrNull()?.let {
-                            onConfirm(it.coerceIn(min, max))
-                            onDismiss()
+                        val value = inputValue.toIntOrNull()
+                        when {
+                            outOfRangeMessage != null && (value == null || value !in min..max) ->
+                                Toast.makeText(context, outOfRangeMessage, Toast.LENGTH_SHORT).show()
+                            value != null -> {
+                                onConfirm(value.coerceIn(min, max))
+                                onDismiss()
+                            }
                         }
                     },
                     modifier = Modifier.weight(1f),
@@ -69,6 +80,36 @@ fun NumberInputDialog(
             }
         }
     }
+}
+
+/** 下拉末尾「自定义」那一项的文字：当前是自定义值时带上小时数，如「自定义（2 小时）」。 */
+@Composable
+fun customUpdateIntervalItem(presets: List<Int>, hours: Int): String =
+    if (CustomUpdateInterval.selectedIndex(presets, hours) == presets.size) {
+        stringResource(R.string.update_interval_custom_selected, hours)
+    } else {
+        stringResource(R.string.update_interval_custom)
+    }
+
+/** 「自动更新频率」的「自定义」弹窗：模块自动更新和插件自动更新共用，按整数小时填，范围 1–720。 */
+@Composable
+fun CustomUpdateIntervalDialog(
+    show: Boolean,
+    initialHours: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    NumberInputDialog(
+        show = show,
+        title = stringResource(R.string.update_interval_custom_title),
+        label = stringResource(R.string.update_interval_custom_label),
+        initialValue = initialHours,
+        min = CustomUpdateInterval.MIN_HOURS,
+        max = CustomUpdateInterval.MAX_HOURS,
+        onDismiss = onDismiss,
+        outOfRangeMessage = stringResource(R.string.update_interval_custom_out_of_range),
+        onConfirm = onConfirm,
+    )
 }
 
 @Composable

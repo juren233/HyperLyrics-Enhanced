@@ -6,7 +6,11 @@
 
 package com.juren233.hyperlyricsenhanced.ui.page
 
+import android.Manifest
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -29,12 +34,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.BatteryOptimization
+import com.juren233.hyperlyricsenhanced.common.CustomUpdateInterval
 import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
 import com.juren233.hyperlyricsenhanced.ui.component.AppWindowDialog
+import com.juren233.hyperlyricsenhanced.ui.component.CustomUpdateIntervalDialog
+import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
+import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.SimpleDialog
+import com.juren233.hyperlyricsenhanced.ui.component.customUpdateIntervalItem
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
 import com.juren233.hyperlyricsenhanced.update.ModuleBuildVariant
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateChannel
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateManualCheck
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateNotifications
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePrefs
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateProgress
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateScheduler
@@ -45,6 +57,8 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
+import top.yukonga.miuix.kmp.basic.SnackbarDuration
+import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
@@ -61,6 +75,7 @@ internal fun ModuleUpdateSettingsCard() {
     var channel by remember { mutableStateOf(prefs.channel) }
     var intervalHours by remember { mutableIntStateOf(prefs.intervalHours) }
     var debugPreferred by remember { mutableStateOf(prefs.debugPreferred) }
+    var showCustomInterval by remember { mutableStateOf(false) }
 
     var pendingChannel by remember { mutableStateOf<ModuleUpdateChannel?>(null) }
     var showNoRoot by remember { mutableStateOf(false) }
@@ -71,11 +86,22 @@ internal fun ModuleUpdateSettingsCard() {
 
     val wantedVariant = ModuleBuildVariant.wanted(channel, debugPreferred)
 
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        ModuleUpdateNotifications.onNotificationPermissionResult(context, prefs, granted)
+    }
+
     fun applyChannel(target: ModuleUpdateChannel) {
-        val wasOff = channel == ModuleUpdateChannel.OFF
+        val previous = channel
+        val wasOff = previous == ModuleUpdateChannel.OFF
         channel = target
         prefs.channel = target
         ModuleUpdateScheduler.refresh(context)
+        // 首次开启时发「自动更新已开启」；没有通知权限就先申请，结果回来再决定发不发。
+        if (ModuleUpdateNotifications.onChannelChanged(context, prefs, previous, target) ==
+            ModuleUpdateNotifications.EnabledNotice.REQUEST_PERMISSION
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         if (wasOff && target != ModuleUpdateChannel.OFF && !BatteryOptimization.isSatisfied(context)) {
             showBattery = true
         }
@@ -131,8 +157,14 @@ internal fun ModuleUpdateSettingsCard() {
             summary = stringResource(R.string.module_update_channel_canary_summary),
         ),
     )
-    val intervalLabels = ModuleUpdatePrefs.INTERVAL_CHOICES.map {
+    val intervalPresets = ModuleUpdatePrefs.INTERVAL_CHOICES
+    val intervalLabels = intervalPresets.map {
         stringResource(R.string.module_update_interval_hours, it)
+    } + customUpdateIntervalItem(intervalPresets, intervalHours)
+    val applyInterval: (Int) -> Unit = { hours ->
+        intervalHours = hours
+        prefs.intervalHours = hours
+        ModuleUpdateScheduler.refresh(context)
     }
 
     Card(modifier = Modifier.settingsCard()) {
@@ -142,41 +174,57 @@ internal fun ModuleUpdateSettingsCard() {
             title = stringResource(R.string.module_update_title),
             onSelectedIndexChange = { index -> requestChannel(ModuleUpdateChannel.fromPref(index)) },
         )
-        if (channel != ModuleUpdateChannel.OFF) {
-            WindowDropdownPreference(
-                title = stringResource(R.string.module_update_interval_title),
-                items = intervalLabels,
-                selectedIndex = ModuleUpdatePrefs.INTERVAL_CHOICES.indexOf(intervalHours).coerceAtLeast(0),
-                onSelectedIndexChange = { index ->
-                    intervalHours = ModuleUpdatePrefs.INTERVAL_CHOICES[index]
-                    prefs.intervalHours = intervalHours
-                    ModuleUpdateScheduler.refresh(context)
-                },
-            )
-            val canary = channel == ModuleUpdateChannel.CANARY
-            SwitchPreference(
-                checked = canary || debugPreferred,
-                onCheckedChange = { checked ->
-                    debugPreferred = checked
-                    prefs.debugPreferred = checked
-                    val target = ModuleBuildVariant.wanted(channel, checked)
-                    if (target != ModuleUpdater.installedVariant) askSwitchTo = target
-                },
-                title = stringResource(R.string.module_update_debug_title),
-                summary = if (canary) stringResource(R.string.module_update_debug_canary_summary) else null,
-                enabled = !canary,
-            )
-            if (wantedVariant != ModuleUpdater.installedVariant) {
-                ArrowPreference(
-                    title = stringResource(
-                        if (wantedVariant == ModuleBuildVariant.DEBUG) {
-                            R.string.module_update_switch_to_debug
+        // 子项显示/隐藏都走全 App 统一的展开收起过渡（SectionEnter/SectionExit）。
+        AnimatedVisibility(
+            visible = channel != ModuleUpdateChannel.OFF,
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            Column {
+                WindowDropdownPreference(
+                    title = stringResource(R.string.module_update_interval_title),
+                    items = intervalLabels,
+                    selectedIndex = CustomUpdateInterval.selectedIndex(intervalPresets, intervalHours),
+                    onSelectedIndexChange = { index ->
+                        if (CustomUpdateInterval.isCustomIndex(intervalPresets, index)) {
+                            showCustomInterval = true
                         } else {
-                            R.string.module_update_switch_to_release
-                        },
-                    ),
-                    onClick = { startSwitch(wantedVariant) },
+                            applyInterval(intervalPresets[index])
+                        }
+                    },
                 )
+                val canary = channel == ModuleUpdateChannel.CANARY
+                SwitchPreference(
+                    checked = canary || debugPreferred,
+                    onCheckedChange = { checked ->
+                        debugPreferred = checked
+                        prefs.debugPreferred = checked
+                        val target = ModuleBuildVariant.wanted(channel, checked)
+                        if (target != ModuleUpdater.installedVariant) askSwitchTo = target
+                    },
+                    title = stringResource(R.string.module_update_debug_title),
+                    summary = if (canary) stringResource(R.string.module_update_debug_canary_summary) else null,
+                    enabled = !canary,
+                )
+                AnimatedVisibility(
+                    visible = wantedVariant != ModuleUpdater.installedVariant,
+                    enter = SectionEnter,
+                    exit = SectionExit,
+                ) {
+                    // 收起过程中保持原来的文案，不在动画里跳成另一种包。
+                    var shownVariant by remember { mutableStateOf(wantedVariant) }
+                    if (wantedVariant != ModuleUpdater.installedVariant) shownVariant = wantedVariant
+                    ArrowPreference(
+                        title = stringResource(
+                            if (shownVariant == ModuleBuildVariant.DEBUG) {
+                                R.string.module_update_switch_to_debug
+                            } else {
+                                R.string.module_update_switch_to_release
+                            },
+                        ),
+                        onClick = { startSwitch(shownVariant) },
+                    )
+                }
             }
         }
     }
@@ -214,6 +262,12 @@ internal fun ModuleUpdateSettingsCard() {
         )
     }
     SwitchProgressDialog(variant = switching, progress = progress)
+    CustomUpdateIntervalDialog(
+        show = showCustomInterval,
+        initialHours = intervalHours,
+        onDismiss = { showCustomInterval = false },
+        onConfirm = applyInterval,
+    )
 }
 
 /** Beta 直接确认；Canary 要等 3 秒才能确认。 */
@@ -285,6 +339,18 @@ internal fun SimpleOkDialog(show: Boolean, title: String, summary: String, onDis
 /** 前台切换包时的进度；下载完交给 root 安装后，本进程会被系统结束并换成新版本。 */
 @Composable
 internal fun SwitchProgressDialog(variant: ModuleBuildVariant?, progress: ModuleUpdateProgress?) {
+    ModuleUpdateProgressDialog(
+        show = variant != null,
+        title = stringResource(
+            if (variant == ModuleBuildVariant.RELEASE) R.string.module_update_switch_to_release else R.string.module_update_switch_to_debug,
+        ),
+        progress = progress,
+    )
+}
+
+/** 模块更新进度弹窗：切换包和关于页手动检查共用；[progress] 为空时显示「正在检查更新」。 */
+@Composable
+internal fun ModuleUpdateProgressDialog(show: Boolean, title: String, progress: ModuleUpdateProgress?) {
     val stage = when (progress?.stage) {
         null -> stringResource(R.string.module_update_progress_checking)
         ModuleUpdateProgress.Stage.DOWNLOAD_PATCH, ModuleUpdateProgress.Stage.DOWNLOAD_FULL ->
@@ -296,13 +362,7 @@ internal fun SwitchProgressDialog(variant: ModuleBuildVariant?, progress: Module
         ModuleUpdateProgress.Stage.APPLY_PATCH -> stringResource(R.string.module_update_progress_patching)
         ModuleUpdateProgress.Stage.VERIFY -> stringResource(R.string.module_update_progress_installing)
     }
-    AppWindowDialog(
-        show = variant != null,
-        title = stringResource(
-            if (variant == ModuleBuildVariant.RELEASE) R.string.module_update_switch_to_release else R.string.module_update_switch_to_debug,
-        ),
-        summary = stage,
-    ) {
+    AppWindowDialog(show = show, title = title, summary = stage) {
         Column {
             val fraction = progress
                 ?.takeIf { it.total > 0 && it.stage != ModuleUpdateProgress.Stage.VERIFY }
@@ -310,6 +370,37 @@ internal fun SwitchProgressDialog(variant: ModuleBuildVariant?, progress: Module
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), progress = fraction)
             Spacer(modifier = Modifier.height(8.dp))
         }
+    }
+}
+
+/**
+ * 关于页点版本号检查更新的提示：
+ * - 开着自动更新时，检查和下载安装过程显示进度弹窗；
+ * - 没开时检查过程不弹窗，有新版本只靠版本号下面那行「有新版本：x」，不另外提示；
+ * - 已是最新、检查失败（含需要 root、安装失败）在应用内底部提示条里说。
+ */
+@Composable
+internal fun ModuleUpdateManualCheckDialogs(check: ModuleUpdateManualCheck, snackbarHostState: SnackbarHostState) {
+    val resources = LocalResources.current
+    val state by check.state.collectAsState()
+    val running = state as? ModuleUpdateManualCheck.State.Running
+    ModuleUpdateProgressDialog(
+        show = running?.installing == true,
+        title = stringResource(R.string.module_update_check_title),
+        progress = running?.progress,
+    )
+    val result = (state as? ModuleUpdateManualCheck.State.Finished)?.result
+    LaunchedEffect(result) {
+        val message = when (result) {
+            null -> return@LaunchedEffect
+            is ModuleUpdateManualCheck.Result.Available -> null
+            ModuleUpdateManualCheck.Result.UpToDate -> resources.getString(R.string.module_update_up_to_date)
+            ModuleUpdateManualCheck.Result.NoRoot -> resources.getString(R.string.module_update_no_root_title)
+            is ModuleUpdateManualCheck.Result.Failed -> resources.getString(R.string.module_update_check_failed, result.reason)
+            is ModuleUpdateManualCheck.Result.InstallFailed -> resources.getString(R.string.module_update_install_failed)
+        }
+        check.dismiss()
+        if (message != null) snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Custom(3000L))
     }
 }
 

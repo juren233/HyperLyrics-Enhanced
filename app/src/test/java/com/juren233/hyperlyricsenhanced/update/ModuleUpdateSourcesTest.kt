@@ -41,6 +41,8 @@ class ModuleUpdateSourcesTest {
         }
     }
 
+    private val noApi = ReleaseApi { throw HttpStatusException(404) }
+
     @Test
     fun `canary channel reads the manifest under the fixed canary tag and never the release title`() {
         val fetcher = FakeFetcher(
@@ -51,7 +53,7 @@ class ModuleUpdateSourcesTest {
                 "${repo}releases/download/canary/update-manifest.json" to manifestJson("canary", "canary", 250140),
             ),
         )
-        val loaded = ModuleUpdateSources.load(ModuleUpdateChannel.CANARY, fetcher)
+        val loaded = ModuleUpdateSources.load(ModuleUpdateChannel.CANARY, fetcher, noApi)
         assertEquals(250140L, loaded.getValue(ReleaseSource.CANARY).versionCode)
         assertEquals("v8.6.0-beta.2", loaded.getValue(ReleaseSource.BETA).tag)
         assertEquals(250120L, loaded.getValue(ReleaseSource.STABLE).versionCode)
@@ -70,7 +72,7 @@ class ModuleUpdateSourcesTest {
         val fetcher = FakeFetcher(
             mapOf("${repo}releases/download/canary/update-manifest.json" to manifestJson("beta", "canary", 250140)),
         )
-        val loaded = ModuleUpdateSources.load(ModuleUpdateChannel.CANARY, fetcher)
+        val loaded = ModuleUpdateSources.load(ModuleUpdateChannel.CANARY, fetcher, noApi)
         assertTrue(ReleaseSource.CANARY !in loaded)
     }
 }

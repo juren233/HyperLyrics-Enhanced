@@ -42,6 +42,7 @@ const val HOME_SECTION_MAX = 7
  */
 fun LazyListScope.homePageSections(
     availableUpdateVersion: String?,
+    updatingVersion: String?,
     lyricSourceLabel: String,
     showHyperIslandEntry: Boolean,
     showAodLyricsEntry: Boolean,
@@ -73,8 +74,8 @@ fun LazyListScope.homePageSections(
                     formatAppVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong()),
                 ),
                 onClick = onLyricSettingsClick,
+                animatedNotes = heroUpdateNotes(availableUpdateVersion, updatingVersion),
                 notes = listOfNotNull(
-                    availableUpdateVersion?.let { stringResource(R.string.home_hero_update_available, it) },
                     if (BuildConfig.DEBUG) stringResource(R.string.debug_build_notice) else null,
                 ),
                 decorationIcon = MiuixIcons.Notes,
@@ -179,3 +180,10 @@ private fun FeatureConfigGroup(
         }
     }
 }
+
+/** 头卡左下角的更新提示：有新版本时「有新版本 x」，自动更新开始下载安装后换成「正在更新 x」，两条各自展开收起。 */
+@Composable
+internal fun heroUpdateNotes(availableUpdateVersion: String?, updatingVersion: String?): List<String?> = listOf(
+    availableUpdateVersion?.takeIf { updatingVersion == null }?.let { stringResource(R.string.home_hero_update_available, it) },
+    updatingVersion?.let { stringResource(R.string.module_update_updating_version, it) },
+)

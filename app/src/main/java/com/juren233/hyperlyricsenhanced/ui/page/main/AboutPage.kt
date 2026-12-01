@@ -33,6 +33,7 @@ fun AboutPage(
     outerPadding: PaddingValues,
     aboutAppVersion: String?,
     availableUpdateVersion: String?,
+    updatingVersion: String?,
     aboutDeviceName: String,
     aboutDeviceModel: String,
     aboutOsVersion: String,
@@ -41,6 +42,7 @@ fun AboutPage(
     onLicensesClick: () -> Unit,
     onChangelogClick: () -> Unit,
     onContributorsClick: () -> Unit,
+    onVersionClick: () -> Unit,
     onHeroStateChanged: (AboutHeroVisualState) -> Unit,
 ) {
     val topAppBarScrollBehavior = MiuixScrollBehavior()
@@ -114,6 +116,7 @@ fun AboutPage(
             aboutPageSections(
                 aboutAppVersion = aboutAppVersion,
                 availableUpdateVersion = availableUpdateVersion,
+                updatingVersion = updatingVersion,
                 aboutDeviceName = aboutDeviceName,
                 aboutDeviceModel = aboutDeviceModel,
                 aboutOsVersion = aboutOsVersion,
@@ -126,6 +129,7 @@ fun AboutPage(
                 onLicensesClick = onLicensesClick,
                 onChangelogClick = onChangelogClick,
                 onContributorsClick = onContributorsClick,
+                onVersionClick = onVersionClick,
             )
         }
     }

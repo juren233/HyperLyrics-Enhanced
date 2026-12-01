@@ -149,7 +149,7 @@ private fun AutoUpdateTile(autoUpdate: ProviderAutoUpdateChoice, modifier: Modif
                 key = "lyricon_auto_update",
                 title = stringResource(R.string.lyricon_tile_auto_update),
                 status = if (on) {
-                    stringResource(R.string.lyricon_tile_auto_update_every, autoUpdate.items[autoUpdate.selectedIndex])
+                    stringResource(R.string.lyricon_tile_auto_update_every, autoUpdate.currentLabel)
                 } else {
                     stringResource(R.string.lyricon_tile_auto_update_off)
                 },

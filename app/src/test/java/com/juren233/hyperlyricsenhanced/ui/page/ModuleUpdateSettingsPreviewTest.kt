@@ -7,10 +7,14 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -18,12 +22,15 @@ import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
+import com.juren233.hyperlyricsenhanced.ui.component.CustomUpdateIntervalDialog
 import com.juren233.hyperlyricsenhanced.ui.component.SimpleDialog
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import com.juren233.hyperlyricsenhanced.update.ModuleBuildVariant
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateChannel
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateManualCheck
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePrefs
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateProgress
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdater
 import org.junit.Assume.assumeTrue
 import org.junit.FixMethodOrder
 import org.junit.Test
@@ -36,6 +43,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.SnackbarHost
+import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 import java.time.Duration
@@ -53,7 +62,14 @@ class ModuleUpdateSettingsPreviewTest {
 
     private val out = File("build/module-update-preview").apply { mkdirs() }
 
-    private fun render(name: String, themeMode: Int, channel: ModuleUpdateChannel, debug: Boolean = false, dialog: @Composable () -> Unit = {}) {
+    private fun render(
+        name: String,
+        themeMode: Int,
+        channel: ModuleUpdateChannel,
+        debug: Boolean = false,
+        intervalHours: Int = ModuleUpdatePrefs.DEFAULT_INTERVAL_HOURS,
+        dialog: @Composable () -> Unit = {},
+    ) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         assumeTrue(runCatching { activity.getString(R.string.title_update) }.isSuccess)
@@ -63,6 +79,7 @@ class ModuleUpdateSettingsPreviewTest {
         ModuleUpdatePrefs(activity).apply {
             this.channel = channel
             debugPreferred = debug
+            this.intervalHours = intervalHours
         }
         val before = ShadowDialog.getShownDialogs().toSet()
         activity.setContent {
@@ -110,6 +127,7 @@ class ModuleUpdateSettingsPreviewTest {
         render("2-stable-release", theme, ModuleUpdateChannel.STABLE)
         render("3-beta-debug", theme, ModuleUpdateChannel.BETA, debug = true)
         render("4-canary", theme, ModuleUpdateChannel.CANARY)
+        render("13-custom-6h", theme, ModuleUpdateChannel.STABLE, intervalHours = 6)
     }
 
     @Test
@@ -154,6 +172,42 @@ class ModuleUpdateSettingsPreviewTest {
                 variant = ModuleBuildVariant.RELEASE,
                 progress = ModuleUpdateProgress(ModuleUpdateProgress.Stage.DOWNLOAD_FULL, 4_404_019, 6_798_146),
             )
+        }
+        render("11-check-progress", theme, ModuleUpdateChannel.CANARY) {
+            ModuleUpdateProgressDialog(
+                show = true,
+                title = stringResource(R.string.module_update_check_title),
+                progress = ModuleUpdateProgress(ModuleUpdateProgress.Stage.DOWNLOAD_PATCH, 524_288, 983_040),
+            )
+        }
+        render("14-custom-dialog", theme, ModuleUpdateChannel.STABLE, intervalHours = 6) {
+            CustomUpdateIntervalDialog(show = true, initialHours = 6, onDismiss = {}, onConfirm = {})
+        }
+        render("12-check-up-to-date-bar", theme, ModuleUpdateChannel.OFF) {
+            val check = remember {
+                ModuleUpdateManualCheck(
+                    channel = { ModuleUpdateChannel.OFF },
+                    update = { ModuleUpdater.Outcome.UpToDate },
+                    checkStable = { ModuleUpdateManualCheck.StableCheck.UpToDate },
+                )
+            }
+            val host = remember { SnackbarHostState() }
+            LaunchedEffect(Unit) { check.start(this) }
+            ModuleUpdateManualCheckDialogs(check = check, snackbarHostState = host)
+            Box(Modifier.fillMaxSize()) { SnackbarHost(state = host, modifier = Modifier.align(Alignment.BottomCenter)) }
+        }
+        render("15-check-failed-bar", theme, ModuleUpdateChannel.STABLE) {
+            val check = remember {
+                ModuleUpdateManualCheck(
+                    channel = { ModuleUpdateChannel.STABLE },
+                    update = { ModuleUpdater.Outcome.Failed("正式版（服务器返回 HTTP 403）") },
+                    checkStable = { ModuleUpdateManualCheck.StableCheck.UpToDate },
+                )
+            }
+            val host = remember { SnackbarHostState() }
+            LaunchedEffect(Unit) { check.start(this) }
+            ModuleUpdateManualCheckDialogs(check = check, snackbarHostState = host)
+            Box(Modifier.fillMaxSize()) { SnackbarHost(state = host, modifier = Modifier.align(Alignment.BottomCenter)) }
         }
     }
 }

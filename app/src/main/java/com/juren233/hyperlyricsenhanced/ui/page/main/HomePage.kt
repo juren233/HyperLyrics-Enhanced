@@ -43,6 +43,7 @@ import com.juren233.hyperlyricsenhanced.ui.utils.rememberBlurBackdrop
 fun HomePage(
     outerPadding: PaddingValues,
     availableUpdateVersion: String?,
+    updatingVersion: String?,
     showHyperIslandEntry: Boolean,
     showAodLyricsEntry: Boolean,
     showDynamicIslandEntry: Boolean,
@@ -128,6 +129,7 @@ fun HomePage(
             ) {
                 homePageSections(
                     availableUpdateVersion = availableUpdateVersion,
+                    updatingVersion = updatingVersion,
                     lyricSourceLabel = lyricSourceLabel,
                     showHyperIslandEntry = showHyperIslandEntry,
                     showAodLyricsEntry = showAodLyricsEntry,

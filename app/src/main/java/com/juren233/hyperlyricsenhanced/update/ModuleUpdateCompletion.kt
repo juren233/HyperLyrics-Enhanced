@@ -6,16 +6,11 @@
 
 package com.juren233.hyperlyricsenhanced.update
 
-import android.Manifest
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.provider.auto.ProviderAutoUpdateScheduler
@@ -28,7 +23,7 @@ import com.juren233.hyperlyricsenhanced.ui.page.main.OneTapRefreshRequest
  * - 是这里发起的更新，就发「模块已更新」通知，点按打开一键刷新，默认勾选系统界面和所有 App。
  */
 object ModuleUpdateCompletion {
-    private const val CHANNEL_ID = "module_auto_update"
+    private const val CHANNEL_ID = ModuleUpdateNotifications.CHANNEL_ID
     private const val NOTIFICATION_ID = 0x4D55
 
     fun onPackageReplaced(context: Context) {
@@ -45,21 +40,8 @@ object ModuleUpdateCompletion {
     }
 
     private fun notifyUpdated(context: Context) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        val manager = context.getSystemService(NotificationManager::class.java)
-        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    context.getString(R.string.channel_name_module_update),
-                    NotificationManager.IMPORTANCE_DEFAULT,
-                ),
-            )
-        }
+        if (!ModuleUpdateNotifications.hasPermission(context)) return
+        ModuleUpdateNotifications.ensureChannel(context)
         // 空数组：一键刷新面板用默认勾选（系统界面 + 所有 App）。
         val intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)

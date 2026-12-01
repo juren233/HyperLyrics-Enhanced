@@ -1,14 +1,21 @@
 package com.juren233.hyperlyricsenhanced.ui.page.main
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -18,6 +25,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.ProjectLinks
+import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
+import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardColors
@@ -30,6 +39,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 fun LazyListScope.aboutPageSections(
     aboutAppVersion: String?,
     availableUpdateVersion: String?,
+    updatingVersion: String?,
     aboutDeviceName: String,
     aboutDeviceModel: String,
     aboutOsVersion: String,
@@ -41,6 +51,7 @@ fun LazyListScope.aboutPageSections(
     onLicensesClick: () -> Unit,
     onChangelogClick: () -> Unit,
     onContributorsClick: () -> Unit,
+    onVersionClick: () -> Unit,
 ) {
     item(key = "about_header") {
         val version = aboutAppVersion ?: stringResource(R.string.version_unknown)
@@ -58,7 +69,9 @@ fun LazyListScope.aboutPageSections(
                         alpha = headerVersionAlpha
                         scaleX = headerVersionScale
                         scaleY = headerVersionScale
-                    },
+                    }
+                    // 点版本号立即检查一次模块更新。
+                    .clickable(interactionSource = null, indication = null, onClick = onVersionClick),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -66,17 +79,16 @@ fun LazyListScope.aboutPageSections(
                     fontSize = 14.sp,
                     color = secondaryColor,
                 )
-                if (availableUpdateVersion != null) {
-                    Text(
-                        text = stringResource(
-                            R.string.module_update_available_version,
-                            availableUpdateVersion,
-                        ),
-                        fontSize = 13.sp,
-                        color = secondaryColor,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
+                // 有新版本时显示「有新版本：x」；自动更新开始下载安装后换成「正在更新 x」。两行各自展开收起。
+                VersionNoteLine(
+                    text = availableUpdateVersion?.takeIf { updatingVersion == null }
+                        ?.let { stringResource(R.string.module_update_available_version, it) },
+                    color = secondaryColor,
+                )
+                VersionNoteLine(
+                    text = updatingVersion?.let { stringResource(R.string.module_update_updating_version, it) },
+                    color = secondaryColor,
+                )
             }
         }
     }
@@ -168,3 +180,18 @@ internal fun aboutCardContainerAlpha(surfaceRestoreProgress: Float): Float {
 }
 
 private const val FLOWING_BACKGROUND_CARD_ALPHA = 0.40f
+
+/** 版本号下面的一行说明，出现和消失走统一的展开收起过渡；收起过程中保留原来的文字。 */
+@Composable
+private fun VersionNoteLine(text: String?, color: Color) {
+    var shownText by remember { mutableStateOf(text.orEmpty()) }
+    if (text != null) shownText = text
+    AnimatedVisibility(visible = text != null, enter = SectionEnter, exit = SectionExit) {
+        Text(
+            text = shownText,
+            fontSize = 13.sp,
+            color = color,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}

@@ -1092,6 +1092,8 @@
     <string name="channel_name_module_update">模块更新</string>
     <string name="module_update_notification_title">模块已更新</string>
     <string name="module_update_notification_text">建议重启一次作用域，点击跳转刷新</string>
+    <string name="module_update_enabled_notification_title">自动更新已开启</string>
+    <string name="module_update_enabled_notification_text">后台自动更新成功后会通知你</string>
     <string name="title_update">更新</string>
     <string name="module_update_title">模块自动更新</string>
     <string name="module_update_channel_off">不开启</string>
@@ -1111,6 +1113,12 @@
     <string name="module_update_battery_confirm">去设置</string>
     <string name="module_update_interval_title">自动更新频率</string>
     <string name="module_update_interval_hours">%1$d 小时</string>
+    <string name="update_interval_custom">自定义</string>
+    <string name="update_interval_custom_selected">自定义（%1$d 小时）</string>
+    <string name="update_interval_custom_hours">%1$d 小时</string>
+    <string name="update_interval_custom_title">自定义更新频率</string>
+    <string name="update_interval_custom_label">间隔小时数（1–720）</string>
+    <string name="update_interval_custom_out_of_range">请输入 1–720 之间的整数</string>
     <string name="module_update_debug_title">Debug 调试包</string>
     <string name="module_update_debug_canary_summary">Canary 无法切换</string>
     <string name="module_update_switch_to_debug">立即切换至 Debug 包</string>
@@ -1129,6 +1137,10 @@
     <string name="module_update_progress_downloading">正在下载 %1$.1f / %2$.1f MB</string>
     <string name="module_update_progress_patching">正在合成安装包…</string>
     <string name="module_update_progress_installing">正在校验并安装…</string>
+    <string name="module_update_check_title">检查更新</string>
+    <string name="module_update_up_to_date">已是最新版本</string>
+    <string name="module_update_check_failed">检查更新失败：%1$s</string>
+    <string name="module_update_updating_version">正在更新 %1$s</string>
     <string name="title_misc">杂项</string>
     <string name="title_review_setup">回顾基础设置流程页</string>
     <string name="media_session_fallback_more_apps">更多App</string>

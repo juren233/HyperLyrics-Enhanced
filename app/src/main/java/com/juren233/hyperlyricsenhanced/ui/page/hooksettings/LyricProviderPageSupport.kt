@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import com.juren233.hyperlyricsenhanced.R
+import com.juren233.hyperlyricsenhanced.common.CustomUpdateInterval
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderAcquisitionLog
@@ -60,7 +61,9 @@ import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderUiState
 import com.juren233.hyperlyricsenhanced.provider.auto.ProviderAutoUpdatePolicy
 import com.juren233.hyperlyricsenhanced.provider.auto.ProviderAutoUpdateScheduler
+import com.juren233.hyperlyricsenhanced.ui.component.CustomUpdateIntervalDialog
 import com.juren233.hyperlyricsenhanced.ui.component.ProComponent
+import com.juren233.hyperlyricsenhanced.ui.component.customUpdateIntervalItem
 import com.juren233.hyperlyricsenhanced.ui.component.SuperSwitchPreference
 import com.juren233.hyperlyricsenhanced.ui.component.TagComponent
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
@@ -207,24 +210,52 @@ internal fun rememberProviderDelayEditorState(delayKey: String): ProviderDelayEd
 internal class ProviderAutoUpdateChoice(
     val items: List<String>,
     val selectedIndex: Int,
+    /** 当前间隔的简短文字（如「12 小时」「36 小时」），磁贴状态里用。 */
+    val currentLabel: String,
     val summary: String,
     val select: (Int) -> Unit,
 )
 
+/**
+ * 末尾的「自定义」和模块自动更新共用同一个弹窗；选它时弹出输入框，确定后才保存。
+ * 弹窗跟着调用处一起显示，所以这里顺带画出它。
+ */
 @Composable
 internal fun rememberProviderAutoUpdateChoice(): ProviderAutoUpdateChoice {
     val context = LocalContext.current
     var intervalHours by remember { mutableIntStateOf(ProviderAutoUpdatePolicy.intervalHours()) }
+    var showCustom by remember { mutableStateOf(false) }
+    val presets = ProviderAutoUpdatePolicy.CHOICE_HOURS
+    val apply: (Int) -> Unit = { hours ->
+        intervalHours = hours
+        ProviderAutoUpdatePolicy.putIntervalHours(hours)
+        // 立即应用调度变化（如改为不开启时取消已排任务）。
+        ProviderAutoUpdateScheduler.onAppOpened(context)
+    }
+    CustomUpdateIntervalDialog(
+        show = showCustom,
+        initialHours = intervalHours.takeIf(CustomUpdateInterval::isValid)
+            ?: RootConstants.DEFAULT_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS,
+        onDismiss = { showCustom = false },
+        onConfirm = apply,
+    )
+    val items = listOf(
+        stringResource(R.string.provider_auto_update_interval_off),
+        stringResource(R.string.provider_auto_update_interval_1h),
+        stringResource(R.string.provider_auto_update_interval_2h),
+        stringResource(R.string.provider_auto_update_interval_6h),
+        stringResource(R.string.provider_auto_update_interval_12h),
+        stringResource(R.string.provider_auto_update_interval_24h),
+    ) + customUpdateIntervalItem(presets, intervalHours)
+    val selectedIndex = CustomUpdateInterval.selectedIndex(presets, intervalHours)
     return ProviderAutoUpdateChoice(
-        items = listOf(
-            stringResource(R.string.provider_auto_update_interval_off),
-            stringResource(R.string.provider_auto_update_interval_1h),
-            stringResource(R.string.provider_auto_update_interval_2h),
-            stringResource(R.string.provider_auto_update_interval_6h),
-            stringResource(R.string.provider_auto_update_interval_12h),
-            stringResource(R.string.provider_auto_update_interval_24h),
-        ),
-        selectedIndex = ProviderAutoUpdatePolicy.CHOICE_HOURS.indexOf(intervalHours).coerceAtLeast(0),
+        items = items,
+        selectedIndex = selectedIndex,
+        currentLabel = if (CustomUpdateInterval.isCustomIndex(presets, selectedIndex)) {
+            stringResource(R.string.update_interval_custom_hours, intervalHours)
+        } else {
+            items[selectedIndex]
+        },
         summary = stringResource(
             if (intervalHours == ProviderAutoUpdatePolicy.INTERVAL_OFF) {
                 R.string.provider_auto_update_summary_off
@@ -233,10 +264,7 @@ internal fun rememberProviderAutoUpdateChoice(): ProviderAutoUpdateChoice {
             },
         ),
         select = { index ->
-            intervalHours = ProviderAutoUpdatePolicy.CHOICE_HOURS[index]
-            ProviderAutoUpdatePolicy.putIntervalHours(intervalHours)
-            // 立即应用调度变化（如改为不开启时取消已排任务）。
-            ProviderAutoUpdateScheduler.onAppOpened(context)
+            if (CustomUpdateInterval.isCustomIndex(presets, index)) showCustom = true else apply(presets[index])
         },
     )
 }

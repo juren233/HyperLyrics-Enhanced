@@ -48,7 +48,7 @@ android {
         applicationId = "com.juren233.hyperlyricsenhanced"
         minSdk = 33
         targetSdk = 37
-        versionCode = 250116
+        versionCode = 250118
         versionName = ciVersionName ?: "8.5.0-canary"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -188,6 +188,10 @@ dependencies {
     testImplementation(libs.junit)
     // 只进单元测试类路径，不打进 APK：用真实 Android 动画代码复现岛歌词视图的动画状态。
     testImplementation(libs.robolectric)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    // ui-test 默认带的 Espresso 3.5 在 SDK 37 上找不到 InputManager.getInstance()，用 3.7 起的版本。
+    testImplementation("androidx.test.espresso:espresso-core:3.7.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:${libs.versions.kotlinxCoroutines.get()}")
     testImplementation("org.json:json:20180813")
 

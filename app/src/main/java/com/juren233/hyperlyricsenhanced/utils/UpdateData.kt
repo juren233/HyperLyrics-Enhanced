@@ -1,15 +1,21 @@
 package com.juren233.hyperlyricsenhanced.utils
 
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
+import com.juren233.hyperlyricsenhanced.update.ModuleBuildVariant
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateChannel
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateHttp
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePlanner
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateSources
+import com.juren233.hyperlyricsenhanced.update.ReleaseSource
+import com.juren233.hyperlyricsenhanced.update.GitHubAsset
+import com.juren233.hyperlyricsenhanced.update.GitHubRelease
+import com.juren233.hyperlyricsenhanced.update.ReleaseApi
+import com.juren233.hyperlyricsenhanced.update.TextFetcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.Json
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
 
 /** 版本显示格式「版本名-构建号」，如 8.4.0-canary-240114；关于页、主页头卡与新版本提示共用。 */
 fun formatAppVersion(versionName: String, versionCode: Long): String = "$versionName-$versionCode"
@@ -21,72 +27,81 @@ data class AvailableUpdate(
     val displayVersion: String = formatAppVersion(versionName, versionCode)
 }
 
-@Serializable
-private data class GitHubLatestRelease(
-    @SerialName("tag_name") val tagName: String,
-    val assets: List<GitHubReleaseAsset> = emptyList(),
-)
-
-@Serializable
-private data class GitHubReleaseAsset(
-    val name: String,
-)
-
 object UpdateData {
-    private const val LATEST_RELEASE_API =
-        "https://api.github.com/repos/juren233/HyperLyrics-Enhanced/releases/latest"
-    private val json = Json { ignoreUnknownKeys = true }
-
     private val _availableUpdate = MutableStateFlow<AvailableUpdate?>(null)
     val availableUpdate = _availableUpdate.asStateFlow()
 
+    private val _updating = MutableStateFlow<AvailableUpdate?>(null)
+
+    /** 自动更新正在下载安装的版本；主页头卡和关于页这时显示「正在更新 x」。 */
+    val updating = _updating.asStateFlow()
+
+    /** 自动更新开始下载安装 [update]；没装上时「有新版本」要能接着显示它。 */
+    fun beginUpdating(update: AvailableUpdate) {
+        _availableUpdate.update { current -> if (current == null || current.versionCode < update.versionCode) update else current }
+        _updating.value = update
+    }
+
+    /** 下载安装结束（失败或中断）；成功时进程已被替换，走不到这里。 */
+    fun endUpdating(update: AvailableUpdate) {
+        _updating.compareAndSet(update, null)
+    }
+
+    /** 回到前台时调用：按所选通道刷新版本号下面那行「有新版本」。 */
     suspend fun refresh(
+        channel: ModuleUpdateChannel,
+        variant: ModuleBuildVariant,
         currentVersionName: String,
         currentVersionCode: Long,
     ) {
-        runCatching {
-            fetchLatestRelease()?.takeIf { latest ->
+        check(channel, variant, currentVersionName, currentVersionCode)
+    }
+
+    /**
+     * 查一次可用的新版本并更新 [availableUpdate]：
+     * - 开了自动更新就按所选通道看（Beta 看正式版和 Beta，Canary 三个都看），没开只看正式版；
+     * - 正式版还没有更新信息文件时（8.4.1 及更早），正式版部分用发布接口返回的这个正式版判断；
+     * - 成功时返回比当前新的版本（没有为 null）；通道里有一个来源读取失败就返回失败，[availableUpdate] 保持不变。
+     * 关于页点版本号、未开启自动更新时也用这个。
+     */
+    internal suspend fun check(
+        channel: ModuleUpdateChannel,
+        variant: ModuleBuildVariant,
+        currentVersionName: String,
+        currentVersionCode: Long,
+        fetcher: TextFetcher = ModuleUpdateHttp(),
+        api: ReleaseApi = fetcher as? ReleaseApi ?: ModuleUpdateHttp(),
+    ): Result<AvailableUpdate?> {
+        val lookup = if (channel == ModuleUpdateChannel.OFF) ModuleUpdateChannel.STABLE else channel
+        val loaded = withContext(ModuleDispatchers.IO) { ModuleUpdateSources.loadAll(lookup, fetcher, api) }
+        if (loaded.failed.isNotEmpty()) return Result.failure(IOException(loaded.failureReason()))
+        val fromManifests = ModuleUpdatePlanner.pickNewest(loaded.manifests, lookup, variant, currentVersionCode)
+            ?.let { AvailableUpdate(versionName = it.versionName, versionCode = it.versionCode) }
+        val fromStableRelease = loaded.releases[ReleaseSource.STABLE]?.let { release ->
+            val latest = latestFromRelease(release)
+                ?: return Result.failure(IOException("${ModuleUpdateSources.label(ReleaseSource.STABLE)}（发布信息无法识别）"))
+            latest.takeIf {
                 isUpdateAvailable(
-                    latestVersionName = latest.versionName,
-                    latestVersionCode = latest.versionCode,
+                    latestVersionName = it.versionName,
+                    latestVersionCode = it.versionCode,
                     currentVersionName = currentVersionName,
                     currentVersionCode = currentVersionCode,
                 )
             }
-        }.onSuccess { latest ->
-            _availableUpdate.value = latest
         }
+        val latest = listOfNotNull(fromManifests, fromStableRelease).maxByOrNull { it.versionCode }
+        _availableUpdate.value = latest
+        return Result.success(latest)
     }
 
-    private suspend fun fetchLatestRelease(): AvailableUpdate? = withContext(ModuleDispatchers.IO) {
-        val connection = URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection
-        try {
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 8_000
-            connection.readTimeout = 8_000
-            connection.useCaches = false
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent", "HyperLyrics-Enhanced-Android")
-            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-
-            val responseCode = connection.responseCode
-            if (responseCode !in 200..299) {
-                throw IllegalStateException("GitHub latest release request failed: HTTP $responseCode")
-            }
-
-            val release = connection.inputStream.bufferedReader().use { reader ->
-                json.decodeFromString<GitHubLatestRelease>(reader.readText())
-            }
-            val versionName = parseReleaseVersionName(release.tagName) ?: return@withContext null
-            val versionCode = extractReleaseVersionCode(
-                assetNames = release.assets.map(GitHubReleaseAsset::name),
-                versionName = versionName,
-            ) ?: return@withContext null
-
-            AvailableUpdate(versionName = versionName, versionCode = versionCode)
-        } finally {
-            connection.disconnect()
-        }
+    /** 没有更新信息文件的正式版：版本名取自标签 vX.Y.Z，构建号取自 APK 文件名。认不出时为 null。 */
+    internal fun latestFromRelease(release: GitHubRelease): AvailableUpdate? {
+        val versionName = parseReleaseVersionName(release.tagName) ?: return null
+        val versionCode = extractReleaseVersionCode(
+            assetNames = release.assets.map(GitHubAsset::name),
+            versionName = versionName,
+        ) ?: return null
+        return AvailableUpdate(versionName = versionName, versionCode = versionCode)
     }
 
     internal fun isUpdateAvailable(

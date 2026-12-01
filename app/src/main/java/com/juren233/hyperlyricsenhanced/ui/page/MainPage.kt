@@ -70,6 +70,7 @@ import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.FeatureEntryConfig
 import com.juren233.hyperlyricsenhanced.common.MoreSettingsPreferences
 import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.root.RootApplication
@@ -79,6 +80,11 @@ import com.juren233.hyperlyricsenhanced.ui.component.LyricHookPermissionSheet
 import com.juren233.hyperlyricsenhanced.ui.component.rememberLyricHookSwitchController
 import com.juren233.hyperlyricsenhanced.utils.MigrationData
 import com.juren233.hyperlyricsenhanced.utils.UpdateData
+import com.juren233.hyperlyricsenhanced.update.ModuleBuildVariant
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateChannel
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateManualCheck
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePrefs
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdater
 import com.juren233.hyperlyricsenhanced.service.LiveLyricService
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.PARALLEL_WINDOW_DIVIDER_ALPHA
@@ -166,6 +172,7 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val availableUpdate by UpdateData.availableUpdate.collectAsState()
+    val updatingUpdate by UpdateData.updating.collectAsState()
     val isWideScreen = rememberIsWideScreen()
     val navigationRailState = rememberNavigationRailState()
     // 侧边栏文字透明度：展开渐显、收起渐隐，文字始终位于展开位，不参与 miuix 的形变布局
@@ -415,6 +422,29 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
             null
         }
     }
+    // 关于页点版本号：开了自动更新就按通道检查并安装，没开只查正式版并提示。
+    val manualUpdateCheck = remember {
+        val appContext = context.applicationContext
+        ModuleUpdateManualCheck(
+            channel = { ModuleUpdatePrefs(appContext).channel },
+            update = { onProgress -> ModuleUpdater.run(appContext, ModuleUpdater.Request.Auto, onProgress = onProgress) },
+            checkStable = {
+                val prefs = ModuleUpdatePrefs(appContext)
+                UpdateData.check(
+                    channel = ModuleUpdateChannel.OFF,
+                    variant = ModuleBuildVariant.wanted(ModuleUpdateChannel.OFF, prefs.debugPreferred),
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                ).fold(
+                    onSuccess = { latest ->
+                        latest?.let { ModuleUpdateManualCheck.StableCheck.Available(it.displayVersion) }
+                            ?: ModuleUpdateManualCheck.StableCheck.UpToDate
+                    },
+                    onFailure = { ModuleUpdateManualCheck.StableCheck.Failed(it.message ?: it.javaClass.simpleName) },
+                )
+            },
+        )
+    }
     val aboutDeviceModel = remember { AboutDeviceInfoHelper.resolveDeviceModel() }
     var aboutDeviceName by remember { mutableStateOf(AboutDeviceInfoHelper.resolveDeviceName(context)) }
     LaunchedEffect(fullyComposed) {
@@ -489,6 +519,7 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
 
     // --- dialogs at outer level ---
     OneTapRefreshHost(controller = oneTapRefresh)
+    ModuleUpdateManualCheckDialogs(check = manualUpdateCheck, snackbarHostState = snackbarHostState)
 
     // --- migration dialog ---
     AppWindowDialog(
@@ -665,6 +696,7 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
                                 MainTab.Home -> HomePage(
                                     outerPadding = innerPadding,
                                     availableUpdateVersion = availableUpdate?.displayVersion,
+                                    updatingVersion = updatingUpdate?.displayVersion,
                                     showHyperIslandEntry = hyperIslandEntryEnabled,
                                     showAodLyricsEntry = aodLyricsEntryEnabled,
                                     showDynamicIslandEntry = dynamicIslandEntryEnabled,
@@ -700,6 +732,7 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
                                     outerPadding = innerPadding,
                                     aboutAppVersion = aboutAppVersion,
                                     availableUpdateVersion = availableUpdate?.displayVersion,
+                                    updatingVersion = updatingUpdate?.displayVersion,
                                     aboutDeviceName = aboutDeviceName,
                                     aboutDeviceModel = aboutDeviceModel,
                                     aboutOsVersion = aboutOsVersion,
@@ -708,6 +741,7 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
                                     onLicensesClick = { navigator.navigate(Route.Licenses) },
                                     onChangelogClick = { navigator.navigate(Route.Changelog) },
                                     onContributorsClick = { navigator.navigate(Route.Contributors) },
+                                    onVersionClick = { manualUpdateCheck.start(scope) },
                                     onHeroStateChanged = { state ->
                                         if (aboutHeroVisualState != state) {
                                             aboutHeroVisualState = state

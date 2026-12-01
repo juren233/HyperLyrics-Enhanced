@@ -6,14 +6,15 @@
 
 package com.juren233.hyperlyricsenhanced.provider.auto
 
+import com.juren233.hyperlyricsenhanced.common.CustomUpdateInterval
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 
 /**
  * 自动更新的间隔策略与节流决策。
  *
- * 用户选择的间隔只作用于「打开 App 时的检查节流」；后台周期任务固定为
- * 24 小时（国产 ROM 上常被推迟，打开 App 的检查才是实际主路径）。
+ * 用户选择的间隔作用于「打开 App 时的检查节流」；后台周期任务默认 24 小时
+ * （国产 ROM 上常被推迟，打开 App 的检查才是实际主路径），自定义超过 24 小时时按所选间隔。
  * 选择 24 小时表示完全交给后台周期，打开 App 不再额外触发检查。
  */
 object ProviderAutoUpdatePolicy {
@@ -24,7 +25,7 @@ object ProviderAutoUpdatePolicy {
     /** 仅保留 24 小时后台周期，打开 App 不额外触发。 */
     const val INTERVAL_PERIODIC_ONLY = 24
 
-    /** 可选间隔（小时），与设置页下拉顺序一一对应。 */
+    /** 可选间隔（小时），与设置页下拉顺序一一对应；末尾另有「自定义」（1–720 小时）。 */
     val CHOICE_HOURS = listOf(INTERVAL_OFF, 1, 2, 6, 12, INTERVAL_PERIODIC_ONLY)
 
     /**
@@ -55,14 +56,20 @@ object ProviderAutoUpdatePolicy {
             RootConstants.KEY_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS,
             RootConstants.DEFAULT_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS,
         )
-        return CHOICE_HOURS.firstOrNull { it == stored }
-            ?: RootConstants.DEFAULT_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS
+        return stored.takeIf(::isSupported) ?: RootConstants.DEFAULT_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS
     }
 
+    private fun isSupported(hours: Int): Boolean = hours in CHOICE_HOURS || CustomUpdateInterval.isValid(hours)
+
     fun putIntervalHours(hours: Int) {
-        require(hours in CHOICE_HOURS) { "不支持的自动更新间隔: $hours" }
+        require(isSupported(hours)) { "不支持的自动更新间隔: $hours" }
         PrefsBridge.putInt(RootConstants.KEY_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS, hours)
     }
+
+    /** 后台周期任务的间隔：不超过一天时固定 24 小时，自定义超过一天时按所选间隔。 */
+    fun periodHours(intervalHours: Int): Long = maxOf(PERIOD_HOURS, intervalHours.toLong())
+
+    private const val PERIOD_HOURS = 24L
 
     fun isEnabled(): Boolean = intervalHours() != INTERVAL_OFF
 

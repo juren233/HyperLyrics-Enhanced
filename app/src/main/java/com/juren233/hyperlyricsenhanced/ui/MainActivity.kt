@@ -21,6 +21,7 @@ import com.juren233.hyperlyricsenhanced.ui.utils.AppUtils
 import com.juren233.hyperlyricsenhanced.ui.utils.LocaleUtils
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import com.juren233.hyperlyricsenhanced.utils.UpdateData
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,7 +90,10 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         updateCheckJob?.cancel()
         updateCheckJob = updateCheckScope.launch {
+            val updatePrefs = ModuleUpdatePrefs(this@MainActivity)
             UpdateData.refresh(
+                channel = updatePrefs.channel,
+                variant = updatePrefs.wantedVariant,
                 currentVersionName = BuildConfig.VERSION_NAME,
                 currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
             )

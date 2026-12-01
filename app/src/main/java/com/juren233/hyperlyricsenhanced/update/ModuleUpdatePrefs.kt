@@ -9,6 +9,7 @@ package com.juren233.hyperlyricsenhanced.update
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import com.juren233.hyperlyricsenhanced.common.CustomUpdateInterval
 
 /**
  * 模块自动更新的设置，只存在主程序私有目录，不同步给目标进程。
@@ -24,10 +25,10 @@ class ModuleUpdatePrefs(private val prefs: SharedPreferences) {
         set(value) = prefs.edit { putInt(KEY_CHANNEL, value.prefValue) }
 
     var intervalHours: Int
-        get() = prefs.getInt(KEY_INTERVAL_HOURS, DEFAULT_INTERVAL_HOURS).takeIf { it in INTERVAL_CHOICES }
+        get() = prefs.getInt(KEY_INTERVAL_HOURS, DEFAULT_INTERVAL_HOURS).takeIf(CustomUpdateInterval::isValid)
             ?: DEFAULT_INTERVAL_HOURS
         set(value) {
-            require(value in INTERVAL_CHOICES) { "不支持的更新频率: $value" }
+            require(CustomUpdateInterval.isValid(value)) { "不支持的更新频率: $value" }
             prefs.edit { putInt(KEY_INTERVAL_HOURS, value) }
         }
 
@@ -48,6 +49,11 @@ class ModuleUpdatePrefs(private val prefs: SharedPreferences) {
         get() = prefs.getLong(KEY_PENDING_VERSION, 0L)
         set(value) = prefs.edit(commit = true) { putLong(KEY_PENDING_VERSION, value) }
 
+    /** 「自动更新已开启」通知发过没有；只在首次开启时发一次。 */
+    var enabledNoticeShown: Boolean
+        get() = prefs.getBoolean(KEY_ENABLED_NOTICE_SHOWN, false)
+        set(value) = prefs.edit { putBoolean(KEY_ENABLED_NOTICE_SHOWN, value) }
+
     fun shouldCheckNow(nowMs: Long = System.currentTimeMillis()): Boolean =
         channel != ModuleUpdateChannel.OFF && nowMs - lastCheckMs >= intervalHours * 3_600_000L
 
@@ -58,8 +64,10 @@ class ModuleUpdatePrefs(private val prefs: SharedPreferences) {
         private const val KEY_DEBUG = "debug_variant"
         private const val KEY_LAST_CHECK = "last_check_ms"
         private const val KEY_PENDING_VERSION = "pending_version_code"
+        private const val KEY_ENABLED_NOTICE_SHOWN = "enabled_notice_shown"
 
-        val INTERVAL_CHOICES = listOf(1, 2, 6, 12, 24)
+        /** 下拉里的预设选项；不在其中的值（含升级前选的 2、6 小时）显示为「自定义」。 */
+        val INTERVAL_CHOICES = listOf(1, 12, 24, 48, 72, 168)
         const val DEFAULT_INTERVAL_HOURS = 12
     }
 }

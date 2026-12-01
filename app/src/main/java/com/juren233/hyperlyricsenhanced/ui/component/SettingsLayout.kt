@@ -1,61 +1,64 @@
 /* Copyright 2026 juren233 */
 package com.juren233.hyperlyricsenhanced.ui.component
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.ui.graphics.colorspace.ColorSpaces
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.compositeOver
+import android.icu.text.BreakIterator
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
-import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.text.style.TextOverflow
-import top.yukonga.miuix.kmp.utils.PressFeedbackType
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.graphics.vector.PathBuilder
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import android.icu.text.BreakIterator
-import java.util.Locale
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
@@ -63,6 +66,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.ChevronForward
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PressFeedbackType
 
 /*
  * 设置页共用的布局尺寸与组件：卡片外边距、超级岛图形、提示卡片、头卡与磁贴。
@@ -409,6 +413,8 @@ fun HeroCard(
     modifier: Modifier = Modifier,
     tone: HeroTone = HeroTone.Accent,
     notes: List<String> = emptyList(),
+    /** 排在 [notes] 前面、会出现和消失的提示，每条为 null 时收起，走统一的展开收起过渡。 */
+    animatedNotes: List<String?> = emptyList(),
     onClick: (() -> Unit)? = null,
     /** 卡片最小高度；右下角装饰图标按同一比例随之缩放（默认即 Apple Music 体验优化页的头卡）。 */
     minHeight: Dp = HeroMinHeight,
@@ -490,6 +496,27 @@ fun HeroCard(
                     // 附加提示贴卡片左下角：卡片高于内容时，中间的空白留在提示上方。
                     Spacer(Modifier.height(10.dp))
                     Spacer(Modifier.weight(1f))
+                } else if (animatedNotes.isNotEmpty()) {
+                    Spacer(Modifier.weight(1f))
+                }
+                animatedNotes.forEach { note ->
+                    var shownNote by remember { mutableStateOf(note.orEmpty()) }
+                    if (note != null) shownNote = note
+                    AnimatedVisibility(visible = note != null, enter = SectionEnter, exit = SectionExit) {
+                        Column {
+                            // 和固定提示之间的间距跟着这一条一起展开收起。
+                            if (notes.isEmpty()) Spacer(Modifier.height(10.dp))
+                            HeroBodyText(
+                                text = shownNote,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = content,
+                                modifier = avoidIcon,
+                            )
+                            if (notes.isNotEmpty()) Spacer(Modifier.height(4.dp))
+                        }
+                    }
                 }
                 notes.forEachIndexed { index, note ->
                     if (index > 0) Spacer(Modifier.height(4.dp))
