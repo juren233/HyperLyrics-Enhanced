@@ -53,16 +53,23 @@ internal data class OnlineTranslationSelection(
     fun compose(
         latestNativeSong: Song,
         currentPublishedSong: Song?,
+        appleNativeSong: Song? = null,
     ): OnlineTranslationMatcher.Result? = composeMatched(
         latestNativeSong = latestNativeSong,
         currentPublishedSong = currentPublishedSong,
         rebasedCandidates = matchCandidates(latestNativeSong),
+        appleNativeSong = appleNativeSong,
     )
 
+    /**
+     * [appleNativeSong] 是本曲最近一份 Apple Music 原生歌曲（非补充歌词）。当前歌词来自三方歌词源时，
+     * 「Apple Music 原生」翻译取自它，按行对到当前歌词上。
+     */
     fun composeMatched(
         latestNativeSong: Song,
         currentPublishedSong: Song?,
         rebasedCandidates: Map<Source, OnlineTranslationMatcher.Result>,
+        appleNativeSong: Song? = null,
     ): OnlineTranslationMatcher.Result? {
         val automaticFill = control?.automaticFill != false
         val composed = if (automaticFill &&
@@ -103,6 +110,7 @@ internal data class OnlineTranslationSelection(
         val fullCandidates = onlineLinesBySource.mapValues { (_, onlineLines) ->
             OnlineTranslationMatcher.apply(strippedNativeSong, onlineLines)
         }
+        val appleNativeContent = appleNativeContentFor(latestNativeSong, appleNativeSong)
         return (
             composedWithLyricsSource ?: OnlineTranslationMatcher.Result(
                 song = latestNativeSong,
@@ -110,8 +118,8 @@ internal data class OnlineTranslationSelection(
                 averageMatchScore = 0.0,
             )
             )
-            .withSourceControl(latestNativeSong, fullCandidates, control)
-            .withSourceControlStats(latestNativeSong, fullCandidates)
+            .withSourceControl(appleNativeContent, fullCandidates, control)
+            .withSourceControlStats(appleNativeContent, fullCandidates)
     }
 
     /**
@@ -164,7 +172,7 @@ internal data class OnlineTranslationSelection(
     }
 
     private fun OnlineTranslationMatcher.Result.withSourceControl(
-        nativeSong: Song,
+        appleNativeContent: Song,
         fullCandidates: Map<Source, OnlineTranslationMatcher.Result>,
         control: OnlineSourceControl,
     ): OnlineTranslationMatcher.Result {
@@ -178,7 +186,7 @@ internal data class OnlineTranslationSelection(
         with(OnlineSourceOverride) {
             when {
                 control.translationNativeOnly -> composedSong =
-                    restoreNativeTranslation(composedSong, nativeSong)
+                    restoreNativeTranslation(composedSong, appleNativeContent)
                         .withMetadataValue(LyricMetadataKeys.ONLINE_TRANSLATION_SOURCE, null)
                 translationOverride != null -> composedSong =
                     overlayTranslation(composedSong, translationOverride.second)
@@ -189,7 +197,7 @@ internal data class OnlineTranslationSelection(
             }
             when {
                 control.pronunciationNativeOnly -> composedSong =
-                    restoreNativePronunciation(composedSong, nativeSong)
+                    restoreNativePronunciation(composedSong, appleNativeContent)
                         .withMetadataValue(LyricMetadataKeys.ONLINE_PRONUNCIATION_SOURCE, null)
                 pronunciationOverride != null -> composedSong =
                     overlayPronunciation(composedSong, pronunciationOverride.second)
@@ -213,14 +221,10 @@ internal data class OnlineTranslationSelection(
 
     /** Stats and states for dialogs that list every source, Apple Music first, for every track. */
     private fun OnlineTranslationMatcher.Result.withSourceControlStats(
-        nativeSong: Song,
+        appleSong: Song,
         fullCandidates: Map<Source, OnlineTranslationMatcher.Result>,
     ): OnlineTranslationMatcher.Result {
         val native = OnlineSourceOverride.APPLE_NATIVE
-        // 三方补充歌词自带的翻译/发音不是 Apple 的内容；这类歌曲的「Apple Music 原生」没有内容。
-        val appleSong = nativeSong.takeUnless {
-            it.metadata?.getString(LyricMetadataKeys.APPLE_MISSING_LYRICS_SUPPLEMENT).toBoolean()
-        } ?: OnlineSourceOverride.strip(nativeSong, translation = true, pronunciation = true)
         val translationStats = fullCandidates
             .map { (source, candidate) ->
                 source.name to OnlineSourceOverride.translationCoverage(candidate.song)
@@ -324,3 +328,55 @@ internal data class OnlineTranslationSelection(
         )
     }
 }
+
+/**
+ * 手选「Apple Music 原生」翻译（[translation] 为 true）或发音那一刻，在已发布的 [published] 上立即换成的内容。
+ */
+internal fun restoreAppleNativeContent(
+    published: Song,
+    currentSong: Song,
+    appleNativeSong: Song?,
+    translation: Boolean,
+): Song = with(OnlineSourceOverride) {
+    // 与随后按手选状态重新合成的结果取同一份内容：当前是三方歌词时为 Apple 原生歌曲按行对齐后的内容。
+    val appleContent = appleNativeContentFor(currentSong, appleNativeSong)
+    val content = if (translation) {
+        restoreNativeTranslation(published, appleContent)
+    } else {
+        restoreNativePronunciation(published, appleContent)
+    }
+    val sourceKey = if (translation) LyricMetadataKeys.ONLINE_TRANSLATION_SOURCE else LyricMetadataKeys.ONLINE_PRONUNCIATION_SOURCE
+    val overrideKey = if (translation) {
+        LyricMetadataKeys.ONLINE_TRANSLATION_OVERRIDES_NATIVE
+    } else {
+        LyricMetadataKeys.ONLINE_PRONUNCIATION_OVERRIDES_NATIVE
+    }
+    content.withMetadataValue(sourceKey, null).withMetadataFlag(overrideKey, false)
+}
+
+/**
+ * 「Apple Music 原生」在当前歌词上的内容。当前就是原生歌词时即它本身；当前歌词来自三方歌词源时，
+ * 行上的译文/发音属于歌词源，不算 Apple 的：清空后把 [appleNativeSong] 的译文和发音按行匹配到当前歌词上，
+ * 匹配方式与在线来源相同（拆行、时间偏差照样能对上）。没有同曲的原生歌曲时没有 Apple 内容。
+ */
+internal fun appleNativeContentFor(currentSong: Song, appleNativeSong: Song?): Song {
+    if (!currentSong.isMissingLyricsSupplement()) return currentSong
+    val stripped = OnlineSourceOverride.strip(currentSong, translation = true, pronunciation = true)
+    val native = appleNativeSong
+        ?.takeIf { it.id == currentSong.id && !it.isMissingLyricsSupplement() }
+        ?: return stripped
+    val nativeLines = native.lyrics.orEmpty().mapNotNull { line ->
+        val text = line.text?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+        LrcLine(
+            startTimeMs = line.begin,
+            content = text,
+            translation = OnlineTranslationContentPolicy.sanitize(line.translation),
+            romanization = line.roma?.trim()?.takeIf(String::isNotEmpty),
+        )
+    }
+    if (nativeLines.none { it.translation != null || it.romanization != null }) return stripped
+    return OnlineTranslationMatcher.apply(stripped, nativeLines).song
+}
+
+private fun Song.isMissingLyricsSupplement(): Boolean =
+    metadata?.getString(LyricMetadataKeys.APPLE_MISSING_LYRICS_SUPPLEMENT).toBoolean()

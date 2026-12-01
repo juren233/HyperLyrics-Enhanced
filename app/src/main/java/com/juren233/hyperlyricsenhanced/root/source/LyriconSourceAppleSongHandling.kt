@@ -68,6 +68,7 @@ import kotlin.math.abs
 
 internal fun LyriconSource.handleAppleSong(incomingSong: LocalSong?) {
     val previousSong = currentAppleSong
+    val previousNativeSong = currentAppleNativeSong
     if (incomingSong != null && !isMissingLyricsSupplement(incomingSong)) {
         publication.rememberNative(incomingSong)
     }
@@ -188,6 +189,24 @@ internal fun LyriconSource.handleAppleSong(incomingSong: LocalSong?) {
     if (repeatedLyricsNeedingEnrichment) {
         refreshRetainedAppleMetadata(song)
         publication.acceptAppleInput(song, hasAppleNativeLyrics(song))
+        // 当前是三方歌词，Apple 原生译文/发音晚到：「Apple Music 原生」的内容变了，按已有检索结果重新合成。
+        // 检索仍在进行或结果待落地时不用重排，落地时会取到这份新的原生歌曲。
+        if (
+            song != null &&
+            appleNativeContentChangedUnderSupplement(previousNativeSong, incomingSong, song) &&
+            wantsSourceControlSearch(song) &&
+            !onlineTranslationRunning &&
+            !onlineTranslationResultReady
+        ) {
+            diagnostic("Apple Music 原生译文/发音更新，重新合成在线内容: id=${song.id}")
+            cancelOnlineTranslation(
+                clearAttempt = true,
+                clearMatched = false,
+                reason = "apple_native_content_updated",
+            )
+            scheduleOnlineTranslation(song, selectionChanged = true)
+            return
+        }
         debug("忽略同一首歌的重复待补全歌词: title=${song?.name}")
         return
     }
@@ -314,13 +333,24 @@ internal fun LyriconSource.acceptInAppAppleSong(song: LocalSong?) {
     )
     val inAppSong = inAppApple.song()
     if (accepted.update != AppleInAppSong.Update.SAME_TRACK || inAppSong == null) return
+    val target = inAppApple.target
+    if (!wantsOnlineSearchAfterSongUpdate(inAppSong, target)) return
     // 歌词晚到、原名到达等同曲更新：与正式路径同一条规则决定是否重新检索；
     // 同一 attempt（含原名元数据）已在进行或已完成时不重复触发。
-    if (
-        wantsOnlineSearchAfterSongUpdate(inAppSong, inAppApple.target) &&
-        translationIdentity(inAppSong) != inAppApple.target.request.snapshot().attempt
-    ) {
-        scheduleOnlineTranslation(inAppSong, inAppApple.target)
+    if (translationIdentity(inAppSong) != target.request.snapshot().attempt) {
+        scheduleOnlineTranslation(inAppSong, target)
+        return
+    }
+    // 当前是三方歌词，Apple 原生译文/发音晚到：按已有检索结果重新合成；检索未结束时落地会取到新的原生歌曲。
+    val request = target.request.snapshot()
+    if (accepted.nativeContentChanged && !request.running && !request.resultReady) {
+        cancelOnlineTranslation(
+            clearAttempt = true,
+            clearMatched = false,
+            reason = "apple_native_content_updated",
+            target = target,
+        )
+        scheduleOnlineTranslation(inAppSong, target, selectionChanged = true)
     }
 }
 

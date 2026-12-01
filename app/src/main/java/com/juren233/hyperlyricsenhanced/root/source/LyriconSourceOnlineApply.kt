@@ -106,6 +106,7 @@ internal fun LyriconSource.applyOnlineTranslationResult(
                                 latestNativeSong = snapshot.nativeSong,
                                 currentPublishedSong = published,
                                 rebasedCandidates = candidates,
+                                appleNativeSong = snapshot.appleNativeSong,
                             ),
                         )
                     }
@@ -143,9 +144,15 @@ private data class TranslationApplySnapshot(
     val nativeSong: LocalSong,
     val publishedSong: LocalSong?,
     val hideMandarinPinyin: Boolean,
+    /** 本曲最近一份 Apple Music 原生歌曲；当前歌词来自三方歌词源时「Apple Music 原生」翻译取自它。 */
+    val appleNativeSong: LocalSong? = null,
 ) {
     // Song and its lyric lines are mutable models; the worker must not share their live instances.
-    fun detached() = copy(nativeSong = nativeSong.deepCopy(), publishedSong = publishedSong?.deepCopy())
+    fun detached() = copy(
+        nativeSong = nativeSong.deepCopy(),
+        publishedSong = publishedSong?.deepCopy(),
+        appleNativeSong = appleNativeSong?.deepCopy(),
+    )
 }
 
 private data class PreparedOnlineTranslation(
@@ -164,6 +171,7 @@ private fun LyriconSource.captureTranslationApplySnapshot(
         val inAppPublished = inAppApple.publishedSong()?.takeIf { isSameTrack(it, inAppSong) }
         return TranslationApplySnapshot(
             null, true, inAppSong, inAppPublished, isHideMandarinPinyinEnabled(),
+            appleNativeSong = inAppApple.nativeSong()?.takeIf { isSameTrack(it, inAppSong) },
         )
     }
     val playerPackage = activeCentralPlayerPackageName
@@ -174,6 +182,8 @@ private fun LyriconSource.captureTranslationApplySnapshot(
         ?.takeIf { isSameTrack(it, nativeSong) }
     return TranslationApplySnapshot(
         playerPackage, appleRequest, nativeSong, published, isHideMandarinPinyinEnabled(),
+        appleNativeSong = currentAppleNativeSong
+            ?.takeIf { appleRequest && isSameTrack(it, nativeSong) },
     )
 }
 

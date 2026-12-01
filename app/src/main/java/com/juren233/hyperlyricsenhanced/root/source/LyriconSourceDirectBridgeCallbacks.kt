@@ -523,28 +523,13 @@ private fun LyriconSource.restoreAppleNativeOnlineContent(
         reason = "temporary_" + contentType + "_native_selected",
         target = target,
     )
-    val sourceKey = if (translation) {
-        LyricMetadataKeys.ONLINE_TRANSLATION_SOURCE
-    } else {
-        LyricMetadataKeys.ONLINE_PRONUNCIATION_SOURCE
-    }
-    val overrideKey = if (translation) {
-        LyricMetadataKeys.ONLINE_TRANSLATION_OVERRIDES_NATIVE
-    } else {
-        LyricMetadataKeys.ONLINE_PRONUNCIATION_OVERRIDES_NATIVE
-    }
-    fun restored(song: LocalSong): LocalSong = with(OnlineSourceOverride) {
-        val content = if (translation) {
-            restoreNativeTranslation(song, nativeSong)
-        } else {
-            restoreNativePronunciation(song, nativeSong)
-        }
-        content.withMetadataValue(sourceKey, null).withMetadataFlag(overrideKey, false)
-    }
+    // 当前是三方歌词时「Apple Music 原生」取本曲 Apple 原生歌曲按行对齐的内容，与随后重新合成的结果一致。
+    val appleNativeSong = (if (target.inAppOnly) inAppApple.nativeSong() else currentAppleNativeSong)
+        ?.takeIf { isSameTrack(it, nativeSong) }
     val published = (if (target.inAppOnly) inAppApple.publishedSong() else currentPublishedAppleSong)
         ?.takeIf { isSameTrack(it, nativeSong) }
     if (published != null && OnlineSourceOverride.changesContent(nativeSong, published)) {
-        val restoredSong = restored(published)
+        val restoredSong = restoreAppleNativeContent(published, nativeSong, appleNativeSong, translation)
         if (target.inAppOnly) {
             // 应用内模式不上岛；应用内页面的内容随下面重排的检索结果重新回传。
             inAppApple.recordPublished(restoredSong)

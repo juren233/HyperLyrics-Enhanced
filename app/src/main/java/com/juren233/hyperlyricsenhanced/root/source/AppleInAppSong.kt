@@ -71,6 +71,8 @@ internal class AppleInAppSong(
         val update: Update,
         /** 同一首歌的原名元数据变了：此前因缺原名而未命中的检索需要重新进行。 */
         val originalMetadataChanged: Boolean = false,
+        /** 当前是三方补充歌词，同曲 Apple 原生歌曲的译文或发音变了：「Apple Music 原生」的内容需要重新合成。 */
+        val nativeContentChanged: Boolean = false,
     )
 
     /** Apple Music 重新成为活动播放者时，槽位交还给正式状态的内容。 */
@@ -148,6 +150,7 @@ internal class AppleInAppSong(
             nativeLyricsConfirmed = hasNativeLyrics(incoming)
             return Accepted(Update.NEW_TRACK)
         }
+        val previousNative = nativeSong
         if (!isSupplement(incoming)) nativeSong = incoming
         val originalMetadataChanged =
             AppleOnlineTranslationRequestPolicy.originalMetadataChanged(previous, incoming)
@@ -168,7 +171,11 @@ internal class AppleInAppSong(
             song = result
             nativeLyricsConfirmed = hasNativeLyrics(result)
         }
-        return Accepted(Update.SAME_TRACK, originalMetadataChanged)
+        return Accepted(
+            update = Update.SAME_TRACK,
+            originalMetadataChanged = originalMetadataChanged,
+            nativeContentChanged = appleNativeContentChangedUnderSupplement(previousNative, incoming, song),
+        )
     }
 
     /** 用户在应用内切歌词来源成功：槽位歌曲换成补充歌曲，并记下确认的来源。 */

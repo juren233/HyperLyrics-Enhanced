@@ -7,6 +7,7 @@
 package com.juren233.hyperlyricsenhanced.root.source
 
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
+import com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationContentPolicy
 import com.juren233.hyperlyricsenhanced.lyric.LrcLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song as LocalSong
 import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
@@ -180,6 +181,39 @@ internal fun shouldKeepRunningAppleEnrichment(
     needsEnrichment &&
     !originalMetadataChanged &&
     enrichmentRunning
+
+/**
+ * 当前歌词是三方补充歌词时，同曲 Apple 原生歌曲重发带来了不同的译文或发音（例如译文晚到）。
+ * 这时「Apple Music 原生」在翻译/发音切换里的内容变了，需要按已有检索结果重新合成。
+ * 当前就是原生歌词时由原生歌词的更新流程处理，这里不算。
+ */
+internal fun appleNativeContentChangedUnderSupplement(
+    previousNative: LocalSong?,
+    incomingSong: LocalSong?,
+    currentSong: LocalSong?,
+): Boolean {
+    if (incomingSong == null || currentSong == null) return false
+    if (incomingSong.isAppleMissingLyricsSupplement() || !currentSong.isAppleMissingLyricsSupplement()) return false
+    val songId = incomingSong.id?.takeIf(String::isNotBlank) ?: return false
+    if (currentSong.id != songId) return false
+    val before = previousNative?.takeIf { it.id == songId }?.appleNativeContent().orEmpty()
+    return before != incomingSong.appleNativeContent()
+}
+
+private fun LocalSong.isAppleMissingLyricsSupplement(): Boolean =
+    metadata?.getString(LyricMetadataKeys.APPLE_MISSING_LYRICS_SUPPLEMENT).toBoolean()
+
+/** 各行的正文、译文与发音；整首没有译文也没有发音时为空。 */
+private fun LocalSong.appleNativeContent(): List<Triple<String?, String?, String?>> {
+    val lines = lyrics.orEmpty().map { line ->
+        Triple(
+            line.text,
+            OnlineTranslationContentPolicy.sanitize(line.translation),
+            line.roma?.trim()?.takeIf(String::isNotEmpty),
+        )
+    }
+    return lines.takeIf { content -> content.any { it.second != null || it.third != null } }.orEmpty()
+}
 
 internal fun shouldClearAppleOnlineTranslationAttempt(
     sameTrack: Boolean,
