@@ -11,7 +11,23 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.PixelCopy
 import android.view.View
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -22,6 +38,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.time.Duration
+import androidx.compose.ui.graphics.Color as ComposeColor
 
 /**
  * [WindowScreenshot]：截到的必须是调用这一刻的界面，不能是窗口最后一次画出来的旧帧。
@@ -132,6 +150,63 @@ class WindowScreenshotTest {
         } finally {
             renderer.start()
         }
+    }
+
+    @Test
+    fun `窗口那一帧没画出来时新出现的 Compose 图层_截图里也画出来`() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        var show by mutableStateOf(false)
+        var bounds = Rect.Zero
+        activity.setContent {
+            Box(Modifier.fillMaxSize().background(ComposeColor.Blue)) {
+                if (show) {
+                    // 离屏合成的图层：硬件渲染时这个节点画到单独的图层里。
+                    Box(
+                        Modifier.size(100.dp)
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .background(ComposeColor.Red)
+                            .onGloballyPositioned { bounds = it.boundsInWindow() },
+                    )
+                }
+            }
+        }
+        looper.idleFor(Duration.ofSeconds(1))
+
+        // 图层出现的那一帧窗口没画出来（CI 上两帧挨得太近被丢弃时就是这样）：图层建好了，内容没画进去。
+        val renderer = windowRenderer(activity.window.decorView)
+        renderer.stop()
+        try {
+            show = true
+            looper.idleFor(Duration.ofSeconds(1))
+        } finally {
+            renderer.start()
+        }
+        val shot = WindowScreenshot.capture(activity)
+        assertEquals("截图里应画出图层内容", Color.RED, shot.getPixel(bounds.center.x.toInt(), bounds.center.y.toInt()))
+    }
+
+    @Test
+    fun `窗口那一帧没画出来时新出现的硬件图层 View_截图里也画出来`() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val container = FrameLayout(activity).apply { setBackgroundColor(Color.BLUE) }
+        activity.setContentView(container)
+        looper.idle()
+
+        val renderer = windowRenderer(activity.window.decorView)
+        renderer.stop()
+        val layered = View(activity).apply {
+            setBackgroundColor(Color.RED)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        }
+        try {
+            container.addView(layered, FrameLayout.LayoutParams(300, 300))
+            looper.idle()
+        } finally {
+            renderer.start()
+        }
+        val location = IntArray(2).also { layered.getLocationInWindow(it) }
+        val shot = WindowScreenshot.capture(activity)
+        assertEquals("截图里应画出图层内容", Color.RED, shot.getPixel(location[0] + 150, location[1] + 150))
     }
 
     @Test
