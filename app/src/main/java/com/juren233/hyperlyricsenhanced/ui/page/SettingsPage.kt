@@ -369,6 +369,14 @@ private fun LazyListScope.settingsSections(
         }
     }
 
+    // 更新：模块自动更新，放在杂项上方。
+    item(key = "module_update_title") {
+        SmallTitle(text = stringResource(R.string.title_update))
+    }
+    item(key = "module_update_content") {
+        ModuleUpdateSettingsCard()
+    }
+
     // 杂项：与旧版一致，放在页面最底部。
     item(key = "misc_title") {
         SmallTitle(text = stringResource(R.string.title_misc))

@@ -13,6 +13,7 @@ import com.juren233.hyperlyricsenhanced.common.SetupFlowVersion
 import com.juren233.hyperlyricsenhanced.common.MoreSettingsPreferences
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.provider.auto.ProviderAutoUpdateScheduler
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateScheduler
 import com.juren233.hyperlyricsenhanced.ui.navigation.AppNavigation
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
 import com.juren233.hyperlyricsenhanced.ui.page.main.OneTapRefreshRequest
@@ -61,6 +62,8 @@ class MainActivity : ComponentActivity() {
 
         // 后台插件自动更新：注册周期任务，并按节流触发一次打开 App 的检查。
         ProviderAutoUpdateScheduler.onAppOpened(this)
+        // 模块自动更新：按用户选的频率注册周期任务，到点时补一次检查。
+        ModuleUpdateScheduler.refresh(this)
 
         // 从插件更新通知进入：首页据此打开一键刷新面板（重建时不重复处理）。
         if (savedInstanceState == null) OneTapRefreshRequest.handle(intent)

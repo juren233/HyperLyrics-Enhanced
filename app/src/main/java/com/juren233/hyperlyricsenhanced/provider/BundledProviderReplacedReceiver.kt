@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleThreads
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateCompletion
 
 /**
  * 模块升级安装完成后系统发来 MY_PACKAGE_REPLACED：拉起主程序进程，LSPosed 随之把 Xposed 服务
@@ -20,6 +21,9 @@ class BundledProviderReplacedReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        runCatching { ModuleUpdateCompletion.onPackageReplaced(context) }.onFailure { error ->
+            OfficialProviderAcquisitionLog.warn("模块更新收尾失败: ${OfficialProviderAcquisitionLog.describe(error)}", error)
+        }
         OfficialProviderAcquisitionLog.info("模块已升级，等待 Xposed 服务以转存内置插件")
         val pending = goAsync()
         ModuleThreads.newThread("hle-bundled-provider-wait") {

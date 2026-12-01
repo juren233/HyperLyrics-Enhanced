@@ -23,8 +23,8 @@ permissions:
 # 任务结构：
 #   gate    → 解析版本与渠道，决定是否构建
 #   check   → 单元测试与 Lint（与 build 并行）
-#   build   → 编译、签名；canary 在这里直接出包打标签，不等 check
-#   publish → 仅 stable / beta：等 check 与 build 都通过后才发布
+#   build   → 编译、签名；canary 在这里直接出包打标签、更新滚动的 canary 预发布，不等 check
+#   publish → 仅 stable / beta：等 check 与 build 都通过后才发布（附带应用内更新的补丁和 manifest）
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -187,6 +187,17 @@ jobs:
 
           ./gradlew --no-daemon --max-workers=4 "${tasks[@]}" \
             --build-cache -PciVersionName="$FULL_NAME"
+
+      - name: 安装 Python Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: 模块更新脚本测试 Update Script Tests
+        run: |
+          set -euo pipefail
+          python3 -m pip install bsdiff4==1.4.4
+          python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
       - name: 计算 Robolectric SDK 缓存键 Compute Robolectric SDK Cache Key
         id: robolectric-key
@@ -371,6 +382,78 @@ jobs:
             -m "对应 GitHub Actions：${RUN_URL}"
           git push origin "$FULL_TAG"
 
+      - name: 安装 Python Setup Python
+        if: github.event_name != 'pull_request' && needs.gate.outputs.channel == 'canary'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      # 旧完整包取自以前各次 Canary 上传的 artifact，取最近 3 个；过期或取不到的只跳过，
+      # 手机在 manifest 里找不到自己那个版本的补丁时会改下完整包。
+      - name: 生成应用内更新文件 Prepare Canary Update Assets
+        if: github.event_name != 'pull_request' && needs.gate.outputs.channel == 'canary'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STORE_PASS: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ALIAS }}
+          V_NAME: ${{ needs.gate.outputs.full_name }}
+          V_CODE: ${{ needs.gate.outputs.code }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install bsdiff4==1.4.4
+          export BTDIR="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          export KS=release.jks
+          python3 .github/scripts/prepare_update_assets.py \
+            --channel canary --tag canary \
+            --version-name "$V_NAME" --version-code "$V_CODE" \
+            --variant "debug=HyperLyrics Enhanced-debug-v${V_NAME}-${V_CODE}.apk" \
+            --bases-from-canary-artifacts \
+            --out-dir update-assets
+
+      # 只保留一个 canary 预发布：每次把 canary 标签移到本次提交，覆盖说明和文件。
+      - name: 更新 Canary 预发布 Update Rolling Canary Pre-release
+        if: github.event_name != 'pull_request' && needs.gate.outputs.channel == 'canary'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          V_NAME: ${{ needs.gate.outputs.full_name }}
+          V_CODE: ${{ needs.gate.outputs.code }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          APK="HyperLyrics Enhanced-debug-v${V_NAME}-${V_CODE}.apk"
+          TITLE="Canary"
+          .github/scripts/generate-canary-body.sh "$V_NAME" "$V_CODE" "$COMMIT_SHA" "$RUN_URL" > "$RUNNER_TEMP/canary-body.md"
+
+          git tag -f canary "$COMMIT_SHA"
+          git push -f origin refs/tags/canary
+
+          if gh release view canary >/dev/null 2>&1; then
+            gh release edit canary --title "$TITLE" --notes-file "$RUNNER_TEMP/canary-body.md" --prerelease
+          else
+            gh release create canary --verify-tag --title "$TITLE" --notes-file "$RUNNER_TEMP/canary-body.md" --prerelease
+          fi
+
+          # 先传完整包和补丁，最后传 manifest：手机读到新 manifest 时它列的文件都已就位。
+          shopt -s nullglob
+          patches=(update-assets/*.hlepatch)
+          gh release upload canary "$APK" "${patches[@]}" --clobber
+          gh release upload canary update-assets/update-manifest.json --clobber
+
+          # GitHub 把文件名里的空格换成点；不在本次文件里的旧文件删掉。
+          keep="$(printf '%s\n' "${APK// /.}" update-manifest.json)"
+          for patch in "${patches[@]}"; do
+            keep+=$'\n'"${patch##*/}"
+          done
+          gh release view canary --json assets --jq '.assets[].name' | while IFS= read -r name; do
+            if ! grep -qxF -- "$name" <<<"$keep"; then
+              gh release delete-asset canary "$name" --yes
+            fi
+          done
+
       - name: 暂存待发布 APK Stage Signed APKs
         if: github.event_name != 'pull_request' && (needs.gate.outputs.channel == 'stable' || needs.gate.outputs.channel == 'beta')
         uses: actions/upload-artifact@v7
@@ -399,17 +482,60 @@ jobs:
           name: signed-apks-${{ github.run_id }}-${{ github.run_attempt }}
           path: .
 
+      - name: 安装 Android SDK Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: build-tools;34.0.0
+
+      - name: 安装 Python Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      # 旧完整包取自以前的正式版和 Beta 发布：最近 3 个，再加最近一个正式版。
+      - name: 生成应用内更新文件 Prepare Update Assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          STORE_PASS: ${{ secrets.KEY_STORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ALIAS }}
+          CHANNEL: ${{ needs.gate.outputs.channel }}
+          V_NAME: ${{ needs.gate.outputs.full_name }}
+          V_CODE: ${{ needs.gate.outputs.code }}
+        run: |
+          set -euo pipefail
+          python3 -m pip install bsdiff4==1.4.4
+          export KS="$RUNNER_TEMP/release.jks"
+          echo "$SIGNING_KEY" | base64 -d > "$KS"
+          export BTDIR="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          python3 .github/scripts/prepare_update_assets.py \
+            --channel "$CHANNEL" --tag "v${V_NAME}" \
+            --version-name "$V_NAME" --version-code "$V_CODE" \
+            --variant "release=HyperLyrics Enhanced-release-v${V_NAME}-${V_CODE}.apk" \
+            --variant "debug=HyperLyrics Enhanced-debug-v${V_NAME}-${V_CODE}.apk" \
+            --bases-from-releases \
+            --out-dir update-assets
+          rm -f "$KS"
+
       - name: 生成发布说明 Generate Release Body
         id: release_body
         env:
           CHANNEL: ${{ needs.gate.outputs.channel }}
+          V_NAME: ${{ needs.gate.outputs.full_name }}
+          V_CODE: ${{ needs.gate.outputs.code }}
         run: |
           set -euo pipefail
 
           BODY_DELIMITER="release_body_$(git rev-parse HEAD)"
-          echo "body<<$BODY_DELIMITER" >> "$GITHUB_OUTPUT"
-          .github/scripts/generate-release-body.sh HEAD "$CHANNEL" >> "$GITHUB_OUTPUT"
-          echo "$BODY_DELIMITER" >> "$GITHUB_OUTPUT"
+          {
+            echo "body<<$BODY_DELIMITER"
+            .github/scripts/generate-release-body.sh HEAD "$CHANNEL" "$V_NAME" "$V_CODE"
+            echo "$BODY_DELIMITER"
+            echo "lsposed_body<<$BODY_DELIMITER"
+            .github/scripts/generate-release-body.sh HEAD "$CHANNEL" "$V_NAME" "$V_CODE" lsposed
+            echo "$BODY_DELIMITER"
+          } >> "$GITHUB_OUTPUT"
 
       - name: 创建正式版发布 Create Stable Release
         if: github.ref == 'refs/heads/main' && needs.gate.outputs.channel == 'stable'
@@ -425,6 +551,7 @@ jobs:
           files: |
             HyperLyrics Enhanced-debug-v${{ needs.gate.outputs.full_name }}-${{ needs.gate.outputs.code }}.apk
             HyperLyrics Enhanced-release-v${{ needs.gate.outputs.full_name }}-${{ needs.gate.outputs.code }}.apk
+            update-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -442,6 +569,7 @@ jobs:
           files: |
             HyperLyrics Enhanced-debug-v${{ needs.gate.outputs.full_name }}-${{ needs.gate.outputs.code }}.apk
             HyperLyrics Enhanced-release-v${{ needs.gate.outputs.full_name }}-${{ needs.gate.outputs.code }}.apk
+            update-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -481,7 +609,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.LSP_REPO_TOKEN }}
           LSP_REPO: Xposed-Modules-Repo/com.juren233.hyperlyricsenhanced
-          RELEASE_BODY: ${{ steps.release_body.outputs.body }}
+          RELEASE_BODY: ${{ steps.release_body.outputs.lsposed_body }}
           V_NAME: ${{ needs.gate.outputs.full_name }}
           V_CODE: ${{ needs.gate.outputs.code }}
         run: |

@@ -23,9 +23,11 @@ import org.robolectric.Shadows.shadowOf
  */
 internal object WindowScreenshot {
 
-    fun capture(activity: Activity): Bitmap {
+    fun capture(activity: Activity): Bitmap = capture(activity.window.decorView)
+
+    /** 截任意一个窗口的根 View，比如弹窗自己的窗口。 */
+    fun capture(decor: View): Bitmap {
         shadowOf(Looper.getMainLooper()).idle()
-        val decor = activity.window.decorView
         val width = decor.width
         val height = decor.height
         check(width > 0 && height > 0) { "窗口还没有布局：${width}x$height" }

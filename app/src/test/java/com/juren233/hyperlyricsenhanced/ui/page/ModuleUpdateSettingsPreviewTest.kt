@@ -1,0 +1,159 @@
+package com.juren233.hyperlyricsenhanced.ui.page
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
+import com.juren233.hyperlyricsenhanced.R
+import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
+import com.juren233.hyperlyricsenhanced.ui.component.SimpleDialog
+import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
+import com.juren233.hyperlyricsenhanced.update.ModuleBuildVariant
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateChannel
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePrefs
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateProgress
+import org.junit.Assume.assumeTrue
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runners.MethodSorters
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.io.File
+import java.time.Duration
+
+/**
+ * 按真机尺寸（宽 393dp、xxhdpi）把设置页「更新」分类和它的弹窗画成 PNG，浅色和深色各一张。
+ * 只在带 -PhleTestResources 运行时出图，平时跳过。
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [37], qualifiers = "zh-rCN-w393dp-h852dp-xxhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+// 弹窗那组要先跑：先画过设置项再画弹窗时，Robolectric 里弹窗不会显示出来。
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class ModuleUpdateSettingsPreviewTest {
+
+    private val out = File("build/module-update-preview").apply { mkdirs() }
+
+    private fun render(name: String, themeMode: Int, channel: ModuleUpdateChannel, debug: Boolean = false, dialog: @Composable () -> Unit = {}) {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        assumeTrue(runCatching { activity.getString(R.string.title_update) }.isSuccess)
+        activity.getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE).edit(commit = true) {
+            putInt(UIConstants.KEY_THEME_MODE, themeMode)
+        }
+        ModuleUpdatePrefs(activity).apply {
+            this.channel = channel
+            debugPreferred = debug
+        }
+        val before = ShadowDialog.getShownDialogs().toSet()
+        activity.setContent {
+            ThemeUtils.MiuixThemeWrapper {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .background(MiuixTheme.colorScheme.surface)
+                        .padding(vertical = 12.dp),
+                ) {
+                    SmallTitle(text = stringResource(R.string.title_update))
+                    ModuleUpdateSettingsCard()
+                    SmallTitle(text = stringResource(R.string.title_misc))
+                }
+                dialog()
+            }
+        }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        val page = WindowScreenshot.capture(activity)
+        // 弹窗在自己的窗口里：只叠这次弹出来的弹窗。
+        val windows = ShadowDialog.getShownDialogs()
+            .filter { it !in before && it.isShowing }
+            .mapNotNull { it.window?.decorView }
+            .filter { it.width > 0 && it.height > 0 }
+        val result = page.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(result)
+        windows.forEach { window ->
+            val shot = WindowScreenshot.capture(window)
+            val location = IntArray(2).also { window.getLocationOnScreen(it) }
+            canvas.drawBitmap(shot, location[0].toFloat(), location[1].toFloat(), null)
+        }
+        val suffix = if (themeMode == 2) "dark" else "light"
+        File(out, "$name-$suffix.png").outputStream().use { result.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        controller.pause().stop().destroy()
+    }
+
+    private fun bothThemes(block: (Int) -> Unit) {
+        block(1)
+        block(2)
+    }
+
+    @Test
+    fun b_previewSection() = bothThemes { theme ->
+        render("1-off", theme, ModuleUpdateChannel.OFF)
+        render("2-stable-release", theme, ModuleUpdateChannel.STABLE)
+        render("3-beta-debug", theme, ModuleUpdateChannel.BETA, debug = true)
+        render("4-canary", theme, ModuleUpdateChannel.CANARY)
+    }
+
+    @Test
+    fun a_previewDialogs() = bothThemes { theme ->
+        render("5-beta-warning", theme, ModuleUpdateChannel.STABLE) {
+            ChannelWarningDialog(channel = ModuleUpdateChannel.BETA, onDismiss = {}, onConfirm = {})
+        }
+        render("6-canary-warning", theme, ModuleUpdateChannel.STABLE) {
+            ChannelWarningDialog(channel = ModuleUpdateChannel.CANARY, onDismiss = {}, onConfirm = {})
+        }
+        render("7-no-root", theme, ModuleUpdateChannel.OFF) {
+            SimpleOkDialog(
+                show = true,
+                title = stringResource(R.string.module_update_no_root_title),
+                summary = stringResource(R.string.module_update_no_root_summary),
+                onDismiss = {},
+            )
+        }
+        render("8-battery", theme, ModuleUpdateChannel.STABLE) {
+            SimpleDialog(
+                show = true,
+                title = stringResource(R.string.module_update_battery_title),
+                summary = stringResource(R.string.module_update_battery_summary),
+                confirmText = stringResource(R.string.module_update_battery_confirm),
+                onDismiss = {},
+                onConfirm = {},
+            )
+        }
+        render("9-ask-switch", theme, ModuleUpdateChannel.STABLE) {
+            SimpleDialog(
+                show = true,
+                title = stringResource(R.string.module_update_ask_switch_release),
+                summary = stringResource(R.string.module_update_ask_switch_summary),
+                confirmText = stringResource(R.string.module_update_switch_now),
+                cancelText = stringResource(R.string.module_update_switch_later),
+                onDismiss = {},
+                onConfirm = {},
+            )
+        }
+        render("10-switch-progress", theme, ModuleUpdateChannel.STABLE) {
+            SwitchProgressDialog(
+                variant = ModuleBuildVariant.RELEASE,
+                progress = ModuleUpdateProgress(ModuleUpdateProgress.Stage.DOWNLOAD_FULL, 4_404_019, 6_798_146),
+            )
+        }
+    }
+}

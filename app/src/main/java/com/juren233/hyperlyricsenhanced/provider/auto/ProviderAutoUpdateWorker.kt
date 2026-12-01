@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
  * 会退回私有目录并造成「界面已更新、目标进程 remote_file_missing」。
  *
  * 先拉目录判断有没有可更新项，没有就直接结束，不等 service；确有更新才等绑定。
+ * 瘦包上有内置插件待补装时，也要等绑定后读模块作用域，读不到就本轮不补装。
  * 绑定超时说明模块未激活或没 root，重试只会反复拉起进程，因此放弃本轮，
  * 且不记录检查，下次打开 App 仍会按节流再检查。
  */
@@ -32,7 +33,8 @@ class ProviderAutoUpdateWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        if (!ProviderAutoUpdatePolicy.isEnabled()) {
+        // 模块刚更新后的那次检查不受插件自动更新开关影响。
+        if (!inputData.getBoolean(KEY_FORCE, false) && !ProviderAutoUpdatePolicy.isEnabled()) {
             return Result.success()
         }
         if (ProviderAutoUpdatePolicy.shouldGiveUp(runAttemptCount)) {
@@ -42,7 +44,9 @@ class ProviderAutoUpdateWorker(
             return Result.failure()
         }
         return try {
-            val plan = OfficialProviderAutoUpdater.findUpdates(applicationContext)
+            val plan = OfficialProviderAutoUpdater.findUpdates(applicationContext) {
+                OfficialProviderAutoUpdater.moduleScopeOf(awaitXposedService()?.let { service -> { service.scope } })
+            }
             val outcome = if (plan.hasUpdates) {
                 if (awaitXposedService() == null) {
                     OfficialProviderAcquisitionLog.warn(
@@ -92,8 +96,9 @@ class ProviderAutoUpdateWorker(
         return RootApplication.xposedService
     }
 
-    private companion object {
-        const val SERVICE_BIND_TIMEOUT_MS = 15_000L
-        const val SERVICE_POLL_INTERVAL_MS = 250L
+    companion object {
+        const val KEY_FORCE = "force"
+        private const val SERVICE_BIND_TIMEOUT_MS = 15_000L
+        private const val SERVICE_POLL_INTERVAL_MS = 250L
     }
 }

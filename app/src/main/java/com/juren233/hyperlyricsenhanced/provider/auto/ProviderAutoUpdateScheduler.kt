@@ -15,6 +15,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import java.util.concurrent.TimeUnit
 
@@ -30,6 +31,7 @@ import java.util.concurrent.TimeUnit
 object ProviderAutoUpdateScheduler {
     private const val PERIODIC_WORK_NAME = "provider_auto_update_periodic"
     private const val APP_OPEN_WORK_NAME = "provider_auto_update_app_open"
+    private const val AFTER_MODULE_UPDATE_WORK_NAME = "provider_update_after_module_update"
 
     /** 周期任务的重复间隔与弹性窗口：只在每个周期的最后 [FLEX_HOURS] 小时内择机运行。 */
     private const val PERIOD_HOURS = 24L
@@ -93,5 +95,16 @@ object ProviderAutoUpdateScheduler {
                 oneTime,
             )
         }
+    }
+
+    /** 模块包被替换后检查一次插件更新，插件自动更新关着也照样检查和更新。 */
+    fun checkAfterModuleUpdate(context: Context) {
+        val request = OneTimeWorkRequestBuilder<ProviderAutoUpdateWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(workDataOf(ProviderAutoUpdateWorker.KEY_FORCE to true))
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_MINUTES, TimeUnit.MINUTES)
+            .build()
+        WorkManager.getInstance(context)
+            .enqueueUniqueWork(AFTER_MODULE_UPDATE_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
     }
 }
