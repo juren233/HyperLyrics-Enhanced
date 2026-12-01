@@ -4,9 +4,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.graphics.Bitmap
-import android.os.Handler
 import android.os.Looper
-import android.view.PixelCopy
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -22,6 +20,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
 import com.juren233.hyperlyricsenhanced.ui.component.HeroCard
 import com.juren233.hyperlyricsenhanced.ui.component.HeroTone
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
@@ -66,9 +65,6 @@ import java.time.Duration
 @Config(sdk = [37], qualifiers = "zh-rCN-w393dp-h1400dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class LogAnalysisCardPreviewTest {
-    init {
-        System.setProperty("robolectric.pixelCopyRenderMode", "hardware")
-    }
 
     private val beforeRestart = listOf(
         "[ 2026-11-25T09:51:52.382     1000: 25246: 26038 I/LSPosedFramework ] (com.android.systemui)[com.juren233.hyperlyricsenhanced,null,629e-1a21048ff16-e4-556e,0,1] [HookEntry] 模块加载完成，当前应用版本8.5.0-canary-250054",
@@ -224,13 +220,8 @@ class LogAnalysisCardPreviewTest {
             }
         }
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
-        // miuix 卡片的圆角用 RuntimeShader，软件画布画不了，走 Robolectric 的硬件渲染截图。
-        val window = activity.window
-        val full = Bitmap.createBitmap(window.decorView.width, window.decorView.height, Bitmap.Config.ARGB_8888)
-        var copyResult = -1
-        PixelCopy.request(window, full, { copyResult = it }, Handler(Looper.getMainLooper()))
-        shadowOf(Looper.getMainLooper()).idle()
-        assertEquals("截图失败", PixelCopy.SUCCESS, copyResult)
+        // miuix 卡片的圆角用 RuntimeShader，软件画布画不了，用硬件渲染截图。
+        val full = WindowScreenshot.capture(activity)
         val bitmap = if (fullWindow) full else Bitmap.createBitmap(full, 0, 0, full.width, contentHeight.coerceIn(1, full.height))
         val out = File("build/log-analysis-preview").apply { mkdirs() }
         File(out, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }

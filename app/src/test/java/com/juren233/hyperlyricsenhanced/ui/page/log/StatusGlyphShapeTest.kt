@@ -2,9 +2,7 @@ package com.juren233.hyperlyricsenhanced.ui.page.log
 
 import android.graphics.Bitmap
 import android.graphics.Region
-import android.os.Handler
 import android.os.Looper
-import android.view.PixelCopy
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -21,6 +19,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheckStatus
 import org.junit.Assert.assertEquals
@@ -44,9 +43,6 @@ import kotlin.math.abs
 @Config(sdk = [37], qualifiers = "w393dp-h851dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class StatusGlyphShapeTest {
-    init {
-        System.setProperty("robolectric.pixelCopyRenderMode", "hardware")
-    }
 
     @Test
     fun shape_warningIsRoundedTriangle_othersAreCircles() {
@@ -99,16 +95,10 @@ class StatusGlyphShapeTest {
                 }
             }
         }
-        // 没有动画，推进固定时长；截图回调只跑有限个任务等它。
+        // 没有动画，推进固定时长后截图。
         val looper = shadowOf(Looper.getMainLooper())
         looper.idleFor(Duration.ofSeconds(1))
-        val decor = activity.window.decorView
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        var result = -1
-        PixelCopy.request(activity.window, bitmap, { result = it }, Handler(Looper.getMainLooper()))
-        var guard = 0
-        while (result == -1 && guard++ < 200) looper.runOneTask()
-        check(result == PixelCopy.SUCCESS) { "截图失败：$result" }
+        val bitmap = WindowScreenshot.capture(activity)
         activity.setContent { }
         repeat(20) { looper.runOneTask() }
         controller.pause().stop().destroy()
@@ -159,13 +149,7 @@ class StatusGlyphShapeTest {
         }
         val looper = shadowOf(Looper.getMainLooper())
         looper.idleFor(Duration.ofSeconds(1))
-        val decor = activity.window.decorView
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        var result = -1
-        PixelCopy.request(activity.window, bitmap, { result = it }, Handler(Looper.getMainLooper()))
-        var guard = 0
-        while (result == -1 && guard++ < 200) looper.runOneTask()
-        check(result == PixelCopy.SUCCESS) { "截图失败：$result" }
+        val bitmap = WindowScreenshot.capture(activity)
         // 收尾：清空内容、销毁 Activity，不让窗口留到下一个测试的截图里。
         activity.setContent { }
         repeat(20) { looper.runOneTask() }
@@ -239,13 +223,7 @@ class StatusGlyphShapeTest {
         }
         val looper = shadowOf(Looper.getMainLooper())
         looper.idleFor(Duration.ofSeconds(1))
-        val decor = activity.window.decorView
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        var result = -1
-        PixelCopy.request(activity.window, bitmap, { result = it }, Handler(Looper.getMainLooper()))
-        var guard = 0
-        while (result == -1 && guard++ < 200) looper.runOneTask()
-        check(result == PixelCopy.SUCCESS) { "截图失败：$result" }
+        val bitmap = WindowScreenshot.capture(activity)
         activity.setContent { }
         repeat(20) { looper.runOneTask() }
         controller.pause().stop().destroy()

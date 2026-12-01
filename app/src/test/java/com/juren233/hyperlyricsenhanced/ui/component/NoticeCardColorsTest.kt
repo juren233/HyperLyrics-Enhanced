@@ -1,9 +1,6 @@
 package com.juren233.hyperlyricsenhanced.ui.component
 
-import android.graphics.Bitmap
-import android.os.Handler
 import android.os.Looper
-import android.view.PixelCopy
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -17,6 +14,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -43,9 +41,6 @@ import kotlin.math.abs
 @Config(sdk = [37], qualifiers = "w393dp-h851dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class NoticeCardColorsTest {
-    init {
-        System.setProperty("robolectric.pixelCopyRenderMode", "hardware")
-    }
 
     private class Captured(
         val colors: NoticeCardColors,
@@ -77,16 +72,10 @@ class NoticeCardColorsTest {
                 }
             }
         }
-        // 卡片没有无限动画，推进固定时长；截图回调只跑有限个任务等它。
+        // 卡片没有无限动画，推进固定时长后截图。
         val looper = shadowOf(Looper.getMainLooper())
         looper.idleFor(Duration.ofSeconds(1))
-        val decor = activity.window.decorView
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        var result = -1
-        PixelCopy.request(activity.window, bitmap, { result = it }, Handler(Looper.getMainLooper()))
-        var guard = 0
-        while (result == -1 && guard++ < 200) looper.runOneTask()
-        check(result == PixelCopy.SUCCESS) { "截图失败：$result" }
+        val bitmap = WindowScreenshot.capture(activity)
         val density = activity.resources.displayMetrics.density
         // 卡片左侧内边距（图标之前）里取一个点，避开圆角。
         val pixel = bitmap.getPixel((card.left + 8 * density).toInt(), card.center.y.toInt())

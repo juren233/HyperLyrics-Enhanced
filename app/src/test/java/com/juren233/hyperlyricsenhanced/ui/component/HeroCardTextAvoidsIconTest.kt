@@ -1,9 +1,6 @@
 package com.juren233.hyperlyricsenhanced.ui.component
 
-import android.graphics.Bitmap
-import android.os.Handler
 import android.os.Looper
-import android.view.PixelCopy
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -25,6 +22,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -51,9 +49,6 @@ import kotlin.math.abs
 @Config(sdk = [37], qualifiers = "w393dp-h1600dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HeroCardTextAvoidsIconTest {
-    init {
-        System.setProperty("robolectric.pixelCopyRenderMode", "hardware")
-    }
 
     private class Case(val name: String, val icon: ImageVector, val tone: HeroTone)
 
@@ -99,16 +94,10 @@ class HeroCardTextAvoidsIconTest {
                 }
             }
         }
-        // 没有无限动画：推进固定时长让配色过渡走完；截图回调只跑有限个任务。
+        // 没有无限动画：推进固定时长让配色过渡走完再截图。
         val looper = shadowOf(Looper.getMainLooper())
         looper.idleFor(Duration.ofSeconds(2))
-        val decor = activity.window.decorView
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        var result = -1
-        PixelCopy.request(activity.window, bitmap, { result = it }, Handler(Looper.getMainLooper()))
-        var guard = 0
-        while (result == -1 && guard++ < 200) looper.runOneTask()
-        check(result == PixelCopy.SUCCESS) { "截图失败：$result" }
+        val bitmap = WindowScreenshot.capture(activity)
         // 不在这里销毁 Activity：清空内容再销毁会留下 Compose 主线程调度任务，被下一个测试清掉后，
         // 后面强调色色块测试（SystemSwatchTest）改状态就不再重组，截到旧画面。
 

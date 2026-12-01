@@ -2,8 +2,6 @@ package com.juren233.hyperlyricsenhanced.ui.component
 
 import android.graphics.Bitmap
 import android.os.Looper
-import android.os.Handler
-import android.view.PixelCopy
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -19,6 +17,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -50,10 +49,6 @@ import kotlin.math.abs
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HeroArrowAlignmentTest {
 
-    init {
-        System.setProperty("robolectric.pixelCopyRenderMode", "hardware")
-    }
-
     private class Measured(val leftGapDp: Float, val rightGapDp: Float)
 
     /** 空图标：测量时不画右下角装饰，免得它的笔画混进箭头所在的横条。 */
@@ -74,13 +69,8 @@ class HeroArrowAlignmentTest {
         }
         // 头卡只有 300ms 的配色/图标过渡，没有无限动画，推进固定时长即可。
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
-        // miuix 卡片的圆角用 RuntimeShader，软件画布画不了，走 Robolectric 的硬件渲染截取整个窗口。
-        val decor = activity.window.decorView
-        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-        var result = -1
-        PixelCopy.request(activity.window, bitmap, { result = it }, Handler(Looper.getMainLooper()))
-        shadowOf(Looper.getMainLooper()).idle()
-        check(result == PixelCopy.SUCCESS) { "截图失败：$result" }
+        // miuix 卡片的圆角用 RuntimeShader，软件画布画不了，用硬件渲染截取整个窗口。
+        val bitmap = WindowScreenshot.capture(activity)
         return bitmap to activity.resources.displayMetrics.density
     }
 
