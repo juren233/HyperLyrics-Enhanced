@@ -171,10 +171,16 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           CHANNEL: ${{ needs.gate.outputs.channel }}
           FULL_NAME: ${{ needs.gate.outputs.full_name }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
 
-          tasks=(:app:testDebugUnitTest :app:lintDebug)
+          # 重跑（第 2 次及以后）时单元测试不取构建缓存里的结果，每次都实际执行。
+          if [[ "$RUN_ATTEMPT" -gt 1 ]]; then
+            tasks=(:app:testDebugUnitTest --rerun :app:lintDebug)
+          else
+            tasks=(:app:testDebugUnitTest :app:lintDebug)
+          fi
           if [[ "$EVENT_NAME" != "pull_request" && ( "$CHANNEL" == "stable" || "$CHANNEL" == "beta" ) ]]; then
             tasks+=(:app:lintRelease)
           fi
