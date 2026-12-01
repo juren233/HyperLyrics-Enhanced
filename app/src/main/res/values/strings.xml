@@ -1132,6 +1132,11 @@
     <string name="module_update_switch_later">稍后</string>
     <string name="module_update_switch_unavailable">当前通道没有可切换的同版本或更新版本</string>
     <string name="module_update_switch_failed">切换失败：%1$s</string>
+    <string name="module_update_switch_to_stable_channel">立即切换至正式版</string>
+    <string name="module_update_switch_to_beta_channel">立即切换至 Beta 版本</string>
+    <string name="module_update_switch_to_canary_channel">立即切换至 Canary 版本</string>
+    <string name="module_update_switch_downgrade_title">无法切换</string>
+    <string name="module_update_switch_downgrade_summary">当前版本比所选通道版本更高，无法降级。</string>
     <string name="module_update_install_failed">安装失败，请查看应用日志</string>
     <string name="module_update_progress_checking">正在检查更新…</string>
     <string name="module_update_progress_downloading">正在下载 %1$.1f / %2$.1f MB</string>
@@ -1141,6 +1146,10 @@
     <string name="module_update_up_to_date">已是最新版本</string>
     <string name="module_update_check_failed">检查更新失败：%1$s</string>
     <string name="module_update_updating_version">正在更新 %1$s</string>
+    <string name="module_update_cancel_update">取消更新</string>
+    <string name="module_update_run_in_background">后台更新</string>
+    <string name="module_update_failed_notification_title">模块更新失败</string>
+    <string name="module_update_stopped_by_system">更新被系统中止</string>
     <string name="title_misc">杂项</string>
     <string name="title_review_setup">回顾基础设置流程页</string>
     <string name="media_session_fallback_more_apps">更多App</string>

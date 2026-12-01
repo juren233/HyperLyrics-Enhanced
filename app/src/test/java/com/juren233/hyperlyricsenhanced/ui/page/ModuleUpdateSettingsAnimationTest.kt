@@ -42,7 +42,8 @@ class ModuleUpdateSettingsAnimationTest {
     @get:Rule
     val compose = createEmptyComposeRule()
 
-    private fun show(channel: ModuleUpdateChannel, debugPreferred: Boolean) {
+    /** [installedChannel]：假定装着的包属于哪个通道；和所选通道相同时才显示「立即切换至 Debug / Release 包」。 */
+    private fun show(channel: ModuleUpdateChannel, debugPreferred: Boolean, installedChannel: ModuleUpdateChannel = channel) {
         val app = RuntimeEnvironment.getApplication()
         // 界面要取 App 文案，只有带 -PhleTestResources 运行时才有资源；平时跳过。
         assumeTrue(runCatching { app.getString(R.string.module_update_title) }.isSuccess)
@@ -53,7 +54,7 @@ class ModuleUpdateSettingsAnimationTest {
             this.debugPreferred = debugPreferred
         }
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
-        activity.setContent { ThemeUtils.MiuixThemeWrapper { ModuleUpdateSettingsCard() } }
+        activity.setContent { ThemeUtils.MiuixThemeWrapper { ModuleUpdateSettingsCard(installedChannel = installedChannel) } }
         compose.waitForIdle()
     }
 

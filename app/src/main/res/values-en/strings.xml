@@ -1139,6 +1139,11 @@
     <string name="module_update_switch_later">Later</string>
     <string name="module_update_switch_unavailable">No same or newer build to switch to on this channel</string>
     <string name="module_update_switch_failed">Switch failed: %1$s</string>
+    <string name="module_update_switch_to_stable_channel">Switch to Stable now</string>
+    <string name="module_update_switch_to_beta_channel">Switch to Beta now</string>
+    <string name="module_update_switch_to_canary_channel">Switch to Canary now</string>
+    <string name="module_update_switch_downgrade_title">Can\'t switch</string>
+    <string name="module_update_switch_downgrade_summary">The installed version is newer than the selected channel\'s version and can\'t be downgraded.</string>
     <string name="module_update_install_failed">Install failed. Check the app log</string>
     <string name="module_update_progress_checking">Checking for updates…</string>
     <string name="module_update_progress_downloading">Downloading %1$.1f / %2$.1f MB</string>
@@ -1148,6 +1153,10 @@
     <string name="module_update_up_to_date">You\'re on the latest version</string>
     <string name="module_update_check_failed">Couldn\'t check for updates: %1$s</string>
     <string name="module_update_updating_version">Updating to %1$s</string>
+    <string name="module_update_cancel_update">Cancel update</string>
+    <string name="module_update_run_in_background">Update in background</string>
+    <string name="module_update_failed_notification_title">Module update failed</string>
+    <string name="module_update_stopped_by_system">Stopped by the system</string>
     <string name="title_misc">Miscellaneous</string>
     <string name="title_review_setup">Revisit the Basic Setup Flow</string>
     <string name="media_session_fallback_more_apps">More Apps</string>

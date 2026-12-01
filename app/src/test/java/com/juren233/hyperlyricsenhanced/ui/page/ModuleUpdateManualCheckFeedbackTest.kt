@@ -46,7 +46,7 @@ import top.yukonga.miuix.kmp.basic.SnackbarHostState
  * 关于页点版本号后的提示：
  * - 没开自动更新、有新版本：不弹窗、不 toast、不出提示条，只靠版本号下面那行「有新版本：x」；检查过程中也不弹窗；
  * - 已是最新、检查失败：在应用内底部提示条里说，不用 toast；
- * - 开着自动更新：检查和安装过程仍显示进度弹窗。
+ * （开着自动更新时的进度弹窗见 UpdateProgressDialogBackTest。）
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37], qualifiers = "zh-rCN-w393dp-h852dp-xxhdpi")
@@ -149,17 +149,5 @@ class ModuleUpdateManualCheckFeedbackTest {
         show(check(ModuleUpdateChannel.CANARY, update = { ModuleUpdater.Outcome.Failed("Canary（HTTP 503）") }))
         assertEquals(1, count("检查更新失败：Canary（HTTP 503）"))
         assertNull(ShadowToast.getTextOfLatestToast())
-    }
-
-    @Test
-    fun `auto update on still shows the progress dialog while checking and installing`() {
-        val pending = CompletableDeferred<ModuleUpdater.Outcome>()
-        show(
-            check(ModuleUpdateChannel.CANARY, update = { onProgress ->
-                onProgress(ModuleUpdateProgress(ModuleUpdateProgress.Stage.DOWNLOAD_PATCH, 524_288, 983_040))
-                pending.await()
-            }),
-        )
-        assertEquals(1, count("检查更新"))
     }
 }

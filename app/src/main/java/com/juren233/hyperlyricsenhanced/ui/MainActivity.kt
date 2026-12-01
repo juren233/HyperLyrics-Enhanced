@@ -13,7 +13,10 @@ import com.juren233.hyperlyricsenhanced.common.SetupFlowVersion
 import com.juren233.hyperlyricsenhanced.common.MoreSettingsPreferences
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.provider.auto.ProviderAutoUpdateScheduler
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateProgressNotifier
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateScheduler
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateSession
+import com.juren233.hyperlyricsenhanced.ui.page.ModuleUpdateSessionDialog
 import com.juren233.hyperlyricsenhanced.ui.navigation.AppNavigation
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
 import com.juren233.hyperlyricsenhanced.ui.page.main.OneTapRefreshRequest
@@ -68,6 +71,9 @@ class MainActivity : ComponentActivity() {
 
         // 从插件更新通知进入：首页据此打开一键刷新面板（重建时不重复处理）。
         if (savedInstanceState == null) OneTapRefreshRequest.handle(intent)
+        // 从模块更新的进度通知进入：重新显示进度弹窗；没有更新在跑就收起上次留下的进度通知。
+        if (savedInstanceState == null) ModuleUpdateSession.handleIntent(intent)
+        ModuleUpdateProgressNotifier.clearStale(this)
 
         enableEdgeToEdge()
         window.isNavigationBarContrastEnforced = false
@@ -76,6 +82,8 @@ class MainActivity : ComponentActivity() {
             LocaleUtils.ProvideAppLocale {
                 ThemeUtils.MiuixThemeWrapper {
                     AppNavigation(startRoute = if (setupCompleted) Route.Main else Route.Setup)
+                    // 模块更新进度弹窗放在最外层：关于页、设置页、定时检查共用，换页也不会丢。
+                    ModuleUpdateSessionDialog()
                 }
             }
         }
@@ -84,6 +92,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         OneTapRefreshRequest.handle(intent)
+        ModuleUpdateSession.handleIntent(intent)
     }
 
     override fun onStart() {

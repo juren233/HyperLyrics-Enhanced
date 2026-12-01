@@ -4,6 +4,9 @@
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 模块更新下载安装时转成前台服务并显示进度通知，切到后台也能下完。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- 歌词缓存管理页向 SystemUI 查询/清理在线歌词缓存的广播：签名级，只有本应用能发送。 -->
     <permission
         android:name="com.juren233.hyperlyricsenhanced.permission.MANAGE_ONLINE_LYRIC_CACHE"
@@ -48,6 +51,12 @@
             android:resource="@array/lyricon_module_tags" />
 
 
+
+        <!-- WorkManager 的前台服务：模块更新下载时用，类型为数据同步。 -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
         <activity
             android:name=".ui.MainActivity"

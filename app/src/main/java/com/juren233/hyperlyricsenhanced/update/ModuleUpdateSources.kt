@@ -230,6 +230,7 @@ object ModuleUpdateSources {
 class ModuleUpdateHttp(
     private val mirrors: List<String> = OfficialProviderRepository.PACK_MIRROR_PREFIXES,
     private val apiBase: String = API_BASE,
+    private val log: (String) -> Unit = ModuleUpdateLog::info,
 ) : TextFetcher, ReleaseApi, ReleaseDownloader {
 
     private val textClient = OkHttpClient.Builder()
@@ -282,13 +283,24 @@ class ModuleUpdateHttp(
 
     override fun download(url: String, destination: File, expectedSize: Long, onProgress: (Long) -> Unit) {
         var lastError: IOException? = null
-        for (candidate in candidates(url)) {
+        val all = candidates(url)
+        for ((index, candidate) in all.withIndex()) {
+            val where = "${index + 1}/${all.size} ${hostOf(candidate)}"
+            log("开始下载 ${destination.name}（地址 $where，共 $expectedSize 字节）")
             try {
-                downloadOnce(candidate, destination, expectedSize, onProgress)
+                downloadOnce(candidate, destination, expectedSize) { written ->
+                    onProgress(written)
+                }
+                log("下载完成 ${destination.name}（地址 $where）")
                 return
             } catch (error: IOException) {
                 destination.delete()
+                log("下载失败 ${destination.name}（地址 $where）：${error.javaClass.simpleName} ${error.message}")
                 lastError = error
+            } catch (error: Throwable) {
+                destination.delete()
+                log("下载中断 ${destination.name}（地址 $where）：${error.javaClass.simpleName} ${error.message}")
+                throw error
             }
         }
         throw lastError ?: IOException("无法下载 $url")
@@ -299,6 +311,7 @@ class ModuleUpdateHttp(
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body ?: throw IOException("空响应")
             var written = 0L
+            var loggedStep = 0L
             body.byteStream().use { input ->
                 destination.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
@@ -308,6 +321,12 @@ class ModuleUpdateHttp(
                         written += n
                         if (written > expectedSize) throw IOException("文件比预期大")
                         output.write(buffer, 0, n)
+                        // 每下到两成记一条，排查「下不动」时能看出停在哪。
+                        val step = if (expectedSize > 0) written * 5 / expectedSize else 0
+                        if (step > loggedStep && step < 5) {
+                            loggedStep = step
+                            log("已下载 ${destination.name} $written / $expectedSize 字节")
+                        }
                         onProgress(written)
                     }
                 }
@@ -315,6 +334,9 @@ class ModuleUpdateHttp(
             if (written != expectedSize) throw IOException("文件大小不符：$written / $expectedSize")
         }
     }
+
+    private fun hostOf(url: String): String =
+        runCatching { java.net.URI(url).host }.getOrNull() ?: "?"
 
     private fun request(url: String) = Request.Builder()
         .url(url)

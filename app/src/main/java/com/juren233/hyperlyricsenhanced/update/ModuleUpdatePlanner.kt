@@ -29,6 +29,18 @@ sealed interface ModuleUpdatePlan {
     ) : ModuleUpdatePlan
 }
 
+/** 「立即切换至某通道版本」选出的结果。 */
+sealed interface ChannelSwitchPick {
+    /** 所选通道最新的版本不比当前旧：装它。 */
+    data class Install(val manifest: UpdateManifest) : ChannelSwitchPick
+
+    /** 所选通道最新的版本 [newest] 比当前旧：切过去是降级，不切。 */
+    data class Downgrade(val newest: UpdateManifest) : ChannelSwitchPick
+
+    /** 所选通道没有这种包可装。 */
+    data object NoneAvailable : ChannelSwitchPick
+}
+
 /**
  * 纯逻辑：从各来源的 manifest 里选出要装的版本，并决定走补丁还是完整包。
  */
@@ -65,6 +77,25 @@ object ModuleUpdatePlanner {
         variant: ModuleBuildVariant,
         installedVersionCode: Long,
     ): UpdateManifest? = pickNewest(manifests, channel, variant, installedVersionCode - 1)
+
+    /**
+     * 装的包和所选通道不同时切到所选通道：取通道看得到的版本里构建号最高的那个（相同构建号时优先所选通道自己的发布），
+     * 比当前构建号小就是降级；相等或更高就装它。
+     */
+    fun pickForChannelSwitch(
+        manifests: Map<ReleaseSource, UpdateManifest>,
+        channel: ModuleUpdateChannel,
+        variant: ModuleBuildVariant,
+        installedVersionCode: Long,
+    ): ChannelSwitchPick {
+        val newest = channel.sources
+            .mapNotNull { source -> manifests[source]?.let { source to it } }
+            .filter { (_, manifest) -> isUsable(manifest, variant) }
+            .sortedWith(compareByDescending<Pair<ReleaseSource, UpdateManifest>> { it.second.versionCode }.thenByDescending { it.first.ordinal })
+            .firstOrNull()?.second
+            ?: return ChannelSwitchPick.NoneAvailable
+        return if (newest.versionCode < installedVersionCode) ChannelSwitchPick.Downgrade(newest) else ChannelSwitchPick.Install(newest)
+    }
 
     /** 有已装 APK 对得上的补丁就走补丁，否则走完整包。 */
     fun plan(manifest: UpdateManifest, variant: ModuleBuildVariant, installedApkSha256: String?): ModuleUpdatePlan? {

@@ -27,6 +27,16 @@ enum class ModuleUpdateChannel(val prefValue: Int) {
 
     companion object {
         fun fromPref(value: Int): ModuleUpdateChannel = entries.firstOrNull { it.prefValue == value } ?: OFF
+
+        private val CHANNEL_SUFFIX = Regex("-(canary|beta)(\\.\\d+)?$", RegexOption.IGNORE_CASE)
+
+        /** 已装的包属于哪个通道：版本名带 -canary 是 Canary，带 -beta 是 Beta，没有后缀是正式版。 */
+        fun ofVersionName(versionName: String): ModuleUpdateChannel =
+            when (CHANNEL_SUFFIX.find(versionName)?.groupValues?.get(1)?.lowercase()) {
+                "canary" -> CANARY
+                "beta" -> BETA
+                else -> STABLE
+            }
     }
 }
 

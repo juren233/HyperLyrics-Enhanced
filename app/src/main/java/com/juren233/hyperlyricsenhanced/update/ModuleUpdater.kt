@@ -12,6 +12,9 @@ import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
 import com.juren233.hyperlyricsenhanced.utils.AvailableUpdate
 import com.juren233.hyperlyricsenhanced.utils.UpdateData
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -28,6 +31,15 @@ object ModuleUpdater {
 
         /** 安装命令返回了失败；成功时本进程通常已被系统结束，走不到这里。 */
         data class InstallFailed(val versionName: String) : Outcome
+
+        /** 切换通道时，所选通道最新的版本比当前还旧，切过去是降级，没有下载。 */
+        data class Downgrade(val versionName: String, val versionCode: Long) : Outcome
+
+        /** 用户点了「取消更新」：下载停了，临时文件已清掉。 */
+        data object Cancelled : Outcome
+
+        /** 已经有另一次更新在进行，这次没有开始。 */
+        data object Busy : Outcome
     }
 
     sealed interface Request {
@@ -36,10 +48,17 @@ object ModuleUpdater {
 
         /** 立即切换到另一种包，允许同构建号，直接下完整包。 */
         data class SwitchVariant(val variant: ModuleBuildVariant) : Request
+
+        /** 已装的包和所选通道 [channel] 不同：切到这个通道最新的版本，允许同构建号，不降级。[variant] 跟随「Debug 调试包」。 */
+        data class SwitchChannel(val channel: ModuleUpdateChannel, val variant: ModuleBuildVariant) : Request
     }
 
     val installedVariant: ModuleBuildVariant
         get() = if (BuildConfig.DEBUG) ModuleBuildVariant.DEBUG else ModuleBuildVariant.RELEASE
+
+    /** 已装的包属于哪个通道，看版本名后缀。 */
+    val installedChannel: ModuleUpdateChannel
+        get() = ModuleUpdateChannel.ofVersionName(BuildConfig.VERSION_NAME)
 
     suspend fun run(
         context: Context,
@@ -51,6 +70,9 @@ object ModuleUpdater {
         installer: (File) -> Boolean = { RootPackageInstaller().install(it) },
         onProgress: (ModuleUpdateProgress) -> Unit = {},
     ): Outcome = withContext(ModuleDispatchers.IO) {
+        // 下载是阻塞读，每收到一段数据就看一次有没有被取消，取消了就停下。
+        val job = coroutineContext[Job]
+        val report: (ModuleUpdateProgress) -> Unit = { job?.ensureActive(); onProgress(it) }
         val appContext = context.applicationContext ?: context
         val prefs = ModuleUpdatePrefs(appContext)
         val channel = prefs.channel
@@ -65,6 +87,18 @@ object ModuleUpdater {
             Request.Auto -> prefs.wantedVariant.let { it to ModuleUpdatePlanner.pickNewest(manifests, channel, it, installedCode) }
             is Request.SwitchVariant -> request.variant to
                 ModuleUpdatePlanner.pickForVariantSwitch(manifests, channel, request.variant, installedCode)
+            is Request.SwitchChannel -> {
+                // 有来源没读到就不能断定通道最新是哪一版，直接算失败，不拿读到的部分判断降级。
+                if (loaded.failed.isNotEmpty()) return@withContext Outcome.Failed(loaded.failureReason())
+                when (val pick = ModuleUpdatePlanner.pickForChannelSwitch(manifests, channel, request.variant, installedCode)) {
+                    is ChannelSwitchPick.Downgrade -> {
+                        ModuleUpdateLog.info("切换通道会降级: $installedCode -> ${pick.newest.versionCode}，不切换")
+                        return@withContext Outcome.Downgrade(pick.newest.versionName, pick.newest.versionCode)
+                    }
+                    is ChannelSwitchPick.Install -> request.variant to pick.manifest
+                    ChannelSwitchPick.NoneAvailable -> request.variant to null
+                }
+            }
         }
         if (manifest == null) {
             // 通道的每个来源都读到了，或发布接口确认没有 manifest，才算已是最新；有一个来源读取失败就是失败。
@@ -72,7 +106,7 @@ object ModuleUpdater {
             return@withContext Outcome.UpToDate
         }
         val installedApk = File(appContext.applicationInfo.sourceDir)
-        val installedSha = if (request is Request.Auto && variant == installedVariant) {
+        val installedSha = if (request !is Request.SwitchVariant && variant == installedVariant) {
             runCatching { PatchBase.sha256(installedApk) }.getOrNull()
         } else {
             null
@@ -83,30 +117,44 @@ object ModuleUpdater {
             "准备更新: $installedCode -> ${manifest.versionCode} (${manifest.versionName}) " +
                 "variant=${variant.key} plan=${plan::class.simpleName}",
         )
-        val workDir = File(appContext.cacheDir, "module-update")
+        // 每次更新用自己的临时目录：取消后上一次还在收尾时，新开始的那次不会被它删掉文件。
+        val workDir = newWorkDir(File(appContext.cacheDir, WORK_DIR))
         // 自动更新开始下载安装：主页头卡和关于页的「有新版本」改成「正在更新」，没装上就改回来。
         val updating = if (request is Request.Auto) AvailableUpdate(manifest.versionName, manifest.versionCode) else null
         updating?.let(UpdateData::beginUpdating)
         try {
             val prepared = ModuleUpdateEngine(downloader, AndroidApkVerifier(appContext), ModuleUpdateLog::info)
-                .prepare(plan, installedApk, workDir, onProgress)
+                .prepare(plan, installedApk, workDir, report)
+            job?.ensureActive()
             when (prepared) {
-                is PreparedUpdate.Failed -> {
-                    workDir.deleteRecursively()
-                    Outcome.Failed(prepared.reason)
-                }
+                is PreparedUpdate.Failed -> Outcome.Failed(prepared.reason)
                 is PreparedUpdate.Ready -> {
                     ModuleUpdateLog.info("开始安装 ${manifest.versionName}，usedPatch=${prepared.usedPatch}")
                     prefs.pendingVersionCode = manifest.versionCode
                     val installed = installer(prepared.apk)
                     // 走到这里说明本进程没被替换：安装失败。
                     prefs.pendingVersionCode = 0L
-                    workDir.deleteRecursively()
                     if (installed) Outcome.Failed("安装后模块未重启") else Outcome.InstallFailed(manifest.versionName)
                 }
             }
+        } catch (e: CancellationException) {
+            ModuleUpdateLog.info("模块更新已取消，清理临时文件")
+            throw e
         } finally {
+            workDir.deleteRecursively()
             updating?.let(UpdateData::endUpdating)
         }
+    }
+
+    private const val WORK_DIR = "module-update"
+    private const val STALE_WORK_DIR_MS = 60 * 60 * 1000L
+
+    /** 建一个这次更新专用的临时目录，顺手清掉一小时前留下的（进程被杀时没来得及删的）。 */
+    private fun newWorkDir(root: File): File {
+        val now = System.currentTimeMillis()
+        root.listFiles()?.forEach { if (now - it.lastModified() > STALE_WORK_DIR_MS) it.deleteRecursively() }
+        // 旧版本直接用 module-update 下的文件，不是目录，一并清掉。
+        root.listFiles()?.filter { it.isFile }?.forEach { it.delete() }
+        return File(root, "run-$now-${System.nanoTime()}").apply { mkdirs() }
     }
 }

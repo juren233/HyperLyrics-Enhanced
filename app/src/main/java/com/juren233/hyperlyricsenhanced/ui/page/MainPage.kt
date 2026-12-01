@@ -84,6 +84,7 @@ import com.juren233.hyperlyricsenhanced.update.ModuleBuildVariant
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateChannel
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateManualCheck
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePrefs
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateSession
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdater
 import com.juren233.hyperlyricsenhanced.service.LiveLyricService
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
@@ -427,7 +428,7 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
         val appContext = context.applicationContext
         ModuleUpdateManualCheck(
             channel = { ModuleUpdatePrefs(appContext).channel },
-            update = { onProgress -> ModuleUpdater.run(appContext, ModuleUpdater.Request.Auto, onProgress = onProgress) },
+            update = { ModuleUpdateSession.runAndAwait(appContext, ModuleUpdater.Request.Auto) },
             checkStable = {
                 val prefs = ModuleUpdatePrefs(appContext)
                 UpdateData.check(

@@ -56,10 +56,16 @@ object ModuleUpdateScheduler {
     }
 }
 
+/**
+ * 到点检查：和关于页点版本号走同一个更新流程；开始下载后显示进度通知并转成前台服务，
+ * 点通知回到 App 显示同一个进度弹窗。
+ */
 class ModuleUpdateWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        val outcome = runCatching { ModuleUpdater.run(applicationContext, ModuleUpdater.Request.Auto) }
-            .getOrElse { ModuleUpdater.Outcome.Failed(it.message ?: it.javaClass.simpleName) }
+        val notifier = ModuleUpdateProgressNotifier(applicationContext) { id, notification ->
+            setForegroundAsync(ModuleUpdateRunWorker.foregroundInfo(id, notification))
+        }
+        val outcome = ModuleUpdateSession.execute(applicationContext, 0L, ModuleUpdater.Request.Auto, notifier)
         ModuleUpdateLog.info("后台模块更新检查结束: $outcome")
         return Result.success()
     }

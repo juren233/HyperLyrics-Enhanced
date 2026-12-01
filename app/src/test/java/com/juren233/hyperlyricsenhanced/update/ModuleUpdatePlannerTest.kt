@@ -148,4 +148,63 @@ class ModuleUpdatePlannerTest {
         assertEquals(250130L, parsed.versionCode)
         assertTrue(ModuleUpdatePlanner.plan(parsed, ModuleBuildVariant.RELEASE, shaA) is ModuleUpdatePlan.Patch)
     }
+
+    // ---- 已装的包和所选通道不同：「立即切换至某通道版本」 ----
+
+    @Test
+    fun `switching channel to an older channel is blocked as a downgrade`() {
+        // 装的是 Canary 250145，选了正式版：正式版最新只有 250120，切过去就是降级。
+        val pick = ModuleUpdatePlanner.pickForChannelSwitch(all, ModuleUpdateChannel.STABLE, ModuleBuildVariant.RELEASE, 250145)
+        assertEquals(ChannelSwitchPick.Downgrade(stable), pick)
+    }
+
+    @Test
+    fun `switching channel installs the newest build of that channel when it is not older`() {
+        val r = ModuleBuildVariant.RELEASE
+        val d = ModuleBuildVariant.DEBUG
+        assertEquals(ChannelSwitchPick.Install(canary), ModuleUpdatePlanner.pickForChannelSwitch(all, ModuleUpdateChannel.CANARY, d, 250120))
+        assertEquals(ChannelSwitchPick.Install(beta), ModuleUpdatePlanner.pickForChannelSwitch(all, ModuleUpdateChannel.BETA, r, 250125))
+    }
+
+    @Test
+    fun `switching channel to the same build number is allowed`() {
+        val pick = ModuleUpdatePlanner.pickForChannelSwitch(all, ModuleUpdateChannel.STABLE, ModuleBuildVariant.RELEASE, 250120)
+        assertEquals(ChannelSwitchPick.Install(stable), pick)
+    }
+
+    @Test
+    fun `switching channel follows the debug package choice`() {
+        // Beta 只有 Release 包时选了 Debug：没有可装的；选 Release 就装 Beta。
+        val releaseOnlyBeta = manifest("beta", "v8.6.0-beta.2", 250150, setOf(ModuleBuildVariant.RELEASE))
+        val manifests = mapOf(ReleaseSource.BETA to releaseOnlyBeta)
+        assertEquals(
+            ChannelSwitchPick.NoneAvailable,
+            ModuleUpdatePlanner.pickForChannelSwitch(manifests, ModuleUpdateChannel.BETA, ModuleBuildVariant.DEBUG, 250100),
+        )
+        assertEquals(
+            ChannelSwitchPick.Install(releaseOnlyBeta),
+            ModuleUpdatePlanner.pickForChannelSwitch(manifests, ModuleUpdateChannel.BETA, ModuleBuildVariant.RELEASE, 250100),
+        )
+    }
+
+    @Test
+    fun `switching channel with the same build number in two sources prefers the chosen channel`() {
+        val sameCodeCanary = manifest("canary", "canary", 250120, setOf(ModuleBuildVariant.DEBUG))
+        val pick = ModuleUpdatePlanner.pickForChannelSwitch(
+            all + (ReleaseSource.CANARY to sameCodeCanary) - ReleaseSource.BETA,
+            ModuleUpdateChannel.CANARY,
+            ModuleBuildVariant.DEBUG,
+            250100,
+        )
+        assertEquals(ChannelSwitchPick.Install(sameCodeCanary), pick)
+    }
+
+    @Test
+    fun `installed channel comes from the version name suffix`() {
+        assertEquals(ModuleUpdateChannel.CANARY, ModuleUpdateChannel.ofVersionName("8.5.0-canary"))
+        assertEquals(ModuleUpdateChannel.CANARY, ModuleUpdateChannel.ofVersionName("8.5.0-canary.36"))
+        assertEquals(ModuleUpdateChannel.BETA, ModuleUpdateChannel.ofVersionName("8.6.0-beta.1"))
+        assertEquals(ModuleUpdateChannel.BETA, ModuleUpdateChannel.ofVersionName("8.6.0-beta"))
+        assertEquals(ModuleUpdateChannel.STABLE, ModuleUpdateChannel.ofVersionName("8.4.1"))
+    }
 }

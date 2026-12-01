@@ -49,8 +49,11 @@ import com.juren233.hyperlyricsenhanced.update.ModuleUpdateManualCheck
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateNotifications
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePrefs
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateProgress
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateProgressText
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateScheduler
+import com.juren233.hyperlyricsenhanced.update.ModuleUpdateSession
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdater
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -65,12 +68,19 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
 import top.yukonga.miuix.kmp.preference.WindowSpinnerPreference
 
-/** 设置页「更新」分类：模块自动更新的通道、频率、Debug 调试包与立即切换。 */
+/**
+ * 设置页「更新」分类：模块自动更新的通道、频率、Debug 调试包与立即切换。
+ * [installedChannel] 是已装的包所属通道；[runUpdate] 为空时交给 [ModuleUpdateSession] 在后台跑，进度弹窗和通知由它显示。
+ */
 @Composable
-internal fun ModuleUpdateSettingsCard() {
+internal fun ModuleUpdateSettingsCard(
+    installedChannel: ModuleUpdateChannel = ModuleUpdater.installedChannel,
+    runUpdate: (suspend (ModuleUpdater.Request) -> ModuleUpdater.Outcome)? = null,
+) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
+    val update = runUpdate ?: { request -> ModuleUpdateSession.runAndAwait(context, request) }
     val prefs = remember { ModuleUpdatePrefs(context) }
     var channel by remember { mutableStateOf(prefs.channel) }
     var intervalHours by remember { mutableIntStateOf(prefs.intervalHours) }
@@ -81,10 +91,11 @@ internal fun ModuleUpdateSettingsCard() {
     var showNoRoot by remember { mutableStateOf(false) }
     var showBattery by remember { mutableStateOf(false) }
     var askSwitchTo by remember { mutableStateOf<ModuleBuildVariant?>(null) }
-    var switching by remember { mutableStateOf<ModuleBuildVariant?>(null) }
-    var progress by remember { mutableStateOf<ModuleUpdateProgress?>(null) }
+    var showDowngrade by remember { mutableStateOf(false) }
 
     val wantedVariant = ModuleBuildVariant.wanted(channel, debugPreferred)
+    // 已装的包不属于所选通道：不再切 Debug / Release 包，而是切到所选通道的版本。
+    val channelDiffers = channel != ModuleUpdateChannel.OFF && channel != installedChannel
 
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         ModuleUpdateNotifications.onNotificationPermissionResult(context, prefs, granted)
@@ -127,21 +138,44 @@ internal fun ModuleUpdateSettingsCard() {
         }
     }
 
+    fun showSwitchResult(outcome: ModuleUpdater.Outcome) {
+        val message = when (outcome) {
+            ModuleUpdater.Outcome.NoRoot -> resources.getString(R.string.module_update_no_root_title)
+            ModuleUpdater.Outcome.UpToDate -> resources.getString(R.string.module_update_switch_unavailable)
+            is ModuleUpdater.Outcome.Failed -> resources.getString(R.string.module_update_switch_failed, outcome.reason)
+            is ModuleUpdater.Outcome.InstallFailed -> resources.getString(R.string.module_update_install_failed)
+            // 用户取消、或已有一次在跑（已把它的进度弹窗显示出来）：不另外提示。
+            is ModuleUpdater.Outcome.Downgrade, ModuleUpdater.Outcome.Disabled,
+            ModuleUpdater.Outcome.Cancelled, ModuleUpdater.Outcome.Busy -> null
+        }
+        message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+    }
+
+    /** 跑一次切换；出了意外错误也当失败返回，进度弹窗随之关掉。 */
+    suspend fun runSwitch(request: ModuleUpdater.Request): ModuleUpdater.Outcome = try {
+        update(request)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ModuleUpdater.Outcome.Failed(e.message ?: e.javaClass.simpleName)
+    }
+
     fun startSwitch(variant: ModuleBuildVariant) {
-        switching = variant
-        progress = null
         scope.launch {
-            val outcome = ModuleUpdater.run(context, ModuleUpdater.Request.SwitchVariant(variant)) { progress = it }
             // 安装成功时系统会结束本进程，能走到这里就是没装上。
-            switching = null
-            val message = when (outcome) {
-                ModuleUpdater.Outcome.NoRoot -> resources.getString(R.string.module_update_no_root_title)
-                ModuleUpdater.Outcome.UpToDate -> resources.getString(R.string.module_update_switch_unavailable)
-                is ModuleUpdater.Outcome.Failed -> resources.getString(R.string.module_update_switch_failed, outcome.reason)
-                is ModuleUpdater.Outcome.InstallFailed -> resources.getString(R.string.module_update_install_failed)
-                ModuleUpdater.Outcome.Disabled -> null
+            showSwitchResult(runSwitch(ModuleUpdater.Request.SwitchVariant(variant)))
+        }
+    }
+
+    /** 切到所选通道的版本，包类型跟随「Debug 调试包」；所选通道最新的比当前旧就弹窗说明不能切。 */
+    fun startChannelSwitch(target: ModuleUpdateChannel) {
+        scope.launch {
+            val outcome = runSwitch(ModuleUpdater.Request.SwitchChannel(target, ModuleBuildVariant.wanted(target, debugPreferred)))
+            if (outcome is ModuleUpdater.Outcome.Downgrade) {
+                showDowngrade = true
+            } else {
+                showSwitchResult(outcome)
             }
-            message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
         }
     }
 
@@ -200,14 +234,15 @@ internal fun ModuleUpdateSettingsCard() {
                         debugPreferred = checked
                         prefs.debugPreferred = checked
                         val target = ModuleBuildVariant.wanted(channel, checked)
-                        if (target != ModuleUpdater.installedVariant) askSwitchTo = target
+                        // 通道不同时切通道那一行会跟随这个开关，不另外问切换包。
+                        if (!channelDiffers && target != ModuleUpdater.installedVariant) askSwitchTo = target
                     },
                     title = stringResource(R.string.module_update_debug_title),
                     summary = if (canary) stringResource(R.string.module_update_debug_canary_summary) else null,
                     enabled = !canary,
                 )
                 AnimatedVisibility(
-                    visible = wantedVariant != ModuleUpdater.installedVariant,
+                    visible = !channelDiffers && wantedVariant != ModuleUpdater.installedVariant,
                     enter = SectionEnter,
                     exit = SectionExit,
                 ) {
@@ -223,6 +258,15 @@ internal fun ModuleUpdateSettingsCard() {
                             },
                         ),
                         onClick = { startSwitch(shownVariant) },
+                    )
+                }
+                AnimatedVisibility(visible = channelDiffers, enter = SectionEnter, exit = SectionExit) {
+                    // 收起过程中保持原来的通道文案。
+                    var shownChannel by remember { mutableStateOf(channel) }
+                    if (channelDiffers) shownChannel = channel
+                    ArrowPreference(
+                        title = stringResource(ModuleUpdateProgressText.switchToChannelRes(shownChannel)),
+                        onClick = { startChannelSwitch(shownChannel) },
                     )
                 }
             }
@@ -261,7 +305,12 @@ internal fun ModuleUpdateSettingsCard() {
             onConfirm = { startSwitch(target) },
         )
     }
-    SwitchProgressDialog(variant = switching, progress = progress)
+    SimpleOkDialog(
+        show = showDowngrade,
+        title = stringResource(R.string.module_update_switch_downgrade_title),
+        summary = stringResource(R.string.module_update_switch_downgrade_summary),
+        onDismiss = { showDowngrade = false },
+    )
     CustomUpdateIntervalDialog(
         show = showCustomInterval,
         initialHours = intervalHours,
@@ -336,46 +385,71 @@ internal fun SimpleOkDialog(show: Boolean, title: String, summary: String, onDis
     }
 }
 
-/** 前台切换包时的进度；下载完交给 root 安装后，本进程会被系统结束并换成新版本。 */
+/**
+ * 模块更新进度弹窗（关于页点版本号、设置页立即切换、定时自动检查共用），放在最外层，换页也不会丢。
+ * 更新在后台任务里跑，弹窗只是看进度：「后台更新」、返回键、预测性返回都只是收起它，点进度通知再显示。
+ */
 @Composable
-internal fun SwitchProgressDialog(variant: ModuleBuildVariant?, progress: ModuleUpdateProgress?) {
-    ModuleUpdateProgressDialog(
-        show = variant != null,
-        title = stringResource(
-            if (variant == ModuleBuildVariant.RELEASE) R.string.module_update_switch_to_release else R.string.module_update_switch_to_debug,
-        ),
-        progress = progress,
+internal fun ModuleUpdateSessionDialog() {
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val running by ModuleUpdateSession.running.collectAsState()
+    // 收起动画过程中保持最后的标题和进度，不跳成空白。
+    var last by remember { mutableStateOf<ModuleUpdateSession.Running?>(null) }
+    running?.let { last = it }
+    val shown = last
+    ModuleUpdateRunDialog(
+        show = running?.dialogVisible == true,
+        title = shown?.let { ModuleUpdateProgressText.dialogTitle(resources, it.request) }.orEmpty(),
+        progress = shown?.progress,
+        cancellable = running?.cancellable == true,
+        onCancel = { ModuleUpdateSession.cancel(context) },
+        onBackground = ModuleUpdateSession::hideDialog,
     )
 }
 
-/** 模块更新进度弹窗：切换包和关于页手动检查共用；[progress] 为空时显示「正在检查更新」。 */
+/** [progress] 为空时显示「正在检查更新」；进入安装那一步后「取消更新」置灰。 */
 @Composable
-internal fun ModuleUpdateProgressDialog(show: Boolean, title: String, progress: ModuleUpdateProgress?) {
-    val stage = when (progress?.stage) {
-        null -> stringResource(R.string.module_update_progress_checking)
-        ModuleUpdateProgress.Stage.DOWNLOAD_PATCH, ModuleUpdateProgress.Stage.DOWNLOAD_FULL ->
-            stringResource(
-                R.string.module_update_progress_downloading,
-                progress.downloaded / 1_048_576f,
-                progress.total / 1_048_576f,
-            )
-        ModuleUpdateProgress.Stage.APPLY_PATCH -> stringResource(R.string.module_update_progress_patching)
-        ModuleUpdateProgress.Stage.VERIFY -> stringResource(R.string.module_update_progress_installing)
-    }
-    AppWindowDialog(show = show, title = title, summary = stage) {
+internal fun ModuleUpdateRunDialog(
+    show: Boolean,
+    title: String,
+    progress: ModuleUpdateProgress?,
+    cancellable: Boolean,
+    onCancel: () -> Unit,
+    onBackground: () -> Unit,
+) {
+    val resources = LocalResources.current
+    AppWindowDialog(
+        show = show,
+        title = title,
+        summary = ModuleUpdateProgressText.stage(resources, progress),
+        onDismissRequest = onBackground,
+    ) {
         Column {
-            val fraction = progress
-                ?.takeIf { it.total > 0 && it.stage != ModuleUpdateProgress.Stage.VERIFY }
-                ?.let { (it.downloaded.toFloat() / it.total).coerceIn(0f, 1f) }
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), progress = fraction)
-            Spacer(modifier = Modifier.height(8.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), progress = ModuleUpdateProgressText.fraction(progress))
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(
+                    text = stringResource(R.string.module_update_cancel_update),
+                    enabled = cancellable,
+                    modifier = Modifier.weight(1f),
+                    onClick = onCancel,
+                )
+                Spacer(modifier = Modifier.width(20.dp))
+                TextButton(
+                    text = stringResource(R.string.module_update_run_in_background),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                    onClick = onBackground,
+                )
+            }
         }
     }
 }
 
 /**
  * 关于页点版本号检查更新的提示：
- * - 开着自动更新时，检查和下载安装过程显示进度弹窗；
+ * - 开着自动更新时，检查和下载安装过程的进度弹窗由 [ModuleUpdateSessionDialog] 显示；
  * - 没开时检查过程不弹窗，有新版本只靠版本号下面那行「有新版本：x」，不另外提示；
  * - 已是最新、检查失败（含需要 root、安装失败）在应用内底部提示条里说。
  */
@@ -383,17 +457,11 @@ internal fun ModuleUpdateProgressDialog(show: Boolean, title: String, progress: 
 internal fun ModuleUpdateManualCheckDialogs(check: ModuleUpdateManualCheck, snackbarHostState: SnackbarHostState) {
     val resources = LocalResources.current
     val state by check.state.collectAsState()
-    val running = state as? ModuleUpdateManualCheck.State.Running
-    ModuleUpdateProgressDialog(
-        show = running?.installing == true,
-        title = stringResource(R.string.module_update_check_title),
-        progress = running?.progress,
-    )
     val result = (state as? ModuleUpdateManualCheck.State.Finished)?.result
     LaunchedEffect(result) {
         val message = when (result) {
             null -> return@LaunchedEffect
-            is ModuleUpdateManualCheck.Result.Available -> null
+            is ModuleUpdateManualCheck.Result.Available, ModuleUpdateManualCheck.Result.Cancelled -> null
             ModuleUpdateManualCheck.Result.UpToDate -> resources.getString(R.string.module_update_up_to_date)
             ModuleUpdateManualCheck.Result.NoRoot -> resources.getString(R.string.module_update_no_root_title)
             is ModuleUpdateManualCheck.Result.Failed -> resources.getString(R.string.module_update_check_failed, result.reason)

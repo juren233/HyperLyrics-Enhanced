@@ -25,7 +25,6 @@ import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
 import com.juren233.hyperlyricsenhanced.ui.component.CustomUpdateIntervalDialog
 import com.juren233.hyperlyricsenhanced.ui.component.SimpleDialog
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
-import com.juren233.hyperlyricsenhanced.update.ModuleBuildVariant
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateChannel
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateManualCheck
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePrefs
@@ -168,16 +167,31 @@ class ModuleUpdateSettingsPreviewTest {
             )
         }
         render("10-switch-progress", theme, ModuleUpdateChannel.STABLE) {
-            SwitchProgressDialog(
-                variant = ModuleBuildVariant.RELEASE,
+            ModuleUpdateRunDialog(
+                show = true,
+                title = stringResource(R.string.module_update_switch_to_release),
                 progress = ModuleUpdateProgress(ModuleUpdateProgress.Stage.DOWNLOAD_FULL, 4_404_019, 6_798_146),
+                cancellable = true,
+                onCancel = {},
+                onBackground = {},
             )
         }
         render("11-check-progress", theme, ModuleUpdateChannel.CANARY) {
-            ModuleUpdateProgressDialog(
+            ModuleUpdateRunDialog(
                 show = true,
                 title = stringResource(R.string.module_update_check_title),
                 progress = ModuleUpdateProgress(ModuleUpdateProgress.Stage.DOWNLOAD_PATCH, 524_288, 983_040),
+                cancellable = true,
+                onCancel = {},
+                onBackground = {},
+            )
+        }
+        render("17-downgrade", theme, ModuleUpdateChannel.STABLE) {
+            SimpleOkDialog(
+                show = true,
+                title = stringResource(R.string.module_update_switch_downgrade_title),
+                summary = stringResource(R.string.module_update_switch_downgrade_summary),
+                onDismiss = {},
             )
         }
         render("14-custom-dialog", theme, ModuleUpdateChannel.STABLE, intervalHours = 6) {

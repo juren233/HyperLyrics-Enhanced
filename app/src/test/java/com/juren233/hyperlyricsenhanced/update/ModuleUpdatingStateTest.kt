@@ -10,6 +10,10 @@ import android.app.Application
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.utils.AvailableUpdate
 import com.juren233.hyperlyricsenhanced.utils.UpdateData
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -23,6 +27,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 开着自动更新、检测到新版本开始下载安装时（点版本号和后台到点检查走的是同一个 ModuleUpdater.run），
@@ -110,6 +116,44 @@ class ModuleUpdatingStateTest {
     fun `when the download is interrupted it goes back to new version available`() {
         runCatching { run(FakeGitHub { throw IllegalStateException("中断") }) }
         assertNull(UpdateData.updating.value)
+    }
+
+    @Test
+    fun `cancelling during the download stops it right away, clears temp files and goes back to new version available`() = runBlocking {
+        val github = FakeGitHub {}
+        val started = CompletableDeferred<Unit>()
+        val cancelled = AtomicBoolean(false)
+        val chunksAfterCancel = AtomicInteger(0)
+        val downloader = ReleaseDownloader { _, destination, _, onProgress ->
+            destination.writeBytes(ByteArray(64))
+            started.complete(Unit)
+            repeat(200) { chunk ->
+                Thread.sleep(10)
+                if (cancelled.get()) chunksAfterCancel.incrementAndGet()
+                onProgress(chunk * 64L)
+            }
+        }
+        val run = async(Dispatchers.Default) {
+            ModuleUpdater.run(
+                app,
+                ModuleUpdater.Request.Auto,
+                hasRoot = { true },
+                fetcher = github,
+                api = github,
+                downloader = downloader,
+                installer = { error("不应走到安装") },
+            )
+        }
+        started.await()
+        val workRoot = File(app.cacheDir, "module-update")
+        assertTrue("下载中应有临时文件", workRoot.walk().any { it.isFile })
+        cancelled.set(true)
+        run.cancel()
+        assertTrue(runCatching { run.await() }.exceptionOrNull() is CancellationException)
+        assertTrue("取消后下载应马上停，实际又收了 ${chunksAfterCancel.get()} 段", chunksAfterCancel.get() <= 1)
+        assertTrue("取消后临时文件应清掉", workRoot.walk().none { it.isFile })
+        assertNull(UpdateData.updating.value)
+        assertEquals("8.5.0-canary.36-$newerCode", UpdateData.availableUpdate.value?.displayVersion)
     }
 
     @Test

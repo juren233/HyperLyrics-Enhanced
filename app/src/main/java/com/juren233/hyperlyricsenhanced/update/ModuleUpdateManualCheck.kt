@@ -47,6 +47,9 @@ internal class ModuleUpdateManualCheck(
         data object NoRoot : Result
         data class Failed(val reason: String) : Result
         data class InstallFailed(val versionName: String) : Result
+
+        /** 用户点了「取消更新」，或已有一次更新在跑：不另外提示。 */
+        data object Cancelled : Result
     }
 
     private val _state = MutableStateFlow<State>(State.Idle)
@@ -86,6 +89,9 @@ internal class ModuleUpdateManualCheck(
             ModuleUpdater.Outcome.UpToDate -> Result.UpToDate
             is ModuleUpdater.Outcome.Failed -> Result.Failed(outcome.reason)
             is ModuleUpdater.Outcome.InstallFailed -> Result.InstallFailed(outcome.versionName)
+            // 只有切换通道会返回降级，点版本号走的自动更新不会。
+            is ModuleUpdater.Outcome.Downgrade -> Result.UpToDate
+            ModuleUpdater.Outcome.Cancelled, ModuleUpdater.Outcome.Busy -> Result.Cancelled
         }
 
     private suspend fun runStableCheck(): Result = when (val found = checkStable()) {

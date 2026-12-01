@@ -8,6 +8,7 @@ package com.juren233.hyperlyricsenhanced.update
 
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CancellationException
 
 /** 下载发布文件；实现负责校验长度并在中途失败时删掉半截文件。 */
 fun interface ReleaseDownloader {
@@ -50,7 +51,11 @@ class ModuleUpdateEngine(
         workDir.mkdirs()
         if (plan is ModuleUpdatePlan.Patch) {
             val patched = runCatching { applyPatch(plan, installedApk, workDir, onProgress) }
-                .onFailure { log("补丁更新失败，改下完整包：${it.message}") }
+                .onFailure {
+                    // 取消不是失败：不改下完整包，直接停。
+                    if (it is CancellationException) throw it
+                    log("补丁更新失败，改下完整包：${it.message}")
+                }
                 .getOrNull()
             if (patched != null) return PreparedUpdate.Ready(patched, usedPatch = true, manifest = plan.manifest)
         }
@@ -58,6 +63,7 @@ class ModuleUpdateEngine(
             .fold(
                 onSuccess = { PreparedUpdate.Ready(it, usedPatch = false, manifest = plan.manifest) },
                 onFailure = {
+                    if (it is CancellationException) throw it
                     log("完整包下载失败：${it.message}")
                     PreparedUpdate.Failed(it.message ?: it.javaClass.simpleName)
                 },
