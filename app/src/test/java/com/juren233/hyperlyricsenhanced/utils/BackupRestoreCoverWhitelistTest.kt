@@ -38,13 +38,13 @@ class BackupRestoreCoverWhitelistTest {
             putStringSet(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST, catalog - FREE_MUSIC)
             putStringSet(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG, catalog)
         }
-        // 旧版备份：关了小米音乐，那时目录里还没有 QQ音乐简洁版，备份里没有已见目录
-        val oldWhitelist = IslandAlbumCoverWhitelist.LEGACY_SEEN_CATALOG_PACKAGES - MIUI_PLAYER
+        // 旧版备份：关了 Spotify，那时目录里还没有 QQ音乐简洁版，备份里没有已见目录
+        val oldWhitelist = IslandAlbumCoverWhitelist.LEGACY_SEEN_CATALOG_PACKAGES - SPOTIFY
         assertTrue(runBlocking { BackupRestoreManager.restoreFromJson(context, backup(oldWhitelist, seen = null)) })
 
         val enabled = IslandAlbumCoverWhitelist.readEnabledPackages(prefs)
         assertTrue("备份之后才适配的 App 应默认启用", FREE_MUSIC in enabled)
-        assertFalse("备份里关掉的 App 保持关闭", MIUI_PLAYER in enabled)
+        assertFalse("备份里关掉的 App 保持关闭", SPOTIFY in enabled)
         assertEquals(
             IslandAlbumCoverWhitelist.LEGACY_SEEN_CATALOG_PACKAGES,
             prefs.getStringSet(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG, null),
@@ -69,6 +69,17 @@ class BackupRestoreCoverWhitelistTest {
         )
     }
 
+    @Test
+    fun `restoring a backup made before Xiaomi Music and Bodian were adapted enables both`() {
+        // 9/4～9/15 之间导出的备份：白名单是当时目录的完整快照，没有小米音乐、波点音乐，也没有已见目录
+        val septemberWhitelist = IslandAlbumCoverWhitelist.LEGACY_SEEN_CATALOG_PACKAGES
+        assertTrue(runBlocking { BackupRestoreManager.restoreFromJson(context, backup(septemberWhitelist, seen = null)) })
+
+        val enabled = IslandAlbumCoverWhitelist.readEnabledPackages(prefs)
+        assertTrue("小米音乐应默认启用", MIUI_PLAYER in enabled)
+        assertTrue("波点音乐应默认启用", BODIAN in enabled)
+    }
+
     private fun backup(whitelist: Set<String>, seen: Set<String>?): String {
         val config = JSONObject().put(
             RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST,
@@ -83,5 +94,7 @@ class BackupRestoreCoverWhitelistTest {
     private companion object {
         const val FREE_MUSIC = "com.tencent.freemusic"
         const val MIUI_PLAYER = "com.miui.player"
+        const val BODIAN = "cn.wenyu.bodian"
+        const val SPOTIFY = "com.spotify.music"
     }
 }

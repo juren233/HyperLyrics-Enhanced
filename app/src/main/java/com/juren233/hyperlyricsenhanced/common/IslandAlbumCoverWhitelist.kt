@@ -10,10 +10,9 @@ import android.content.SharedPreferences
 
 object IslandAlbumCoverWhitelist {
     /**
-     * 引入「已见目录」记录之前保存的白名单按这份目录推算：8.4.1 正式版的音乐 App 目录。
-     * 之后才适配进目录的包（QQ音乐简洁版起）不在里面，旧白名单里没有它们时按新适配处理、默认启用；
-     * 这份清单里的包不在旧白名单中一律按用户关掉处理、保持关闭。旧数据分不清「关掉的」和「保存时还没适配的」
-     * （白名单 9 月初上线，小米音乐、波点音乐在那之后才加入），宁可不打开。
+     * 引入「已见目录」记录之前保存的白名单按这份目录推算：白名单上线时的音乐 App 目录。
+     * 不在这份清单里的目录 App（小米音乐、波点音乐，以及 QQ音乐简洁版等之后适配的）不在旧白名单中时按新适配处理、默认启用；
+     * 这份清单里的包不在旧白名单中按用户关掉处理、保持关闭。
      */
     internal val LEGACY_SEEN_CATALOG_PACKAGES: Set<String> = setOf(
         "com.apple.android.music",
@@ -21,11 +20,9 @@ object IslandAlbumCoverWhitelist {
         "com.hihonor.cloudmusic",
         "com.tencent.qqmusic",
         "com.tencent.qqmusicpad",
-        "com.miui.player",
         "com.kugou.android",
         "com.kugou.android.lite",
         "cn.kuwo.player",
-        "cn.wenyu.bodian",
         "com.spotify.music",
         "cn.toside.music.mobile",
         "com.ikunshare.music.mobile",

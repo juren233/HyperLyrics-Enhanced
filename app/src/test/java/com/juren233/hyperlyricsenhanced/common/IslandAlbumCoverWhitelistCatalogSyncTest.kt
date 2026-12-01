@@ -20,8 +20,8 @@ import org.junit.Test
  * 新 App 不会自动进白名单。用真实目录 [IslandMusicAppCatalog] 和设置页读取入口 [IslandAlbumCoverWhitelist.readEnabledPackages]。
  */
 class IslandAlbumCoverWhitelistCatalogSyncTest {
-    /** 8.4.1 时切掉小米音乐、手动加了一个目录外 App 后落盘的白名单，没有「已见目录」记录。 */
-    private val legacySaved: Set<String> = OLD_CATALOG - MIUI_PLAYER + NON_CATALOG_APP
+    /** 8.4.1 时切掉 Spotify、手动加了一个目录外 App 后落盘的白名单，没有「已见目录」记录。 */
+    private val legacySaved: Set<String> = OLD_CATALOG - SPOTIFY + NON_CATALOG_APP
 
     @Test
     fun `app adapted after the whitelist was saved is enabled by default`() {
@@ -38,9 +38,23 @@ class IslandAlbumCoverWhitelistCatalogSyncTest {
     fun `migrating a legacy whitelist keeps user choices`() {
         val enabled = IslandAlbumCoverWhitelist.readEnabledPackages(prefs(legacySaved))
 
-        assertFalse("用户关掉的 App 不能被打开", MIUI_PLAYER in enabled)
+        assertFalse("用户关掉的 App 不能被打开", SPOTIFY in enabled)
         assertTrue("手动加的目录外 App 要保留", NON_CATALOG_APP in enabled)
-        assertTrue((OLD_CATALOG - MIUI_PLAYER).all { it in enabled })
+        assertTrue((OLD_CATALOG - SPOTIFY).all { it in enabled })
+    }
+
+    @Test
+    fun `whitelist saved before Xiaomi Music and Bodian were adapted enables both`() {
+        // 9/4～9/15 之间在白名单里切过一次开关（关掉再打开都算）：落盘的是当时目录的完整快照，
+        // 那时目录里还没有小米音乐和波点音乐，也没有「已见目录」记录
+        val prefs = prefs(SEPT_4_CATALOG)
+
+        val enabled = IslandAlbumCoverWhitelist.readEnabledPackages(prefs)
+        assertTrue("小米音乐应默认启用", MIUI_PLAYER in enabled)
+        assertTrue("波点音乐应默认启用", BODIAN in enabled)
+        // 超级岛实际判断走 SystemUI 侧读取
+        assertTrue(IslandAlbumCoverWhitelistRuntime.isEnabled(prefs, MIUI_PLAYER))
+        assertTrue(IslandAlbumCoverWhitelistRuntime.isEnabled(prefs, BODIAN))
     }
 
     @After
@@ -54,7 +68,7 @@ class IslandAlbumCoverWhitelistCatalogSyncTest {
         val prefs = prefs(legacySaved)
 
         assertTrue(IslandAlbumCoverWhitelistRuntime.isEnabled(prefs, FREE_MUSIC))
-        assertFalse(IslandAlbumCoverWhitelistRuntime.isEnabled(prefs, MIUI_PLAYER))
+        assertFalse(IslandAlbumCoverWhitelistRuntime.isEnabled(prefs, SPOTIFY))
         assertTrue(IslandAlbumCoverWhitelistRuntime.isEnabled(prefs, NON_CATALOG_APP))
     }
 
@@ -76,7 +90,7 @@ class IslandAlbumCoverWhitelistCatalogSyncTest {
         val enabled = IslandAlbumCoverWhitelist.effectiveEnabledPackages(saved, catalog, futureCatalog)
         assertTrue(FUTURE_APP in enabled)
         assertFalse(FREE_MUSIC in enabled)
-        assertFalse(MIUI_PLAYER in enabled)
+        assertFalse(SPOTIFY in enabled)
         assertTrue(NON_CATALOG_APP in enabled)
     }
 
@@ -130,6 +144,8 @@ class IslandAlbumCoverWhitelistCatalogSyncTest {
         const val MIUI_PLAYER = "com.miui.player"
         const val NON_CATALOG_APP = "com.example.podcast"
         const val FUTURE_APP = "com.example.future.music"
+        const val BODIAN = "cn.wenyu.bodian"
+        const val SPOTIFY = "com.spotify.music"
 
         /** v8.4.1 的 IslandMusicAppCatalog.packageNames（git show v8.4.1 逐项核对）。 */
         val OLD_CATALOG: Set<String> = setOf(
@@ -154,5 +170,8 @@ class IslandAlbumCoverWhitelistCatalogSyncTest {
             "org.akanework.gramophone",
             "app.symfonik.music.player",
         )
+
+        /** 9/4 白名单上线时（195d186）的目录：小米音乐 9/15、波点音乐 9/23 才加入，其余与 8.4.1 相同。 */
+        val SEPT_4_CATALOG: Set<String> = OLD_CATALOG - MIUI_PLAYER - BODIAN
     }
 }
