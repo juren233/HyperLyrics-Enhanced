@@ -7,6 +7,7 @@
 package com.juren233.hyperlyricsenhanced.ui.page
 
 import android.Manifest
+import android.content.res.Resources
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -139,26 +140,10 @@ internal fun ModuleUpdateSettingsCard(
     }
 
     fun showSwitchResult(outcome: ModuleUpdater.Outcome) {
-        val message = when (outcome) {
-            ModuleUpdater.Outcome.NoRoot -> resources.getString(R.string.module_update_no_root_title)
-            ModuleUpdater.Outcome.UpToDate -> resources.getString(R.string.module_update_switch_unavailable)
-            is ModuleUpdater.Outcome.Failed -> resources.getString(R.string.module_update_switch_failed, outcome.reason)
-            is ModuleUpdater.Outcome.InstallFailed -> resources.getString(R.string.module_update_install_failed)
-            // 用户取消、或已有一次在跑（已把它的进度弹窗显示出来）：不另外提示。
-            is ModuleUpdater.Outcome.Downgrade, ModuleUpdater.Outcome.Disabled,
-            ModuleUpdater.Outcome.Cancelled, ModuleUpdater.Outcome.Busy -> null
-        }
-        message?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+        moduleSwitchResultMessage(resources, outcome)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
 
-    /** 跑一次切换；出了意外错误也当失败返回，进度弹窗随之关掉。 */
-    suspend fun runSwitch(request: ModuleUpdater.Request): ModuleUpdater.Outcome = try {
-        update(request)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        ModuleUpdater.Outcome.Failed(e.message ?: e.javaClass.simpleName)
-    }
+    suspend fun runSwitch(request: ModuleUpdater.Request): ModuleUpdater.Outcome = runModuleSwitch(update, request)
 
     fun startSwitch(variant: ModuleBuildVariant) {
         scope.launch {
@@ -317,6 +302,29 @@ internal fun ModuleUpdateSettingsCard(
         onDismiss = { showCustomInterval = false },
         onConfirm = applyInterval,
     )
+}
+
+/** 立即切换没装上时提示什么；为空表示不另外提示（降级由调用方弹窗说明）。 */
+internal fun moduleSwitchResultMessage(resources: Resources, outcome: ModuleUpdater.Outcome): String? = when (outcome) {
+    ModuleUpdater.Outcome.NoRoot -> resources.getString(R.string.module_update_no_root_title)
+    ModuleUpdater.Outcome.UpToDate -> resources.getString(R.string.module_update_switch_unavailable)
+    is ModuleUpdater.Outcome.Failed -> resources.getString(R.string.module_update_switch_failed, outcome.reason)
+    is ModuleUpdater.Outcome.InstallFailed -> resources.getString(R.string.module_update_install_failed)
+    // 用户取消、或已有一次在跑（已把它的进度弹窗显示出来）：不另外提示。
+    is ModuleUpdater.Outcome.Downgrade, ModuleUpdater.Outcome.Disabled,
+    ModuleUpdater.Outcome.Cancelled, ModuleUpdater.Outcome.Busy -> null
+}
+
+/** 跑一次切换；出了意外错误也当失败返回，进度弹窗随之关掉。安装成功时系统会结束本进程，能返回就是没装上。 */
+internal suspend fun runModuleSwitch(
+    update: suspend (ModuleUpdater.Request) -> ModuleUpdater.Outcome,
+    request: ModuleUpdater.Request,
+): ModuleUpdater.Outcome = try {
+    update(request)
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    ModuleUpdater.Outcome.Failed(e.message ?: e.javaClass.simpleName)
 }
 
 /** Beta 直接确认；Canary 要等 3 秒才能确认。 */

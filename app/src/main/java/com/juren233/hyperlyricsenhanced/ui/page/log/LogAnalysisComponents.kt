@@ -15,6 +15,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.juren233.hyperlyricsenhanced.common.ProjectLinks
+import com.juren233.hyperlyricsenhanced.ui.component.DebugPackageSwitchHost
+import com.juren233.hyperlyricsenhanced.ui.component.rememberDebugPackageSwitch
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalysisReport
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheck
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheckResult
@@ -81,13 +83,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // ---------------- 分析入口与详情页共用 ----------------
 
-/**
- * 反馈类按钮打开的网页。release 包的「下载 debug 包」打开仓库默认的 Releases 列表，
- * 不指向当前版本的 tag：用户顺带能装上最新版本。
- */
+/** 反馈类按钮打开的网页。release 包的「立即切换至 Debug 包」不开网页，走模块更新的切换。 */
 internal fun feedbackLink(action: LogFixAction): String? = when (action) {
     LogFixAction.OpenIssuePage -> ProjectLinks.NEW_ISSUE
-    LogFixAction.OpenReleasePage -> ProjectLinks.RELEASES
     else -> null
 }
 
@@ -318,6 +316,7 @@ private fun FixActionButton(action: LogFixAction, primary: Boolean, onDone: () -
     val navigator = LocalNavigator.current
     val scope = rememberCoroutineScope()
     var confirmRestart by remember { mutableStateOf(false) }
+    val debugSwitch = rememberDebugPackageSwitch()
     val label = when (action) {
         is LogFixAction.RequestScope -> stringResource(R.string.log_analysis_action_request_scope)
         is LogFixAction.RestartProcesses -> stringResource(R.string.log_analysis_action_restart)
@@ -332,7 +331,7 @@ private fun FixActionButton(action: LogFixAction, primary: Boolean, onDone: () -
         is LogFixAction.SwitchLyricSource -> stringResource(R.string.log_analysis_action_use_lyricon)
         is LogFixAction.TurnOffFeature -> stringResource(R.string.log_analysis_action_turn_off)
         LogFixAction.OpenIssuePage -> stringResource(R.string.log_analysis_action_report_issue)
-        LogFixAction.OpenReleasePage -> stringResource(R.string.log_analysis_action_download_debug)
+        LogFixAction.SwitchToDebugBuild -> stringResource(R.string.module_update_switch_to_debug)
         LogFixAction.TurnOffRealRhythm -> stringResource(R.string.log_analysis_action_turn_off)
     }
     val accent = MiuixTheme.colorScheme.primary
@@ -361,8 +360,8 @@ private fun FixActionButton(action: LogFixAction, primary: Boolean, onDone: () -
                 LogFixAction.RepairPlugins -> navigator.navigate(Route.LyricProvider)
                 LogFixAction.OpenAiTranslationSettings -> navigator.navigate(Route.LyricSettings)
                 LogFixAction.OpenFontSettings -> navigator.navigate(Route.LyricDisplay)
-                LogFixAction.OpenIssuePage,
-                LogFixAction.OpenReleasePage -> feedbackLink(action)?.let(context::openLink)
+                LogFixAction.OpenIssuePage -> feedbackLink(action)?.let(context::openLink)
+                LogFixAction.SwitchToDebugBuild -> debugSwitch.start()
                 LogFixAction.TurnOffRealRhythm,
                 LogFixAction.ClearCustomFont,
                 is LogFixAction.SwitchLyricSource,
@@ -373,6 +372,7 @@ private fun FixActionButton(action: LogFixAction, primary: Boolean, onDone: () -
             }
         },
     )
+    if (action == LogFixAction.SwitchToDebugBuild) DebugPackageSwitchHost(debugSwitch)
     if (action is LogFixAction.RestartProcesses) {
         SimpleDialog(
             show = confirmRestart,

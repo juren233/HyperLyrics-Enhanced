@@ -7,7 +7,6 @@
 package com.juren233.hyperlyricsenhanced.ui.component
 
 import android.content.Context
-import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,15 +17,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.LogLevelPolicy
 import com.juren233.hyperlyricsenhanced.common.LogLevelPreference
-import com.juren233.hyperlyricsenhanced.common.ProjectLinks
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.utils.LogExportGuidePolicy
 import com.juren233.hyperlyricsenhanced.utils.LogExportPrompt
@@ -44,11 +40,14 @@ class LogExportGuideState internal constructor() {
     private var pendingExport: (() -> Unit)? = null
 
     /** 按构建类型与日志输出等级决定直接导出，还是先弹窗提示。 */
-    fun request(context: Context, source: LogExportSource, export: () -> Unit) {
+    fun request(context: Context, source: LogExportSource, export: () -> Unit) =
+        request(context, source, BuildConfig.DEBUG, export)
+
+    internal fun request(context: Context, source: LogExportSource, debugBuild: Boolean, export: () -> Unit) {
         val prefs = context.getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE)
         val prompt = LogExportGuidePolicy.promptFor(
             source = source,
-            debugBuild = BuildConfig.DEBUG,
+            debugBuild = debugBuild,
             logLevel = LogLevelPreference.read(prefs),
         )
         if (prompt == null) {
@@ -87,7 +86,7 @@ fun LogExportGuideDialog(
     state: LogExportGuideState,
     onExportAll: () -> Unit = {},
 ) {
-    val context = LocalContext.current
+    val debugSwitch = rememberDebugPackageSwitch()
     val prompt = state.prompt
     val title = when (prompt) {
         LogExportPrompt.RELEASE_BUILD -> stringResource(R.string.log_export_guide_release_title)
@@ -102,7 +101,7 @@ fun LogExportGuideDialog(
         null -> null
     }
     val primaryText = when (prompt) {
-        LogExportPrompt.RELEASE_BUILD -> stringResource(R.string.log_export_guide_release_download)
+        LogExportPrompt.RELEASE_BUILD -> stringResource(R.string.module_update_switch_to_debug)
         LogExportPrompt.ENABLE_DEBUG_LEVEL -> stringResource(R.string.log_export_guide_enable_debug_action)
         LogExportPrompt.USE_EXPORT_ALL -> stringResource(R.string.export_all_logs)
         null -> ""
@@ -123,9 +122,7 @@ fun LogExportGuideDialog(
                 onClick = {
                     state.dismiss()
                     when (prompt) {
-                        LogExportPrompt.RELEASE_BUILD -> runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, ProjectLinks.RELEASES.toUri()))
-                        }
+                        LogExportPrompt.RELEASE_BUILD -> debugSwitch.start()
                         LogExportPrompt.ENABLE_DEBUG_LEVEL ->
                             LogLevelPreference.write(LogLevelPolicy.LEVEL_DEBUG)
                         LogExportPrompt.USE_EXPORT_ALL -> onExportAll()
@@ -145,4 +142,5 @@ fun LogExportGuideDialog(
             )
         }
     }
+    DebugPackageSwitchHost(debugSwitch)
 }

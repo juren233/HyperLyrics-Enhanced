@@ -187,14 +187,14 @@ internal sealed interface LogFixAction {
     data class TurnOffFeature(val feature: SystemFeature) : LogFixAction
     /** 打开本仓库 GitHub 新建 issue 页面，用于需要适配才能解决的问题（debug 包）。 */
     data object OpenIssuePage : LogFixAction
-    /** 打开当前版本的 Releases 页面下载 debug 包（release 包的日志不够排查，先换 debug 包复现）。 */
-    data object OpenReleasePage : LogFixAction
+    /** 立即切换至 Debug 包，和设置页的切换同一套（release 包的日志不够排查，先换 debug 包复现）。 */
+    data object SwitchToDebugBuild : LogFixAction
     /** 「跟随音乐真实律动」设为「不开启」。 */
     data object TurnOffRealRhythm : LogFixAction
 
     companion object {
-        /** 需要开发者排查的问题：debug 包直接去反馈，release 包先去下载 debug 包。 */
-        fun feedback(debugBuild: Boolean): LogFixAction = if (debugBuild) OpenIssuePage else OpenReleasePage
+        /** 需要开发者排查的问题：debug 包直接去反馈，release 包先切换至 Debug 包。 */
+        fun feedback(debugBuild: Boolean): LogFixAction = if (debugBuild) OpenIssuePage else SwitchToDebugBuild
     }
 }
 
@@ -308,7 +308,7 @@ internal sealed interface LogFinding {
     }
 
     /**
-     * 开了某个功能，但它依赖的系统接口不在：Hook 点位失效的引导反馈（debug 包去 GitHub，release 包先下载 debug 包），
+     * 开了某个功能，但它依赖的系统接口不在：Hook 点位失效的引导反馈（debug 包去 GitHub，release 包先切换至 Debug 包），
      * 英数窄字体缺字体文件则一键关闭。
      */
     data class FeatureUnsupported(

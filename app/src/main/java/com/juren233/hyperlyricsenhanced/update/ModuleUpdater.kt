@@ -46,7 +46,7 @@ object ModuleUpdater {
         /** 按通道和「Debug 调试包」开关自动更新，只装更高的构建号。 */
         data object Auto : Request
 
-        /** 立即切换到另一种包，允许同构建号，直接下完整包。 */
+        /** 立即切换到另一种包，允许同构建号，直接下完整包。没开自动更新时按已装的包所属通道去找。 */
         data class SwitchVariant(val variant: ModuleBuildVariant) : Request
 
         /** 已装的包和所选通道 [channel] 不同：切到这个通道最新的版本，允许同构建号，不降级。[variant] 跟随「Debug 调试包」。 */
@@ -59,6 +59,20 @@ object ModuleUpdater {
     /** 已装的包属于哪个通道，看版本名后缀。 */
     val installedChannel: ModuleUpdateChannel
         get() = ModuleUpdateChannel.ofVersionName(BuildConfig.VERSION_NAME)
+
+    /**
+     * 切到 [variant] 这种包要发的请求，和设置页「立即切换」一致：
+     * 所选通道 [selected] 开着且和已装的包所属通道 [installed] 不同，就切到所选通道的这种包；否则只换包。
+     */
+    fun switchRequest(
+        variant: ModuleBuildVariant,
+        selected: ModuleUpdateChannel,
+        installed: ModuleUpdateChannel = installedChannel,
+    ): Request = if (selected != ModuleUpdateChannel.OFF && selected != installed) {
+        Request.SwitchChannel(selected, ModuleBuildVariant.wanted(selected, variant == ModuleBuildVariant.DEBUG))
+    } else {
+        Request.SwitchVariant(variant)
+    }
 
     suspend fun run(
         context: Context,
@@ -76,7 +90,10 @@ object ModuleUpdater {
         val report: (ModuleUpdateProgress) -> Unit = { job?.ensureActive(); onProgress(it) }
         val appContext = context.applicationContext ?: context
         val prefs = ModuleUpdatePrefs(appContext)
-        val channel = prefs.channel
+        // 没开自动更新时，只有用户点的「切换 Debug / Release 包」照样能切：按已装的包所属通道去找。
+        val channel = prefs.channel.let {
+            if (it == ModuleUpdateChannel.OFF && request is Request.SwitchVariant) installedChannel else it
+        }
         if (channel == ModuleUpdateChannel.OFF) return@withContext Outcome.Disabled
         if (!hasRoot()) return@withContext Outcome.NoRoot
 

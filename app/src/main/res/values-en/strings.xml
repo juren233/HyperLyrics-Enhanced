@@ -962,8 +962,7 @@
     <string name="export_not_detected">Not detected</string>
     <string name="export_unknown">Unknown</string>
     <string name="log_export_guide_release_title">This is a release build</string>
-    <string name="log_export_guide_release_summary">If you ran into a problem with the module and want to export logs for feedback, download and install the debug build from the repository\'s Releases page, reproduce the problem, then export logs again.</string>
-    <string name="log_export_guide_release_download">OK, take me to download</string>
+    <string name="log_export_guide_release_summary">Feedback needs logs from the debug build. Switch to the debug build, reproduce the problem, then export logs again.</string>
     <string name="log_export_guide_feedback_title">Reporting a problem?</string>
     <string name="log_export_guide_enable_debug_summary">If you are exporting logs to report a problem, first set Log Level to Debug, reproduce the problem again, then choose \"Export All Logs\". Logs exported this way are far more helpful!</string>
     <string name="log_export_guide_enable_debug_action">Set to Debug</string>
@@ -1274,7 +1273,7 @@
     <string name="log_analysis_pass_features">No problems found with enabled features</string>
     <string name="log_analysis_startup_title">The module didn\'t fully start in System UI</string>
     <string name="log_analysis_startup_body_debug">%1$s failed to start and hasn\'t recovered, so related features don\'t work right now. Restart System UI first; if it happens again, export the full debug logs and open an issue in the GitHub repository.</string>
-    <string name="log_analysis_startup_body_release">%1$s failed to start and hasn\'t recovered, so related features don\'t work right now. Restart System UI first; if it happens again, first download and install the debug build and reproduce the problem once, then export the full debug logs and open an issue in the GitHub repository.</string>
+    <string name="log_analysis_startup_body_release">%1$s failed to start and hasn\'t recovered, so related features don\'t work right now. Restart System UI first; if it happens again, switch to the debug build and reproduce the problem once, then export the full debug logs and open an issue in the GitHub repository.</string>
     <string name="log_analysis_startup_system_environment">System environment</string>
     <string name="log_analysis_startup_lyricon_central">Built-in Lyricon service</string>
     <string name="log_analysis_startup_lyric_source">Lyrics data source</string>
@@ -1323,10 +1322,9 @@
     <string name="log_analysis_evidence_superlyric_found">service check super_lyric: found</string>
     <string name="log_analysis_evidence_superlyric_not_found">service check super_lyric: not found</string>
     <string name="log_analysis_evidence_plugin_broken">%1$s: installed, marked Needs repair on the plugin page (file missing or damaged)</string>
-    <string name="log_analysis_action_download_debug">Download debug build</string>
     <string name="log_analysis_export_steps">How to export: App Settings → \"Logs\" section, set Log Level to Debug, reproduce the problem, then tap Export All Logs</string>
     <string name="log_analysis_feature_body_narrow_font_debug">Narrow Latin &amp; Digits failed to take effect. If you still need it, open an issue in the GitHub repository with the full debug logs from the debug build.</string>
-    <string name="log_analysis_feature_body_narrow_font_release">Narrow Latin &amp; Digits failed to take effect. If you still need it, download and install the debug build, reproduce the problem again, export the full debug logs, and open an issue in the GitHub repository.</string>
+    <string name="log_analysis_feature_body_narrow_font_release">Narrow Latin &amp; Digits failed to take effect. If you still need it, switch to the debug build, reproduce the problem again, export the full debug logs, and open an issue in the GitHub repository.</string>
     <string name="log_analysis_sentence_join">" "</string>
     <string name="log_analysis_hook_intro_system_ui">The hook points in System UI on this system don\'t match, so the change failed.</string>
     <string name="log_analysis_hook_intro_aod">The hook points in System UI or Always-on Display on this system don\'t match, so the change failed.</string>
@@ -1336,7 +1334,7 @@
     <string name="log_analysis_hook_apks_aod">the System UI and Always-on Display APK files</string>
     <string name="log_analysis_hook_apks_settings">the Settings APK file</string>
     <string name="log_analysis_hook_feedback_debug">If you are on official HyperOS, you can open an issue in the GitHub repository to request support; be sure to attach the full debug logs from a debug build and %1$s.</string>
-    <string name="log_analysis_hook_feedback_release">If you are on official HyperOS, you can open an issue in the GitHub repository to request support. You have the release build installed, and its logs lack the debug details needed for support: first download the debug build from the Releases page and install it over this one (your settings are kept), reproduce the problem, export the full debug logs, and attach them together with %1$s.</string>
+    <string name="log_analysis_hook_feedback_release">If you are on official HyperOS, you can open an issue in the GitHub repository to request support. You have the release build installed, and its logs lack the debug details needed for support: first switch to the debug build (your settings are kept), reproduce the problem, export the full debug logs, and attach them together with %1$s.</string>
     <string name="log_analysis_feature_settings_entry">Show Entry in Settings</string>
     <string name="log_analysis_feature_aod_lyrics">Xiaomi AOD Lyrics</string>
     <string name="log_analysis_feature_island_expanded_flow">Card Ambient Flow on the expanded HyperIsland media card</string>
@@ -1355,10 +1353,10 @@
     <string name="log_analysis_real_rhythm_steps">Where: Home → HyperIsland Lyrics Config → HyperIsland → Follow Real Music Rhythm under \"Content\"</string>
     <string name="log_analysis_translation_cache_title">AI translation cache can\'t be read or written</string>
     <string name="log_analysis_translation_cache_body_debug">Likely low storage or a storage read/write error. If this doesn\'t go away, open an issue in the GitHub repository with the full debug logs from the debug build.</string>
-    <string name="log_analysis_translation_cache_body_release">Likely low storage or a storage read/write error. If this doesn\'t go away, download and install the debug build, reproduce the problem again, export the full debug logs, and open an issue in the GitHub repository.</string>
+    <string name="log_analysis_translation_cache_body_release">Likely low storage or a storage read/write error. If this doesn\'t go away, switch to the debug build, reproduce the problem again, export the full debug logs, and open an issue in the GitHub repository.</string>
     <string name="log_analysis_unrecognized_title">%1$d more errors and %2$d warnings need a report</string>
     <string name="log_analysis_unrecognized_title_errors">%1$d more errors need a report</string>
     <string name="log_analysis_unrecognized_title_warnings">%1$d more warnings need a report</string>
     <string name="log_analysis_unrecognized_body_debug">The cause and effect of these errors and warnings can\'t be told here. Reproduce the problem, export the full debug logs and open an issue in the GitHub repository.</string>
-    <string name="log_analysis_unrecognized_body_release">The cause and effect of these errors and warnings can\'t be told here. You have the release build installed, and its logs lack the debug details needed: first download the debug build from the Releases page and install it over this one (your settings are kept), reproduce the problem, export the full debug logs, then open an issue in the GitHub repository.</string>
+    <string name="log_analysis_unrecognized_body_release">The cause and effect of these errors and warnings can\'t be told here. You have the release build installed, and its logs lack the debug details needed: first switch to the debug build (your settings are kept), reproduce the problem, export the full debug logs, then open an issue in the GitHub repository.</string>
 </resources>

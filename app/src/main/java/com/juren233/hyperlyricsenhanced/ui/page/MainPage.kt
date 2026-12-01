@@ -47,6 +47,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import kotlinx.coroutines.withContext
@@ -287,10 +289,13 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
     val onOneTapRefreshClick: () -> Unit = {
         oneTapRefresh.open(appleMusicOnly = !homePageVisible)
     }
-    // 从插件更新通知进入：打开一键刷新面板并预先勾选对应音乐 App，由用户自己确认是否重启。
+    // 从插件更新、模块已更新通知进入：打开一键刷新面板并预先勾选对应音乐 App，由用户自己确认是否重启。
+    // 只在本页处于前台时领取：应用开着时点通知会新建首页，旧首页在关掉前还会出帧，不能让它把请求拿走。
     val pendingRefreshPackages by OneTapRefreshRequest.pendingPackages.collectAsState()
-    LaunchedEffect(pendingRefreshPackages, fullyComposed) {
-        if (!fullyComposed) return@LaunchedEffect
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val pageResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    LaunchedEffect(pendingRefreshPackages, fullyComposed, pageResumed) {
+        if (!fullyComposed || !pageResumed) return@LaunchedEffect
         val packages = OneTapRefreshRequest.consume() ?: return@LaunchedEffect
         oneTapRefresh.open(appleMusicOnly = !homePageVisible, preselectedPackages = packages)
     }

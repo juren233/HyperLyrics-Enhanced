@@ -123,7 +123,7 @@ class LogFixPreferencesTest {
 
     @Test
     fun navigationActions_writeNothing() {
-        listOf(LogFixAction.OpenFontSettings, LogFixAction.OpenAiTranslationSettings, LogFixAction.RepairPlugins, LogFixAction.OpenIssuePage, LogFixAction.OpenReleasePage).forEach {
+        listOf(LogFixAction.OpenFontSettings, LogFixAction.OpenAiTranslationSettings, LogFixAction.RepairPlugins, LogFixAction.OpenIssuePage, LogFixAction.SwitchToDebugBuild).forEach {
             assertTrue(LogFixPreferences.writesFor(it).isEmpty())
         }
     }

@@ -135,14 +135,14 @@ class LogAnalyzerNewRulesTest {
         assertEquals(listOf<LogEvidence>(LogEvidence.Line(environmentFailed)), finding.evidence)
     }
 
-    /** release 包：正文改说先装 debug 包复现，反馈按钮换成去 Releases 下载 debug 包。 */
+    /** release 包：正文改说先切换至 Debug 包复现，反馈按钮换成「立即切换至 Debug 包」。 */
     @Test
     fun startup_releaseBuild_followsBuildType() {
         val boot = listOf(sysUiRestartedLoad, realSourceSwitched, realSourceStarted, environmentFailed)
         val finding = analyze(boot, env().copy(debugBuild = false)).single<LogFinding.SystemUiStartupFailed>()
         assertFalse(finding.debugBuild)
         assertEquals(
-            listOf(LogFixAction.RestartProcesses(listOf("com.android.systemui")), LogFixAction.OpenReleasePage),
+            listOf(LogFixAction.RestartProcesses(listOf("com.android.systemui")), LogFixAction.SwitchToDebugBuild),
             finding.actions,
         )
     }
@@ -457,12 +457,12 @@ class LogAnalyzerNewRulesTest {
         }
     }
 
-    /** release 包里同样的失败：按钮换成去 Releases 页面下载 debug 包。 */
+    /** release 包里同样的失败：按钮换成「立即切换至 Debug 包」。 */
     @Test
-    fun feature_onButUnsupported_releaseBuild_offersReleasePage() {
+    fun feature_onButUnsupported_releaseBuild_offersDebugSwitch() {
         SystemFeature.entries.forEach { feature ->
             val finding = analyze(bootWith(feature), featureOn(feature, debugBuild = false)).single<LogFinding.FeatureUnsupported>()
-            assertTrue(feature.name, LogFixAction.OpenReleasePage in finding.actions)
+            assertTrue(feature.name, LogFixAction.SwitchToDebugBuild in finding.actions)
             assertFalse(feature.name, LogFixAction.OpenIssuePage in finding.actions)
         }
     }
@@ -470,13 +470,10 @@ class LogAnalyzerNewRulesTest {
     @Test
     fun feedbackAction_dependsOnBuildType() {
         assertEquals(LogFixAction.OpenIssuePage, LogFixAction.feedback(debugBuild = true))
-        assertEquals(LogFixAction.OpenReleasePage, LogFixAction.feedback(debugBuild = false))
-        assertTrue(LogFixPreferences.writesFor(LogFixAction.OpenReleasePage).isEmpty())
-        // release 包的「下载 debug 包」打开默认 Releases 列表，不指向当前版本的 tag。
-        assertEquals(
-            "https://github.com/juren233/HyperLyrics-Enhanced/releases",
-            com.juren233.hyperlyricsenhanced.ui.page.log.feedbackLink(LogFixAction.OpenReleasePage),
-        )
+        assertEquals(LogFixAction.SwitchToDebugBuild, LogFixAction.feedback(debugBuild = false))
+        assertTrue(LogFixPreferences.writesFor(LogFixAction.SwitchToDebugBuild).isEmpty())
+        // release 包的「立即切换至 Debug 包」不开网页，走模块更新的切换。
+        assertEquals(null, com.juren233.hyperlyricsenhanced.ui.page.log.feedbackLink(LogFixAction.SwitchToDebugBuild))
         assertEquals(
             "https://github.com/juren233/HyperLyrics-Enhanced/issues/new/choose",
             com.juren233.hyperlyricsenhanced.ui.page.log.feedbackLink(LogFixAction.OpenIssuePage),

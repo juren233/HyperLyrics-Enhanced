@@ -126,7 +126,7 @@ class LogAnalyzerFeedbackRulesTest {
         assertEquals(listOf<LogEvidence>(LogEvidence.Line(cacheWriteFailed)), finding.evidence)
         val release = analyze(listOf(sysUiLoad, cacheWriteFailed), env(debugBuild = false).copy(aiTranslation = aiOn))
             .single<LogFinding.TranslationCacheFailing>()
-        assertEquals(listOf<LogFixAction>(LogFixAction.OpenReleasePage), release.actions)
+        assertEquals(listOf<LogFixAction>(LogFixAction.SwitchToDebugBuild), release.actions)
     }
 
     @Test
@@ -225,9 +225,9 @@ class LogAnalyzerFeedbackRulesTest {
     }
 
     @Test
-    fun unrecognized_releaseBuild_offersReleasePage() {
+    fun unrecognized_releaseBuild_offersDebugSwitch() {
         val finding = analyze(listOf(sysUiLoad, unknownError), env(debugBuild = false)).single<LogFinding.UnrecognizedProblems>()
-        assertEquals(listOf<LogFixAction>(LogFixAction.OpenReleasePage), finding.actions)
+        assertEquals(listOf<LogFixAction>(LogFixAction.SwitchToDebugBuild), finding.actions)
     }
 
     /** debug 包的 `[debug]` 调试输出（如 LyriconSource 的 w 级）不是问题，不算。 */
