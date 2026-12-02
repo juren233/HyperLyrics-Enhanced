@@ -217,6 +217,12 @@ internal object KuwoLyricsParser {
                         if (lines.last().translation == null) lines.last().translation = line.text
                     } else if (line.text.isNotBlank()) {
                         lines += MutableLine(line.begin, line.text, line.words)
+                    } else {
+                        lines.lastOrNull()?.let { previous ->
+                            if (previous.explicitEnd == null && line.begin > previous.begin) {
+                                previous.explicitEnd = line.begin
+                            }
+                        }
                     }
                 }
                 LineKind.TIMED -> if (line.text.isNotBlank()) {
@@ -228,6 +234,7 @@ internal object KuwoLyricsParser {
             val end = maxOf(
                 line.begin + 1L,
                 line.words.maxOfOrNull(LyricsWord::end)
+                    ?: line.explicitEnd
                     ?: lines.getOrNull(index + 1)?.begin
                     ?: line.begin + 5_000L,
             )
@@ -267,15 +274,25 @@ internal object KuwoLyricsParser {
         if (markers.none { it.groupValues[1] != "0" || it.groupValues[2] != "0" }) {
             return RawLine(begin, text, emptyList(), LineKind.AUXILIARY)
         }
-        val words = markers.mapNotNull { marker ->
-            val first = marker.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-            val second = marker.groupValues[2].toLongOrNull() ?: return@mapNotNull null
+        val words = mutableListOf<LyricsWord>()
+        for (marker in markers) {
+            val first = marker.groupValues[1].toLongOrNull() ?: continue
+            val second = marker.groupValues[2].toLongOrNull() ?: continue
             val content = marker.groupValues[3]
             val relative = Math.floorDiv(first + second, scale.beginDivisor)
             val duration = Math.floorDiv(first - second, scale.durationDivisor)
             val wordBegin = begin + relative
-            if (content.isBlank() || duration <= 0 || wordBegin < begin) return@mapNotNull null
-            LyricsWord(wordBegin, wordBegin + duration, content)
+            if (content.isEmpty() || wordBegin < begin) continue
+            val wordEnd = wordBegin + duration.coerceAtLeast(0L)
+            val previous = words.lastOrNull()
+            if (content.isBlank() && previous != null) {
+                words[words.lastIndex] = previous.copy(
+                    end = maxOf(previous.end, wordEnd),
+                    text = previous.text + content,
+                )
+            } else if (content.isNotBlank() && duration > 0) {
+                words += LyricsWord(wordBegin, wordEnd, content)
+            }
         }
         return RawLine(begin, text, words, LineKind.TIMED)
     }
@@ -313,6 +330,7 @@ internal object KuwoLyricsParser {
         val words: List<LyricsWord>,
         var translation: String? = null,
         var roma: String? = null,
+        var explicitEnd: Long? = null,
     )
 
     private enum class LineKind { TIMED, AUXILIARY, PLAIN }

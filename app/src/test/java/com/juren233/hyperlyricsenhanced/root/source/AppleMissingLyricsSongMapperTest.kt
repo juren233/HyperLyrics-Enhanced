@@ -153,14 +153,14 @@ class AppleMissingLyricsSongMapperTest {
     }
 
     @Test
-    fun `map falls back to line timed lrc when word timing is unavailable`() {
+    fun `map synthesizes Apple word timings when source only has line timed lrc`() {
         val baseSong = Song(id = "123", name = "歌", duration = 5_000L)
         val mapped = AppleMissingLyricsSongMapper.map(
             baseSong = baseSong,
             wordLines = null,
             lrcLines = listOf(
                 LrcLine(0L, "第一句", translation = "译句"),
-                LrcLine(1_000L, "第二句"),
+                LrcLine(1_000L, "Hello world"),
             ),
             sourceInfo = AppleMissingLyricsSourceInfo(
                 selectedSource = "NE",
@@ -170,8 +170,12 @@ class AppleMissingLyricsSongMapperTest {
             ),
         ) ?: error("expected mapped song")
 
-        assertEquals(listOf("第一句", "第二句"), mapped.lyrics!!.map { it.text })
-        assertTrue(mapped.lyrics!!.all { it.words.isNullOrEmpty() })
+        assertEquals(listOf("第一句", "Hello world"), mapped.lyrics!!.map { it.text })
+        assertEquals(listOf("第", "一", "句"), mapped.lyrics!![0].words!!.map { it.text })
+        assertEquals(listOf("Hello ", "world"), mapped.lyrics!![1].words!!.map { it.text })
+        assertTrue(mapped.lyrics!!.all { line ->
+            line.words!!.all { it.begin >= line.begin && it.end <= line.end && it.end > it.begin }
+        })
         assertEquals("译句", mapped.lyrics!![0].translation)
         assertEquals("NE", mapped.metadata?.getString(LyricMetadataKeys.APPLE_MISSING_LYRICS_SOURCE))
     }
@@ -228,6 +232,128 @@ class AppleMissingLyricsSongMapperTest {
         assertNull(mapped.metadata?.getString(LyricMetadataKeys.TTML_SOURCE_RAW))
         assertNull(mapped.metadata?.getString(LyricMetadataKeys.TTML_SOURCE_LYRIC_ID))
         assertNull(mapped.metadata?.getString(LyricMetadataKeys.TTML_SOURCE_SHA256))
+    }
+
+    @Test
+    fun `non TTML word timed source preserves instrumental break gaps and clamps overrun`() {
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = Song(id = "123", name = "歌", duration = 40_000L),
+            wordLines = listOf(
+                LyricsLine(
+                    start = 1_000L,
+                    end = 4_000L,
+                    words = listOf(word(1_000L, 2_500L, "第一"), word(2_500L, 4_000L, "句")),
+                ),
+                LyricsLine(
+                    start = 15_000L,
+                    end = 21_000L,
+                    words = listOf(word(15_000L, 17_500L, "第二"), word(17_500L, 20_500L, "句")),
+                ),
+                LyricsLine(
+                    start = 20_000L,
+                    end = 23_000L,
+                    words = listOf(word(20_000L, 21_500L, "尾"), word(21_500L, 23_000L, "句")),
+                ),
+            ),
+            lrcLines = null,
+            sourceInfo = AppleMissingLyricsSourceInfo("QM", emptyList()),
+        ) ?: error("expected mapped song")
+
+        assertEquals(4_000L, mapped.lyrics!![0].end)
+        assertEquals(3_000L, mapped.lyrics!![0].duration)
+        assertEquals(20_000L, mapped.lyrics!![1].end)
+        assertEquals(23_000L, mapped.lyrics!![2].end)
+    }
+
+    @Test
+    fun `non TTML line timed LRC preserves break marker end before next line`() {
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = Song(id = "123", name = "歌", duration = 40_000L),
+            wordLines = listOf(
+                LyricsLine(1_000L, 4_000L, listOf(word(1_000L, 4_000L, "第一句"))),
+                LyricsLine(15_000L, 18_000L, listOf(word(15_000L, 18_000L, "第二句"))),
+            ),
+            lrcLines = null,
+            sourceInfo = AppleMissingLyricsSourceInfo("NE", emptyList()),
+        ) ?: error("expected mapped song")
+
+        assertEquals(4_000L, mapped.lyrics!![0].end)
+        assertEquals(listOf("第", "一", "句"), mapped.lyrics!![0].words!!.map { it.text })
+        assertTrue("plain LRC long outro should cap singing end", mapped.lyrics!![1].end < 40_000L)
+    }
+
+    @Test
+    fun `non TTML plain LRC with long gap caps singing end for interlude dots and word sweep`() {
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = Song(id = "123", name = "歌", duration = 40_000L),
+            wordLines = listOf(
+                LyricsLine(1_000L, 25_000L, listOf(word(1_000L, 25_000L, "Hello world"))),
+                LyricsLine(25_000L, 29_000L, listOf(word(25_000L, 29_000L, "Next verse"))),
+            ),
+            lrcLines = null,
+            sourceInfo = AppleMissingLyricsSourceInfo("QM", emptyList()),
+        ) ?: error("expected mapped song")
+
+        val first = mapped.lyrics!![0]
+        assertTrue("gap should be >=7s for countdown dots", 25_000L - first.end >= 7_000L)
+        assertEquals(listOf("Hello ", "world"), first.words!!.map { it.text })
+        assertEquals(first.end, first.words!!.last().end)
+    }
+
+    @Test
+    fun `AMLL TTML injects native Apple songwriters block and updates sha256`() {
+        val rawTtml = """
+            <tt xmlns="http://www.w3.org/ns/ttml"
+                xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+                itunes:timing="Word">
+              <head><metadata/></head>
+              <body><div>
+                <p begin="0.000" end="1.000"><span begin="0.000" end="0.500">作词：</span><span begin="0.500" end="1.000">方文山</span></p>
+                <p begin="1.000" end="2.000"><span begin="1.000" end="1.500">作曲：</span><span begin="1.500" end="2.000">周杰伦</span></p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = Song(id = "123", name = "歌", duration = 5_000L),
+            wordLines = listOf(
+                LyricsLine(0L, 1_000L, listOf(word(0L, 500L, "作词："), word(500L, 1_000L, "方文山"))),
+                LyricsLine(1_000L, 2_000L, listOf(word(1_000L, 1_500L, "作曲："), word(1_500L, 2_000L, "周杰伦"))),
+            ),
+            lrcLines = null,
+            sourceInfo = AppleMissingLyricsSourceInfo("AMLL", emptyList()),
+            rawAppleTtml = rawTtml,
+            sourceLyricId = "am-lyrics/123",
+            sourceLyricSha256 = "b".repeat(64),
+        ) ?: error("expected mapped song")
+
+        val enrichedTtml = requireNotNull(mapped.metadata?.getString(LyricMetadataKeys.TTML_SOURCE_RAW))
+        assertTrue(enrichedTtml.contains("<songwriters><songwriter>方文山</songwriter><songwriter>周杰伦</songwriter></songwriters>"))
+        assertEquals(
+            com.juren233.hyperlyricsenhanced.online.source.ttml.TtmlCatalogIo.sha256(enrichedTtml.toByteArray()),
+            mapped.metadata?.getString(LyricMetadataKeys.TTML_SOURCE_SHA256),
+        )
+        assertEquals(
+            "方文山\n周杰伦",
+            mapped.metadata?.getString(LyricMetadataKeys.APPLE_MISSING_LYRICS_SONGWRITERS),
+        )
+    }
+
+    @Test
+    fun `non TTML source extracts songwriters metadata for Apple Music footer`() {
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = Song(id = "123", name = "歌", duration = 10_000L),
+            wordLines = listOf(
+                LyricsLine(0L, 1_000L, listOf(word(0L, 500L, "Written by: "), word(500L, 1_000L, "Taylor Swift"))),
+                LyricsLine(2_000L, 5_000L, listOf(word(2_000L, 3_500L, "Hello "), word(3_500L, 5_000L, "world"))),
+            ),
+            lrcLines = null,
+            sourceInfo = AppleMissingLyricsSourceInfo("QM", emptyList()),
+        ) ?: error("expected mapped song")
+
+        assertEquals(
+            "Taylor Swift",
+            mapped.metadata?.getString(LyricMetadataKeys.APPLE_MISSING_LYRICS_SONGWRITERS),
+        )
     }
 
 }

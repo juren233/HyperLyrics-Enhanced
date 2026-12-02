@@ -39,14 +39,30 @@ internal object OfficialProviderInstallSync {
         val versionCode = fresh?.installedVersionCode ?: 0
         val freshEnabled = fresh?.enabled ?: false
         val freshNeedsRepair = fresh?.needsRepair ?: false
-        if (versionCode == installedVersionCode && freshEnabled == enabled && freshNeedsRepair == needsRepair) {
+        val versionChanged = versionCode != installedVersionCode
+        val nextVersionName = if (versionChanged) {
+            fresh?.installedVersionName
+        } else {
+            installedVersionName ?: fresh?.installedVersionName
+        }
+        val nextDisplayVersionName = if (versionChanged) {
+            fresh?.installedVersionName
+        } else {
+            displayVersionName ?: fresh?.displayVersionName ?: fresh?.installedVersionName
+        }
+        if (
+            !versionChanged &&
+            freshEnabled == enabled &&
+            freshNeedsRepair == needsRepair &&
+            nextVersionName == installedVersionName &&
+            nextDisplayVersionName == displayVersionName
+        ) {
             return this
         }
-        val versionChanged = versionCode != installedVersionCode
         return copy(
             installedVersionCode = versionCode,
-            installedVersionName = if (versionChanged) fresh?.installedVersionName else installedVersionName,
-            displayVersionName = if (versionChanged) fresh?.installedVersionName else displayVersionName,
+            installedVersionName = nextVersionName,
+            displayVersionName = nextDisplayVersionName,
             enabled = freshEnabled,
             needsRepair = freshNeedsRepair,
         )

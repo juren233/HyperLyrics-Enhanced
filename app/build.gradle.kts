@@ -48,7 +48,7 @@ android {
         applicationId = "com.juren233.hyperlyricsenhanced"
         minSdk = 33
         targetSdk = 37
-        versionCode = 250121
+        versionCode = 250123
         versionName = ciVersionName ?: "8.5.0-canary"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -575,7 +575,7 @@ val generateGenerationRelayDex = tasks.register<GenerateGenerationRelayDex>("gen
     androidJar.from(androidComponents.sdkComponents.bootClasspath)
     d8Executable.set(
         androidComponents.sdkComponents.sdkDirectory.map {
-            it.file("build-tools/${android.buildToolsVersion}/d8")
+            it.file("build-tools/${android.buildToolsVersion}/d8.bat")
         },
     )
     minApi.set(checkNotNull(android.defaultConfig.minSdk))
@@ -720,7 +720,7 @@ androidComponents {
             apkDirectory.set(variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK))
             dexdumpExecutable.set(
                 androidComponents.sdkComponents.sdkDirectory.map {
-                    it.file("build-tools/${android.buildToolsVersion}/dexdump")
+                    it.file("build-tools/${android.buildToolsVersion}/dexdump.exe")
                 },
             )
             report.set(layout.buildDirectory.file("reports/lyriconDispatcherRewrite/${variant.name}.txt"))

@@ -358,6 +358,7 @@ internal fun mergeMissingLyricsSupplementMetadata(
     listOf(
         LyricMetadataKeys.APPLE_MISSING_LYRICS_SOURCE,
         LyricMetadataKeys.APPLE_MISSING_LYRICS_SOURCE_STATUSES,
+        LyricMetadataKeys.APPLE_MISSING_LYRICS_SONGWRITERS,
         LyricMetadataKeys.TTML_SOURCE_RAW,
         LyricMetadataKeys.TTML_SOURCE_LYRIC_ID,
         LyricMetadataKeys.TTML_SOURCE_SHA256,

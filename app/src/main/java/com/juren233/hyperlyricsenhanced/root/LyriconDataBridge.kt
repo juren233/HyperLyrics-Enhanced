@@ -196,6 +196,7 @@ object LyriconDataBridge : StateResetter {
         isTextMode = false
         currentSong = song
         currentSongName = song.name
+        currentInterlude = null
         prepareSong(song)
         versionCounter.incrementAndGet()
         DisplayDiagnosticLogger.log(

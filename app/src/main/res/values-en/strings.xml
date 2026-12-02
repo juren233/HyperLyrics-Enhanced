@@ -304,6 +304,7 @@
     <string name="provider_status_update_available">Update available: v%1$s</string>
     <string name="provider_status_installed_enabled">v%1$s</string>
     <string name="provider_status_installed_disabled">Disabled · v%1$s</string>
+    <string name="provider_status_disabled">Disabled</string>
     <string name="provider_status_available">Available: v%1$s</string>
     <string name="provider_status_unavailable">Temporarily unavailable</string>
     <string name="provider_status_needs_repair">Needs repair · Missing or damaged file (v%1$s)</string>

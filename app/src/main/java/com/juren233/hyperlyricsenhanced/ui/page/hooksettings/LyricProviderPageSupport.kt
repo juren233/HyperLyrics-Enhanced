@@ -34,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -55,6 +56,7 @@ import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderAcquisitionLog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
+import com.juren233.hyperlyricsenhanced.provider.OfficialProviderInstallSync
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderInstaller
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderItem
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
@@ -78,6 +80,7 @@ import com.juren233.hyperlyricsenhanced.utils.ModuleTag
 import com.juren233.hyperlyricsenhanced.utils.ProviderUiState
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -114,16 +117,23 @@ internal suspend fun loadLocalProviderState(
     context: android.content.Context,
     providerUiStateFlow: MutableStateFlow<ProviderUiState>,
     officialUiStateFlow: MutableStateFlow<OfficialProviderUiState>,
+    loadInstalled: suspend (Context) -> List<OfficialProviderItem> =
+        OfficialProviderRepository::loadInstalledItems,
+    loadLegacyProviders: suspend (Context, MutableStateFlow<ProviderUiState>) -> Unit =
+        LyricProviderManager::loadProviders,
+    refreshUpdates: suspend (Context, MutableStateFlow<OfficialProviderUiState>) -> Unit =
+        ::refreshInstalledProviderUpdates,
 ) {
-    officialUiStateFlow.value = OfficialProviderUiState(
-        items = OfficialProviderRepository.loadInstalledItems(context),
-    )
+    val local = loadInstalled(context)
+    officialUiStateFlow.update {
+        it.copy(items = OfficialProviderInstallSync.installedList(it.items, local))
+    }
     coroutineScope {
         launch {
-            LyricProviderManager.loadProviders(context, providerUiStateFlow)
+            loadLegacyProviders(context, providerUiStateFlow)
         }
         launch {
-            refreshInstalledProviderUpdates(context, officialUiStateFlow)
+            refreshUpdates(context, officialUiStateFlow)
         }
     }
 }
@@ -139,6 +149,20 @@ internal suspend fun syncInstalledProviders(
 ) {
     val local = OfficialProviderRepository.loadInstalledItems(context)
     stateFlow.update { it.copy(items = merge(it.items, local)) }
+}
+
+@Composable
+internal fun ProviderRevisionSyncEffect(
+    revisionFlow: StateFlow<Long>,
+    onRevisionChanged: suspend () -> Unit,
+) {
+    val providerRevision by revisionFlow.collectAsState()
+    var handledRevision by remember { mutableLongStateOf(providerRevision) }
+    LaunchedEffect(providerRevision) {
+        if (providerRevision == handledRevision) return@LaunchedEffect
+        handledRevision = providerRevision
+        onRevisionChanged()
+    }
 }
 
 internal suspend fun refreshInstalledProviderUpdates(
@@ -315,26 +339,38 @@ internal fun OfficialProviderTabContent(
                             onCheckedChange = { onOfficialEnabledChange(item, it) },
                             title = item.catalog.displayName,
                             summary = buildString {
-                                append(
-                                    when {
-                                        busy -> stringResource(R.string.provider_status_downloading)
-                                        item.needsRepair -> stringResource(
+                                when {
+                                    busy -> append(stringResource(R.string.provider_status_downloading))
+                                    item.needsRepair -> append(
+                                        stringResource(
                                             R.string.provider_status_needs_repair,
                                             installedVersionName,
-                                        )
-                                        item.enabled -> stringResource(
+                                        ),
+                                    )
+                                    // 快照里尚未拿到真实版本号的内置基线插件不显示「版本号 v未知」，等后台补齐后再展示。
+                                    item.installedVersionCode <= 0 -> if (!item.enabled) {
+                                        append(stringResource(R.string.provider_status_disabled))
+                                    }
+                                    item.enabled -> append(
+                                        stringResource(
                                             R.string.provider_status_installed_enabled,
                                             installedVersionName,
-                                        )
-                                        else -> stringResource(
+                                        ),
+                                    )
+                                    else -> append(
+                                        stringResource(
                                             R.string.provider_status_installed_disabled,
                                             installedVersionName,
-                                        )
-                                    },
-                                )
+                                        ),
+                                    )
+                                }
+                                fun appendSegment(separator: String, text: String) {
+                                    if (isNotEmpty()) append(separator)
+                                    append(text)
+                                }
                                 if (!busy && item.updateAvailable) {
-                                    append(" · ")
-                                    append(
+                                    appendSegment(
+                                        " · ",
                                         stringResource(
                                             R.string.provider_status_update_available,
                                             item.updateVersionName ?: stringResource(R.string.unknown),
@@ -342,34 +378,40 @@ internal fun OfficialProviderTabContent(
                                     )
                                 }
                                 if (!busy && item.coreUpdateRequired && !item.updateAvailable) {
-                                    append(" · ")
-                                    append(stringResource(R.string.provider_status_core_update_required))
+                                    appendSegment(
+                                        " · ",
+                                        stringResource(R.string.provider_status_core_update_required),
+                                    )
                                 }
                                 if (!busy && item.rolledBack) {
-                                    append(" · ")
-                                    append(
+                                    appendSegment(
+                                        " · ",
                                         stringResource(
                                             R.string.provider_status_rolled_back,
                                             item.rolledBackVersionName ?: stringResource(R.string.unknown),
                                         ),
                                     )
                                 } else if (!busy && item.disabledByBadVersion) {
-                                    append(" · ")
-                                    append(stringResource(R.string.provider_status_disabled_by_bad_version))
+                                    appendSegment(
+                                        " · ",
+                                        stringResource(R.string.provider_status_disabled_by_bad_version),
+                                    )
                                 } else if (!busy && item.restartPending) {
-                                    append(" · ")
-                                    append(stringResource(R.string.provider_status_restart_pending))
+                                    appendSegment(
+                                        " · ",
+                                        stringResource(R.string.provider_status_restart_pending),
+                                    )
                                 }
                                 providerDescription?.takeIf(String::isNotBlank)?.let { description ->
-                                    append("\n")
-                                    append(description)
+                                    appendSegment("\n", description)
                                 }
                                 if (item.catalog.id == "salt-player") {
-                                    append("\n")
-                                    append(stringResource(R.string.provider_salt_player_upgrade_hint))
+                                    appendSegment(
+                                        "\n",
+                                        stringResource(R.string.provider_salt_player_upgrade_hint),
+                                    )
                                 }
-                                append("\n")
-                                append(item.catalog.targetPackages.joinToString())
+                                appendSegment("\n", item.catalog.targetPackages.joinToString())
                             },
                             onClick = { expandedStates[packageName] = !isExpanded },
                             enabled = !busy,

@@ -15,8 +15,10 @@ import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song
 import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
 import com.juren233.hyperlyricsenhanced.lyric.LrcLine
+import com.juren233.hyperlyricsenhanced.online.isWordTimedOnlineLyrics
 import com.juren233.hyperlyricsenhanced.online.model.LyricsLine
 import com.juren233.hyperlyricsenhanced.online.model.Source
+import com.juren233.hyperlyricsenhanced.online.source.ttml.TtmlCatalogIo
 
 /**
  * 把三方在线源命中结果映射为「无歌词歌曲补充」回传载荷。
@@ -57,6 +59,7 @@ internal object AppleMissingLyricsSongMapper {
             // Distinct TTML paragraphs may start together and carry different voices.
             .let { if (preserveSourceWhitespace) it else it.distinctBy(LyricsLine::start) }
             .toList()
+        val wordTimed = isWordTimedOnlineLyrics(normalizedLines)
         val richLines = if (normalizedLines.isNotEmpty()) {
             normalizedLines.mapIndexed { index, line ->
                 val words = line.words.map { word ->
@@ -81,19 +84,41 @@ internal object AppleMissingLyricsSongMapper {
                     .getOrNull(index + 1)
                     ?.start
                     ?.takeIf { it > line.start }
-                val end = if (preserveSourceWhitespace) {
-                    line.end.takeIf { it > line.start }
-                } else {
-                    null
+                val explicitEnd = listOfNotNull(
+                    line.end.takeIf { it > line.start },
+                    words.maxOfOrNull(LyricWord::end)?.takeIf { it > line.start },
+                    line.secondaryWords.maxOfOrNull { it.end }?.takeIf { it > line.start },
+                ).maxOrNull()
+                val rawEnd = when {
+                    preserveSourceWhitespace -> explicitEnd
+                    nextStart != null -> explicitEnd?.coerceAtMost(nextStart)
+                    wordTimed -> explicitEnd
+                    else -> null
                 } ?: nextStart
                     ?: baseSong.duration.takeIf { it > line.start }
+                    ?: explicitEnd
                     ?: (line.start + DEFAULT_LAST_LINE_DURATION_MS)
+                val end = if (!preserveSourceWhitespace && !wordTimed && (nextStart == null || rawEnd == nextStart)) {
+                    AppleWordTimingNormalizer.capPlainLineEndIfLongBreak(text, line.start, rawEnd)
+                } else {
+                    rawEnd
+                }
+                val normalizedWords = if (preserveSourceWhitespace) {
+                    words
+                } else {
+                    AppleWordTimingNormalizer.normalizeForAppleMusic(
+                        rawWords = words,
+                        lineText = text,
+                        lineBegin = line.start,
+                        lineEnd = end,
+                    )
+                }
                 RichLyricLine(
                     begin = line.start,
                     end = end,
                     duration = end - line.start,
                     text = text,
-                    words = words,
+                    words = normalizedWords,
                     secondary = line.secondaryWords.joinToString("") { it.text }
                         .takeIf(String::isNotBlank),
                     secondaryWords = line.secondaryWords.takeIf { it.isNotEmpty() }?.map { word ->
@@ -116,19 +141,30 @@ internal object AppleMissingLyricsSongMapper {
                 .distinctBy(LrcLine::startTimeMs)
                 .toList()
             normalizedLrcLines.mapIndexed { index, line ->
+                val text = if (preserveSourceWhitespace) line.content else line.content.trim()
                 val nextStart = normalizedLrcLines
                     .getOrNull(index + 1)
                     ?.startTimeMs
                     ?.takeIf { it > line.startTimeMs }
-                val end = nextStart
+                val rawEnd = nextStart
                     ?: baseSong.duration.takeIf { it > line.startTimeMs }
                     ?: (line.startTimeMs + DEFAULT_LAST_LINE_DURATION_MS)
+                val end = if (preserveSourceWhitespace) {
+                    rawEnd
+                } else {
+                    AppleWordTimingNormalizer.capPlainLineEndIfLongBreak(text, line.startTimeMs, rawEnd)
+                }
+                val synthesizedWords = if (preserveSourceWhitespace) {
+                    emptyList()
+                } else {
+                    AppleWordTimingNormalizer.synthesizeWordTimings(text, line.startTimeMs, end)
+                }
                 RichLyricLine(
                     begin = line.startTimeMs,
                     end = end,
                     duration = end - line.startTimeMs,
-                    text = if (preserveSourceWhitespace) line.content else line.content.trim(),
-                    words = emptyList(),
+                    text = text,
+                    words = synthesizedWords,
                     translation = line.translation?.trim()?.takeIf(String::isNotEmpty)
                         ?: findTranslation(
                             startTimeMs = line.startTimeMs,
@@ -141,14 +177,33 @@ internal object AppleMissingLyricsSongMapper {
         }
         if (richLines.isEmpty()) return null
 
-        val ttmlSourceMetadataKeys = setOf(
+        val isTtmlCatalog = Source.isTtmlCatalogName(sourceInfo?.selectedSource)
+        val songwriters = LyricSongwriterExtractor.extract(
+            lines = richLines,
+            rawTtml = rawAppleTtml.takeIf { isTtmlCatalog },
+            fallbackArtist = baseSong.artist,
+        )
+        val effectiveRawTtml = if (isTtmlCatalog && !rawAppleTtml.isNullOrEmpty()) {
+            LyricSongwriterExtractor.injectSongwritersIntoTtml(rawAppleTtml, songwriters)
+        } else {
+            null
+        }
+        val effectiveSha256 = when {
+            effectiveRawTtml == null -> null
+            effectiveRawTtml != rawAppleTtml ->
+                TtmlCatalogIo.sha256(effectiveRawTtml.toByteArray(Charsets.UTF_8))
+            else -> sourceLyricSha256?.takeIf(String::isNotBlank)?.lowercase()
+        }
+
+        val replacedSourceMetadataKeys = setOf(
             LyricMetadataKeys.TTML_SOURCE_RAW,
             LyricMetadataKeys.TTML_SOURCE_LYRIC_ID,
             LyricMetadataKeys.TTML_SOURCE_SHA256,
+            LyricMetadataKeys.APPLE_MISSING_LYRICS_SONGWRITERS,
         )
         val metadataPairs = buildList<Pair<String, String?>> {
             addAll(baseSong.metadata.orEmpty().entries
-                .filterNot { it.key in ttmlSourceMetadataKeys }
+                .filterNot { it.key in replacedSourceMetadataKeys }
                 .map { it.key to it.value })
             add(LyricMetadataKeys.APPLE_MISSING_LYRICS_SUPPLEMENT to "true")
             sourceInfo?.selectedSource?.let {
@@ -159,13 +214,16 @@ internal object AppleMissingLyricsSongMapper {
                     add(LyricMetadataKeys.APPLE_MISSING_LYRICS_SOURCE_STATUSES to encoded)
                 }
             }
-            if (Source.isTtmlCatalogName(sourceInfo?.selectedSource) && !rawAppleTtml.isNullOrEmpty()) {
-                add(LyricMetadataKeys.TTML_SOURCE_RAW to rawAppleTtml)
+            LyricSongwriterExtractor.encodeMetadata(songwriters)?.let { encoded ->
+                add(LyricMetadataKeys.APPLE_MISSING_LYRICS_SONGWRITERS to encoded)
+            }
+            if (effectiveRawTtml != null) {
+                add(LyricMetadataKeys.TTML_SOURCE_RAW to effectiveRawTtml)
                 sourceLyricId?.takeIf(String::isNotBlank)?.let {
                     add(LyricMetadataKeys.TTML_SOURCE_LYRIC_ID to it)
                 }
-                sourceLyricSha256?.takeIf(String::isNotBlank)?.let {
-                    add(LyricMetadataKeys.TTML_SOURCE_SHA256 to it.lowercase())
+                effectiveSha256?.let {
+                    add(LyricMetadataKeys.TTML_SOURCE_SHA256 to it)
                 }
             }
         }

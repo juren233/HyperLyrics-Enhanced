@@ -259,7 +259,7 @@ internal object KugouLyricsParser {
             }
         }.toList().sortedBy { it.first }
         return rows.mapIndexed { index, (begin, text) ->
-            val end = rows.getOrNull(index + 1)?.first
+            val end = rows.drop(index + 1).firstOrNull { it.first > begin }?.first
                 ?: durationMs.takeIf { it > begin }
                 ?: begin + 5_000L
             LyricsLine(begin, end, listOf(LyricsWord(begin, end, text)))

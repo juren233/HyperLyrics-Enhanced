@@ -64,6 +64,7 @@ internal object MediaSessionSearchSongMapper {
         val song = OnlineFallbackSongMapper.map(
             OnlineLyricCacheUsage.filedUnder(baseSong, tag = tag, source = outcome.selectedSource),
             lines,
+            sourceLines = outcome.wordLines,
         ) ?: return null
         val wordLines = outcome.wordLines?.takeIf(::isWordTimedOnlineLyrics) ?: return song
         val wordLineAt = wordLines

@@ -608,6 +608,62 @@ class LyriconDataBridgeTest {
     }
 
     @Test
+    fun `custom lyrics source triggers animated interlude dots and clears stale interlude on source switch`() {
+        val baseSong = Song(id = "song-1", name = "Song", artist = "Artist", duration = 40_000L)
+        val customWordTimed = com.juren233.hyperlyricsenhanced.root.source.AppleMissingLyricsSongMapper.map(
+            baseSong = baseSong,
+            wordLines = listOf(
+                com.juren233.hyperlyricsenhanced.online.model.LyricsLine(
+                    start = 1_000L,
+                    end = 4_000L,
+                    words = listOf(
+                        com.juren233.hyperlyricsenhanced.online.model.LyricsWord(1_000L, 2_500L, "First "),
+                        com.juren233.hyperlyricsenhanced.online.model.LyricsWord(2_500L, 4_000L, "line"),
+                    ),
+                ),
+                com.juren233.hyperlyricsenhanced.online.model.LyricsLine(
+                    start = 15_000L,
+                    end = 18_000L,
+                    words = listOf(
+                        com.juren233.hyperlyricsenhanced.online.model.LyricsWord(15_000L, 16_500L, "Next "),
+                        com.juren233.hyperlyricsenhanced.online.model.LyricsWord(16_500L, 18_000L, "line"),
+                    ),
+                ),
+            ),
+            lrcLines = null,
+            sourceInfo = com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceInfo(
+                selectedSource = "NE",
+                statuses = emptyList(),
+            ),
+        ) ?: error("expected mapped song")
+
+        LyriconDataBridge.updateSong(customWordTimed)
+        LyriconDataBridge.updatePosition(2_000L)
+        assertEquals("First line", LyriconDataBridge.currentLyric)
+        assertEquals(null, LyriconDataBridge.currentInterludeType)
+
+        assertTrue(LyriconDataBridge.updatePosition(5_000L))
+        assertEquals(InterludeTracker.Type.INTERLUDE, LyriconDataBridge.currentInterludeType)
+        assertEquals("•••", LyriconDataBridge.currentLyric)
+        assertTrue(
+            LyriconDataBridge.currentLyricLine?.metadata
+                ?.getBoolean(LyricMetadataKeys.INSTRUMENTAL) == true
+        )
+
+        // Switching to another source whose next line starts earlier must exit the stale interlude.
+        val earlierSource = baseSong.copy(
+            lyrics = listOf(
+                RichLyricLine(begin = 1_000L, end = 4_000L, text = "First line"),
+                RichLyricLine(begin = 6_000L, end = 9_000L, text = "Early next"),
+            ),
+        )
+        assertTrue(LyriconDataBridge.replaceSameSongContent(earlierSource))
+        assertTrue(LyriconDataBridge.updatePosition(7_000L))
+        assertEquals(null, LyriconDataBridge.currentInterludeType)
+        assertEquals("Early next", LyriconDataBridge.currentLyric)
+    }
+
+    @Test
     fun `identical same song content replacement is not reported as a line change`() {
         useAppleMusic()
         val lines = listOf(

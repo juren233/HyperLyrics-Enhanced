@@ -897,7 +897,7 @@ internal fun LyriconSource.applyFallbackResult(
     }
 
     val fallbackSong = (enrichedLrcLines ?: outcome.lines)?.let {
-        OnlineFallbackSongMapper.map(baseSong, it)
+        OnlineFallbackSongMapper.map(baseSong, it, sourceLines = outcome.wordLines)
     }
     if (fallbackSong == null && supplementSong == null) {
         diagnostic("Apple Music 在线兜底未命中: title=${baseSong.name}")
@@ -1102,7 +1102,13 @@ internal fun LyriconSource.applyFallbackIslandPreview(
             sourceLyricSha256 = outcome.sourceLyricSha256,
         )
     } else {
-        outcome.lines?.let { OnlineFallbackSongMapper.map(baseSong, preservePreviousTranslations(nativeSong, it)) }
+        outcome.lines?.let {
+            OnlineFallbackSongMapper.map(
+                baseSong,
+                preservePreviousTranslations(nativeSong, it),
+                sourceLines = outcome.wordLines,
+            )
+        }
     } ?: return
     if (previewSong.lyrics.isNullOrEmpty()) return
     val shown = fallbackIslandSwitch.previewFor(generation)

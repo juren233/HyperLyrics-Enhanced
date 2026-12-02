@@ -110,6 +110,24 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 fun LyricProviderPage() {
+    LyricProviderScreen()
+}
+
+@Composable
+internal fun LyricProviderScreen(
+    loadLocalState: suspend (
+        Context,
+        MutableStateFlow<ProviderUiState>,
+        MutableStateFlow<OfficialProviderUiState>,
+    ) -> Unit = { context, providerUiStateFlow, officialUiStateFlow ->
+        loadLocalProviderState(context, providerUiStateFlow, officialUiStateFlow)
+    },
+    syncInstalled: suspend (
+        Context,
+        MutableStateFlow<OfficialProviderUiState>,
+        (List<OfficialProviderItem>, List<OfficialProviderItem>) -> List<OfficialProviderItem>,
+    ) -> Unit = ::syncInstalledProviders,
+) {
     val context = LocalContext.current
     val navigator = LocalNavigator.current
     val backdrop = rememberBlurBackdrop()
@@ -119,7 +137,13 @@ fun LyricProviderPage() {
     val coroutineScope = rememberCoroutineScope()
     val providerUiStateFlow = remember { MutableStateFlow(ProviderUiState()) }
     val providerUiState = providerUiStateFlow.collectAsState()
-    val officialUiStateFlow = remember { MutableStateFlow(OfficialProviderUiState()) }
+    val officialUiStateFlow = remember {
+        MutableStateFlow(
+            OfficialProviderUiState(
+                items = OfficialProviderRepository.peekInstalledItems(context),
+            ),
+        )
+    }
     val officialUiState = officialUiStateFlow.collectAsState()
     val pullToRefreshState = rememberPullToRefreshState()
     var isManualRefreshing by remember { mutableStateOf(false) }
@@ -164,12 +188,12 @@ fun LyricProviderPage() {
     }
 
     LaunchedEffect(Unit) {
-        loadLocalProviderState(context, providerUiStateFlow, officialUiStateFlow)
+        loadLocalState(context, providerUiStateFlow, officialUiStateFlow)
     }
     // 添加插件页、后台自动更新改了安装状态：返回本页（或平行窗口另一栏）时列表已是新的。
-    val providerRevision by OfficialProviderInstaller.revision.value.collectAsState()
-    LaunchedEffect(providerRevision) {
-        syncInstalledProviders(context, officialUiStateFlow, OfficialProviderInstallSync::installedList)
+    // 首进由 loadLocalProviderState 读取，只在 revision 真正变化后同步，避免并发重复读盘。
+    ProviderRevisionSyncEffect(OfficialProviderInstaller.revision.value) {
+        syncInstalled(context, officialUiStateFlow, OfficialProviderInstallSync::installedList)
     }
 
     val othersCategoryName = stringResource(id = R.string.category_others)
@@ -451,7 +475,7 @@ fun LyricProviderPage() {
                     coroutineScope.launch {
                         isManualRefreshing = true
                         try {
-                            loadLocalProviderState(context, providerUiStateFlow, officialUiStateFlow)
+                            loadLocalState(context, providerUiStateFlow, officialUiStateFlow)
                         } finally {
                             isManualRefreshing = false
                         }

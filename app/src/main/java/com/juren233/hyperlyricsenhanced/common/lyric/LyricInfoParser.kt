@@ -55,6 +55,14 @@ object LyricInfoParser {
                         i += 1
                     }
                 } else {
+                    if (current.timeMs >= 0) {
+                        resultLines.lastOrNull()?.let { previous ->
+                            if (previous.end <= previous.begin && current.timeMs > previous.begin) {
+                                previous.end = current.timeMs
+                                previous.duration = previous.end - previous.begin
+                            }
+                        }
+                    }
                     i += 1
                 }
             }
