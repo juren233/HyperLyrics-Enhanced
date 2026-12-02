@@ -18,7 +18,6 @@ import com.juren233.hyperlyricsenhanced.lyric.LrcLine
 import com.juren233.hyperlyricsenhanced.online.isWordTimedOnlineLyrics
 import com.juren233.hyperlyricsenhanced.online.model.LyricsLine
 import com.juren233.hyperlyricsenhanced.online.model.Source
-import com.juren233.hyperlyricsenhanced.online.source.ttml.TtmlCatalogIo
 
 /**
  * 把三方在线源命中结果映射为「无歌词歌曲补充」回传载荷。
@@ -177,33 +176,14 @@ internal object AppleMissingLyricsSongMapper {
         }
         if (richLines.isEmpty()) return null
 
-        val isTtmlCatalog = Source.isTtmlCatalogName(sourceInfo?.selectedSource)
-        val songwriters = LyricSongwriterExtractor.extract(
-            lines = richLines,
-            rawTtml = rawAppleTtml.takeIf { isTtmlCatalog },
-            fallbackArtist = baseSong.artist,
-        )
-        val effectiveRawTtml = if (isTtmlCatalog && !rawAppleTtml.isNullOrEmpty()) {
-            LyricSongwriterExtractor.injectSongwritersIntoTtml(rawAppleTtml, songwriters)
-        } else {
-            null
-        }
-        val effectiveSha256 = when {
-            effectiveRawTtml == null -> null
-            effectiveRawTtml != rawAppleTtml ->
-                TtmlCatalogIo.sha256(effectiveRawTtml.toByteArray(Charsets.UTF_8))
-            else -> sourceLyricSha256?.takeIf(String::isNotBlank)?.lowercase()
-        }
-
-        val replacedSourceMetadataKeys = setOf(
+        val ttmlSourceMetadataKeys = setOf(
             LyricMetadataKeys.TTML_SOURCE_RAW,
             LyricMetadataKeys.TTML_SOURCE_LYRIC_ID,
             LyricMetadataKeys.TTML_SOURCE_SHA256,
-            LyricMetadataKeys.APPLE_MISSING_LYRICS_SONGWRITERS,
         )
         val metadataPairs = buildList<Pair<String, String?>> {
             addAll(baseSong.metadata.orEmpty().entries
-                .filterNot { it.key in replacedSourceMetadataKeys }
+                .filterNot { it.key in ttmlSourceMetadataKeys }
                 .map { it.key to it.value })
             add(LyricMetadataKeys.APPLE_MISSING_LYRICS_SUPPLEMENT to "true")
             sourceInfo?.selectedSource?.let {
@@ -214,16 +194,13 @@ internal object AppleMissingLyricsSongMapper {
                     add(LyricMetadataKeys.APPLE_MISSING_LYRICS_SOURCE_STATUSES to encoded)
                 }
             }
-            LyricSongwriterExtractor.encodeMetadata(songwriters)?.let { encoded ->
-                add(LyricMetadataKeys.APPLE_MISSING_LYRICS_SONGWRITERS to encoded)
-            }
-            if (effectiveRawTtml != null) {
-                add(LyricMetadataKeys.TTML_SOURCE_RAW to effectiveRawTtml)
+            if (Source.isTtmlCatalogName(sourceInfo?.selectedSource) && !rawAppleTtml.isNullOrEmpty()) {
+                add(LyricMetadataKeys.TTML_SOURCE_RAW to rawAppleTtml)
                 sourceLyricId?.takeIf(String::isNotBlank)?.let {
                     add(LyricMetadataKeys.TTML_SOURCE_LYRIC_ID to it)
                 }
-                effectiveSha256?.let {
-                    add(LyricMetadataKeys.TTML_SOURCE_SHA256 to it)
+                sourceLyricSha256?.takeIf(String::isNotBlank)?.let {
+                    add(LyricMetadataKeys.TTML_SOURCE_SHA256 to it.lowercase())
                 }
             }
         }

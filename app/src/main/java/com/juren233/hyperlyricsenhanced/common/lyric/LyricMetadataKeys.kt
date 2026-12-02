@@ -50,8 +50,6 @@ object LyricMetadataKeys {
     const val APPLE_MISSING_LYRICS_SUPPLEMENT = "appleMissingLyricsSupplement"
     const val APPLE_MISSING_LYRICS_SOURCE = "appleMissingLyricsSource"
     const val APPLE_MISSING_LYRICS_SOURCE_STATUSES = "appleMissingLyricsSourceStatuses"
-    /** Newline-separated songwriter/lyricist credits extracted from 3rd-party lyrics for Apple Music footer. */
-    const val APPLE_MISSING_LYRICS_SONGWRITERS = "appleMissingLyricsSongwriters"
     // The wire values predate AMLL and still read "lunaBeat*": songs cached by earlier builds
     // carry them, so only the Kotlin names are source-neutral.
     const val TTML_SOURCE_RAW = "lunaBeatRawTtml"
