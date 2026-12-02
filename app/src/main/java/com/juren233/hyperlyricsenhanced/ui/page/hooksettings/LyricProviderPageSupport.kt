@@ -889,9 +889,6 @@ internal fun localizeProviderError(
     }
 }
 
-internal fun OfficialProviderItem.usesSystemMediaRuntime(): Boolean =
-    OfficialProviderCatalog.definitionForId(catalog.id)?.systemMediaRuntime == true
-
 internal suspend fun refreshOfficialProviders(
     context: Context,
     stateFlow: MutableStateFlow<OfficialProviderUiState>,

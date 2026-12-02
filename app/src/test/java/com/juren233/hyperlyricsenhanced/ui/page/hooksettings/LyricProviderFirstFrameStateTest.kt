@@ -82,6 +82,7 @@ class LyricProviderFirstFrameStateTest {
 
     @Before
     fun setUp() {
+        OfficialProviderPendingRestartStore.resetForTest()
         context = RuntimeEnvironment.getApplication()
         prefs = context.getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit(commit = true) { clear() }
@@ -98,6 +99,7 @@ class LyricProviderFirstFrameStateTest {
         setService(null)
         context.applicationInfo.sourceDir = originalSourceDir
         workDir.deleteRecursively()
+        OfficialProviderPendingRestartStore.resetForTest()
     }
 
     @Test

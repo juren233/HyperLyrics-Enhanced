@@ -4,9 +4,7 @@ package com.juren233.hyperlyricsenhanced.ui.component
 import android.icu.text.BreakIterator
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -246,8 +244,6 @@ private fun NoticeCardLayout(
 
 // ---- 首页风格的头卡与磁贴 ----
 
-/** 状态切换（磁贴开关、头卡状态）的过渡，与项目其余状态动画一致（300ms FastOutSlowIn）。 */
-private fun <T> stateChangeTween() = tween<T>(durationMillis = 300, easing = FastOutSlowInEasing)
 /** 可点击大卡片的按压反馈（按下处所在的角向下倾斜）：首启流程的选项卡片、头卡与磁贴共用。 */
 val CardPressFeedback = PressFeedbackType.Tilt
 private val TileGap = 12.dp
@@ -420,6 +416,8 @@ fun HeroCard(
     minHeight: Dp = HeroMinHeight,
     /** 装饰图标再按此比例缩小：矮卡片上图标若按高度原样缩放，会顶到右上角的箭头。 */
     decorationScale: Float = 1f,
+    /** 卡片内副标题下方的可选操作区域（如「全部添加」按钮），避开右下角装饰图标。 */
+    action: (@Composable () -> Unit)? = null,
 ) {
     val palette = animatedHeroPalette(tone)
     val container = palette.container
@@ -491,6 +489,12 @@ fun HeroCard(
                         color = secondary,
                         modifier = avoidIcon,
                     )
+                }
+                if (action != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Box(modifier = avoidIcon) {
+                        action()
+                    }
                 }
                 if (notes.isNotEmpty()) {
                     // 附加提示贴卡片左下角：卡片高于内容时，中间的空白留在提示上方。

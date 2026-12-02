@@ -240,4 +240,74 @@ class OneTapRefreshSelectionPolicyTest {
         )
         assertEquals(1, apps.count { it.packageName == "com.netease.cloudmusic" })
     }
+
+    @Test
+    fun `preselection with only system ui selects only system ui without all music apps`() {
+        val targets = OneTapRefreshCatalog.refreshTargets(
+            installedMusicApps = OneTapRefreshCatalog.installedMusicApps(installedLabels::get),
+            appleMusicOnly = false,
+        )
+
+        assertEquals(
+            setOf(OneTapRefreshSelectionPolicy.SYSTEM_UI_ID),
+            OneTapRefreshSelectionPolicy.preselection(
+                targets = targets,
+                preselectedPackages = listOf(OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE),
+            ),
+        )
+    }
+
+    @Test
+    fun `preselection with system ui and music apps maps system ui and keeps music apps`() {
+        val targets = OneTapRefreshCatalog.refreshTargets(
+            installedMusicApps = OneTapRefreshCatalog.installedMusicApps(installedLabels::get),
+            appleMusicOnly = false,
+        )
+
+        assertEquals(
+            setOf(
+                OneTapRefreshSelectionPolicy.SYSTEM_UI_ID,
+                "com.netease.cloudmusic",
+                "com.tencent.qqmusic",
+            ),
+            OneTapRefreshSelectionPolicy.preselection(
+                targets = targets,
+                preselectedPackages = listOf(
+                    OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE,
+                    "com.netease.cloudmusic",
+                    "com.tencent.qqmusic",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `preselection preserves existing provider update notification and empty fallback behavior`() {
+        val targets = OneTapRefreshCatalog.refreshTargets(
+            installedMusicApps = OneTapRefreshCatalog.installedMusicApps(installedLabels::get),
+            appleMusicOnly = false,
+        )
+
+        assertEquals(
+            setOf("com.netease.cloudmusic"),
+            OneTapRefreshSelectionPolicy.preselection(
+                targets = targets,
+                preselectedPackages = listOf("com.netease.cloudmusic"),
+            ),
+        )
+        assertEquals(
+            OneTapRefreshSelectionPolicy.defaultSelection(targets),
+            OneTapRefreshSelectionPolicy.preselection(
+                targets = targets,
+                preselectedPackages = emptyList(),
+            ),
+        )
+        assertEquals(
+            OneTapRefreshSelectionPolicy.defaultSelection(targets),
+            OneTapRefreshSelectionPolicy.preselection(
+                targets = targets,
+                preselectedPackages = null,
+            ),
+        )
+    }
 }

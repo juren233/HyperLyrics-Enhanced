@@ -129,6 +129,27 @@ internal object OneTapRefreshSelectionPolicy {
     const val ALL_MUSIC_APPS_ID = "__all_music_apps__"
     const val SYSTEM_UI_PACKAGE = "com.android.systemui"
 
+    /**
+     * 按传入包名列表预先勾选需要重启的目标：支持把 [SYSTEM_UI_PACKAGE] 映射为 [SYSTEM_UI_ID]，
+     * 未命中任何已知目标（或传入为空）时退回 [defaultSelection]。
+     */
+    fun preselection(
+        targets: OneTapRefreshTargets,
+        preselectedPackages: Collection<String>?,
+    ): Set<String> {
+        if (preselectedPackages.isNullOrEmpty()) return defaultSelection(targets)
+        val musicAppIds = targets.musicApps.mapTo(hashSetOf(), OneTapRefreshMusicApp::packageName)
+        val preselected = buildSet {
+            preselectedPackages.forEach { target ->
+                when (target) {
+                    SYSTEM_UI_PACKAGE, SYSTEM_UI_ID -> add(SYSTEM_UI_ID)
+                    in musicAppIds -> add(target)
+                }
+            }
+        }
+        return preselected.ifEmpty { defaultSelection(targets) }
+    }
+
     /** 打开面板时默认勾选系统界面与全部音乐App；无聚合项时逐个勾选列出的音乐App。 */
     fun defaultSelection(targets: OneTapRefreshTargets): Set<String> = buildSet {
         add(SYSTEM_UI_ID)
@@ -281,7 +302,7 @@ private fun OneTapRefreshOption(
 /**
  * 一键刷新的状态与副作用。
  *
- * 主页顶栏与 Lyricon 配置页的悬浮按钮共用同一份逻辑：选中目标后关闭面板，
+ * 主页顶栏与通知入口共用同一份逻辑：选中目标后关闭面板，
  * 面板退场动画结束再按选中结果结束对应进程，与主页原有行为保持一致。
  */
 @Stable
@@ -339,16 +360,13 @@ internal class OneTapRefreshController(
      * 打开刷新面板。
      *
      * [appleMusicOnly] 为 true 时只保留系统界面与 Apple Music 两个选项。
-     * [preselectedPackages] 非空时只预先勾选其中列出的音乐 App（如插件更新通知指向的 App），
-     * 列表里没有任何一个时退回默认勾选。
+     * [preselectedPackages] 非空时只预先勾选其中列出的目标（支持 [OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE]
+     * 与已安装的音乐 App 包名），列表里没有任何有效目标时退回默认勾选。
      */
     fun open(appleMusicOnly: Boolean = false, preselectedPackages: Collection<String>? = null) {
         lastAppleMusicOnly = appleMusicOnly
         targets = buildTargets(appleMusicOnly)
-        val preselected = preselectedPackages
-            ?.filterTo(linkedSetOf()) { it in musicAppIds }
-            .orEmpty()
-        selectedIds = preselected.ifEmpty { OneTapRefreshSelectionPolicy.defaultSelection(targets) }
+        selectedIds = OneTapRefreshSelectionPolicy.preselection(targets, preselectedPackages)
         showDialog = true
         // 模块可能刚装或刚卸，每次打开都在后台重扫一次。
         reloadLegacyProviderTargets()

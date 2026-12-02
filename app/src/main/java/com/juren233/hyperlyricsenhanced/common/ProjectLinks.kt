@@ -11,4 +11,5 @@ object ProjectLinks {
     const val REPOSITORY = "https://github.com/juren233/HyperLyrics-Enhanced"
     const val RELEASES = "$REPOSITORY/releases"
     const val NEW_ISSUE = "$REPOSITORY/issues/new/choose"
+    const val COOLAPK_PROFILE = "https://www.coolapk.com/u/3409346"
 }

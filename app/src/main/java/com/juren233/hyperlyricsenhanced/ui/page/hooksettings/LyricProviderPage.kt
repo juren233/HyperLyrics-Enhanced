@@ -1,55 +1,50 @@
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings
 
 import android.content.Context
-import android.content.Intent
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.PluralsRes
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.juren233.hyperlyricsenhanced.R
+import com.juren233.hyperlyricsenhanced.common.InstalledAppsPermission
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
+import com.juren233.hyperlyricsenhanced.common.ProjectLinks
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderAcquisitionLog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
@@ -59,34 +54,26 @@ import com.juren233.hyperlyricsenhanced.provider.OfficialProviderInstaller
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderItem
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderUiState
+import com.juren233.hyperlyricsenhanced.provider.ProviderPackManifest
 import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
 import com.juren233.hyperlyricsenhanced.ui.component.PinnedHeaderBarLayout
-import com.juren233.hyperlyricsenhanced.ui.component.ProComponent
+import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
+import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.pinnedHeaderProgress
 import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderContentMinHeight
 import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderState
-import com.juren233.hyperlyricsenhanced.ui.component.SuperSwitchPreference
-import com.juren233.hyperlyricsenhanced.ui.component.TagComponent
+import com.juren233.hyperlyricsenhanced.ui.component.stateChangeTween
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
-import com.juren233.hyperlyricsenhanced.ui.page.main.OneTapRefreshHost
-import com.juren233.hyperlyricsenhanced.ui.page.main.rememberOneTapRefreshController
 import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBar
+import com.juren233.hyperlyricsenhanced.ui.utils.LocalPageBlurBackdrop
 import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
 import com.juren233.hyperlyricsenhanced.ui.utils.rememberBlurBackdrop
-import com.juren233.hyperlyricsenhanced.utils.LyricModule
 import com.juren233.hyperlyricsenhanced.utils.LyricProviderManager
-import com.juren233.hyperlyricsenhanced.utils.ModuleCategory
-import com.juren233.hyperlyricsenhanced.utils.ModuleTag
 import com.juren233.hyperlyricsenhanced.utils.ProviderUiState
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.FloatingActionButton
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
@@ -95,17 +82,11 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SnackbarDuration
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
-import top.yukonga.miuix.kmp.basic.Slider
-import top.yukonga.miuix.kmp.basic.SliderDefaults
-import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -127,6 +108,19 @@ internal fun LyricProviderScreen(
         MutableStateFlow<OfficialProviderUiState>,
         (List<OfficialProviderItem>, List<OfficialProviderItem>) -> List<OfficialProviderItem>,
     ) -> Unit = ::syncInstalledProviders,
+    resolvePermission: (Context) -> String? = InstalledAppsPermission::resolve,
+    isPermissionGranted: (Context, String?) -> Boolean = InstalledAppsPermission::isGranted,
+    loadInstalledMusicApps: suspend (Context) -> Map<String, String> = ::loadInstalledMusicAppLabels,
+    readCurrentScopes: suspend () -> Set<String>? = ::readCurrentXposedScopes,
+    downloadAndInstall: suspend (Context, OfficialProviderItem) -> ProviderPackManifest =
+        OfficialProviderRepository::downloadAndInstall,
+    repairProvider: suspend (Context, OfficialProviderItem) -> ProviderPackManifest =
+        OfficialProviderRepository::repair,
+    killTargetProcesses: suspend (Collection<String>) -> Boolean = ShellUtils::killAppProcesses,
+    clearPluginHealthMarkers: suspend (String, Collection<String>) -> Unit =
+        OfficialProviderHealthStore::clearLoadMarkers,
+    clearRemovedPluginState: suspend (String, Collection<String>) -> Unit =
+        OfficialProviderHealthStore::clearAllPluginState,
 ) {
     val context = LocalContext.current
     val navigator = LocalNavigator.current
@@ -148,22 +142,16 @@ internal fun LyricProviderScreen(
     val pullToRefreshState = rememberPullToRefreshState()
     var isManualRefreshing by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
-    // 插件更新、添加、移除、修复完成后，右下角提供一键刷新入口（与主页顶栏同一组件）。
-    val oneTapRefresh = rememberOneTapRefreshController(snackbarHostState)
-    var showRefreshFab by remember { mutableStateOf(false) }
-    val changeAppliedFormat = stringResource(R.string.provider_change_applied)
-    val changeAppliedSystemUiMessage = stringResource(
-        R.string.provider_change_applied_system_ui,
-    )
-    val updateSuccessFormat = stringResource(R.string.provider_update_success)
-    val updateSuccessSystemUiMessage = stringResource(
-        R.string.provider_update_success_system_ui,
-    )
-    val repairSuccessFormat = stringResource(R.string.provider_repair_success)
-    val repairSuccessSystemUiMessage = stringResource(
-        R.string.provider_repair_success_system_ui,
-    )
-    val removeSuccessMessage = stringResource(R.string.provider_remove_success)
+    val pendingStoreState by OfficialProviderPendingRestartStore.state.collectAsState()
+    val hasPendingEntries = pendingStoreState.entries.isNotEmpty()
+    val installedAppsPermission = remember(context) { resolvePermission(context) }
+    var hasInstalledAppsPermission by remember(context, installedAppsPermission) {
+        mutableStateOf(isPermissionGranted(context, installedAppsPermission))
+    }
+    var installedAppsRefreshEpoch by remember { mutableIntStateOf(0) }
+    var installedPackageLabels by remember { mutableStateOf<Map<String, String>?>(null) }
+    var currentScopes by remember { mutableStateOf<Set<String>?>(null) }
+    var pendingCardHeight by remember { mutableStateOf(0.dp) }
     val applyNowSuccessMessage = stringResource(R.string.provider_apply_now_success)
     val applyNowFailedMessage = stringResource(R.string.provider_apply_now_failed)
     val unknownText = stringResource(R.string.unknown)
@@ -195,6 +183,47 @@ internal fun LyricProviderScreen(
     ProviderRevisionSyncEffect(OfficialProviderInstaller.revision.value) {
         syncInstalled(context, officialUiStateFlow, OfficialProviderInstallSync::installedList)
     }
+    LaunchedEffect(hasPendingEntries, hasInstalledAppsPermission, installedAppsRefreshEpoch) {
+        installedPackageLabels = if (hasPendingEntries && hasInstalledAppsPermission) {
+            loadInstalledMusicApps(context)
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(pendingStoreState.entries) {
+        if (pendingStoreState.entries.isNotEmpty()) {
+            currentScopes = readCurrentScopes()
+        }
+    }
+    var hasResumedOnce by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        if (!hasResumedOnce) {
+            hasResumedOnce = true
+        } else {
+            val wasGranted = hasInstalledAppsPermission
+            val granted = isPermissionGranted(context, installedAppsPermission)
+            hasInstalledAppsPermission = granted
+            if (OfficialProviderPendingRestartStore.state.value.entries.isNotEmpty()) {
+                // 权限刚从未授予变为已授予时交给 LaunchedEffect 读一次；原本已授予时递增计数重读已装 App。
+                if (wasGranted && granted) {
+                    installedAppsRefreshEpoch++
+                }
+                coroutineScope.launch {
+                    currentScopes = readCurrentScopes()
+                }
+            }
+        }
+        onPauseOrDispose { }
+    }
+
+    val activeInstalledLabels = if (hasInstalledAppsPermission) installedPackageLabels else null
+    val pendingUi = rememberPendingRestartUi(
+        pendingStoreState = pendingStoreState,
+        installedLabels = activeInstalledLabels,
+        currentScopes = currentScopes,
+        snackbarHostState = snackbarHostState,
+        killTargetProcesses = killTargetProcesses,
+    )
 
     val othersCategoryName = stringResource(id = R.string.category_others)
     val groupedModules = remember(providerUiState.value.modules) {
@@ -211,16 +240,7 @@ internal fun LyricProviderScreen(
                 },
             )
         }
-        coroutineScope.launch {
-            snackbarHostState.showSnackbar(
-                message = if (item.usesSystemMediaRuntime()) {
-                    changeAppliedSystemUiMessage
-                } else {
-                    changeAppliedFormat.replace("%1\$s", item.catalog.displayName)
-                },
-                duration = SnackbarDuration.Custom(2500L),
-            )
-        }
+        OfficialProviderPendingRestartStore.record(item, requiresScope = enabled)
     }
 
     val updateOfficialProvider: (OfficialProviderItem) -> Unit = { item ->
@@ -231,7 +251,7 @@ internal fun LyricProviderScreen(
             coroutineScope.launch {
                 OfficialProviderAcquisitionLog.info("开始更新插件: id=${item.catalog.id}")
                 runCatching {
-                    OfficialProviderRepository.downloadAndInstall(context, item)
+                    downloadAndInstall(context, item)
                 }.onSuccess { manifest ->
                     officialUiStateFlow.update { state ->
                         state.copy(
@@ -250,15 +270,7 @@ internal fun LyricProviderScreen(
                             busyPluginIds = state.busyPluginIds - item.catalog.id,
                         )
                     }
-                    showRefreshFab = true
-                    snackbarHostState.showSnackbar(
-                        message = if (item.usesSystemMediaRuntime()) {
-                            updateSuccessSystemUiMessage
-                        } else {
-                            updateSuccessFormat.replace("%1\$s", item.catalog.displayName)
-                        },
-                        duration = SnackbarDuration.Custom(2500L),
-                    )
+                    OfficialProviderPendingRestartStore.record(item, requiresScope = true)
                 }.onFailure { error ->
                     OfficialProviderAcquisitionLog.error(
                         "插件更新失败: id=${item.catalog.id} " +
@@ -287,7 +299,7 @@ internal fun LyricProviderScreen(
             coroutineScope.launch {
                 OfficialProviderAcquisitionLog.info("开始修复插件: id=${item.catalog.id}")
                 runCatching {
-                    OfficialProviderRepository.repair(context, item)
+                    repairProvider(context, item)
                 }.onSuccess { manifest ->
                     officialUiStateFlow.update { state ->
                         state.copy(
@@ -307,15 +319,7 @@ internal fun LyricProviderScreen(
                             busyPluginIds = state.busyPluginIds - item.catalog.id,
                         )
                     }
-                    showRefreshFab = true
-                    snackbarHostState.showSnackbar(
-                        message = if (item.usesSystemMediaRuntime()) {
-                            repairSuccessSystemUiMessage
-                        } else {
-                            repairSuccessFormat.replace("%1\$s", item.catalog.displayName)
-                        },
-                        duration = SnackbarDuration.Custom(2500L),
-                    )
+                    OfficialProviderPendingRestartStore.record(item, requiresScope = true)
                 }.onFailure { error ->
                     OfficialProviderAcquisitionLog.error(
                         "插件修复失败: id=${item.catalog.id} " +
@@ -341,7 +345,7 @@ internal fun LyricProviderScreen(
     val applyNowOfficialProvider: (OfficialProviderItem) -> Unit = { item ->
         val targets = item.catalog.targetPackages.toList()
         coroutineScope.launch {
-            val stopped = runCatching { ShellUtils.killAppProcesses(targets) }
+            val stopped = runCatching { killTargetProcesses(targets) }
                 .getOrDefault(false)
             if (stopped) {
                 // 没有进程再运行旧版本：记下已对当前版本执行过，并立即撤掉「重启后生效」提示。
@@ -370,7 +374,8 @@ internal fun LyricProviderScreen(
                 }
                 // 强停发生在目标进程「健康宽限期」内时会被算作一次崩溃计数，
                 // 趁手上有 root 把标记清掉，避免两次强停被误判成连续崩溃回退。
-                OfficialProviderHealthStore.clearLoadMarkers(item.catalog.id, targets)
+                clearPluginHealthMarkers(item.catalog.id, targets)
+                OfficialProviderPendingRestartStore.remove(item.catalog.id)
             }
             OfficialProviderAcquisitionLog.info(
                 "插件立即生效${if (stopped) "完成" else "失败"}: id=${item.catalog.id} " +
@@ -390,18 +395,11 @@ internal fun LyricProviderScreen(
                 state.copy(items = state.items.filterNot { it.catalog.id == item.catalog.id })
             }
         }.onSuccess {
-            showRefreshFab = true
+            OfficialProviderPendingRestartStore.record(item, requiresScope = false)
             // 有 root 时顺带清掉目标 App filesDir 里该插件的全部状态
             // （崩溃标记/坏版本/已加载版本），避免删除后重装继承旧的坏版本记录。
             coroutineScope.launch {
-                OfficialProviderHealthStore.clearAllPluginState(
-                    pluginId = item.catalog.id,
-                    targetPackages = item.catalog.targetPackages,
-                )
-                snackbarHostState.showSnackbar(
-                    message = removeSuccessMessage,
-                    duration = SnackbarDuration.Custom(2500L),
-                )
+                clearRemovedPluginState(item.catalog.id, item.catalog.targetPackages)
             }
         }.onFailure { error ->
             OfficialProviderAcquisitionLog.error(
@@ -421,21 +419,12 @@ internal fun LyricProviderScreen(
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(state = snackbarHostState) },
-        floatingActionButton = {
-            AnimatedVisibility(
-                visible = showRefreshFab,
-                enter = fadeIn() + scaleIn(),
-                exit = fadeOut() + scaleOut(),
-            ) {
-                FloatingActionButton(onClick = { oneTapRefresh.open() }) {
-                    Icon(
-                        imageVector = MiuixIcons.Refresh,
-                        contentDescription = stringResource(R.string.title_one_tap_refresh),
-                        tint = MiuixTheme.colorScheme.onPrimary,
-                    )
-                }
-            }
+        snackbarHost = {
+            PendingRestartSnackbarHost(
+                snackbarHostState = snackbarHostState,
+                showPendingCard = pendingUi.showCard,
+                pendingCardHeight = pendingCardHeight,
+            )
         },
         topBar = {
             // 标签切换器在顶栏这一层画在顶栏之上，见 PinnedHeader.kt。
@@ -468,79 +457,126 @@ internal fun LyricProviderScreen(
             }
         },
     ) { innerPadding ->
-        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
-            PullToRefresh(
-                isRefreshing = isManualRefreshing,
-                onRefresh = {
-                    coroutineScope.launch {
-                        isManualRefreshing = true
-                        try {
-                            loadLocalState(context, providerUiStateFlow, officialUiStateFlow)
-                        } finally {
-                            isManualRefreshing = false
+        CompositionLocalProvider(LocalPageBlurBackdrop provides backdrop) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+                ) {
+                    PullToRefresh(
+                        isRefreshing = isManualRefreshing,
+                        onRefresh = {
+                            coroutineScope.launch {
+                                isManualRefreshing = true
+                                try {
+                                    loadLocalState(context, providerUiStateFlow, officialUiStateFlow)
+                                } finally {
+                                    isManualRefreshing = false
+                                }
+                            }
+                        },
+                        pullToRefreshState = pullToRefreshState,
+                        topAppBarScrollBehavior = topAppBarScrollBehavior,
+                        contentPadding = PaddingValues(top = innerPadding.calculateTopPadding()),
+                        refreshTexts = listOf(
+                            stringResource(id = R.string.refresh_pull_down),
+                            stringResource(id = R.string.refresh_release),
+                            stringResource(id = R.string.refreshing),
+                            stringResource(id = R.string.refresh_success),
+                        ),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        val top = innerPadding.calculateTopPadding()
+                        val bottom = innerPadding.calculateBottomPadding() +
+                            if (pendingUi.showCard) pendingCardHeight else 0.dp
+                        val contentPadding = remember(top, bottom) {
+                            PaddingValues(top = top, start = 0.dp, end = 0.dp, bottom = bottom)
+                        }
+                        LazyColumn(
+                            state = lazyListState,
+                            modifier = Modifier.pageScrollModifiers(
+                                enableScrollEndHaptic = true,
+                                showTopAppBar = false,
+                                topAppBarScrollBehavior = topAppBarScrollBehavior,
+                            ),
+                            contentPadding = contentPadding,
+                        ) {
+                            lyriconSections(
+                                official = officialUiState.value,
+                                autoUpdate = autoUpdate,
+                                tabs = tabs,
+                                onOpenDownloads = { navigator.navigate(Route.LyricProviderDownloads) },
+                                pluginContent = {
+                                    OfficialProviderTabContent(
+                                        officialUiState = officialUiState.value,
+                                        expandedStates = expandedStates,
+                                        onOfficialEnabledChange = setOfficialProviderEnabled,
+                                        onUpdateOfficial = updateOfficialProvider,
+                                        onRepairOfficial = repairOfficialProvider,
+                                        onRemoveOfficial = removeOfficialProvider,
+                                        onApplyNowOfficial = applyNowOfficialProvider,
+                                    )
+                                },
+                                legacyContent = {
+                                    LegacyProviderTabContent(
+                                        uiState = providerUiState.value,
+                                        groupedModules = groupedModules,
+                                        expandedStates = expandedStates,
+                                        legacyProviderReleaseHome = legacyProviderReleaseHome,
+                                    )
+                                },
+                            )
                         }
                     }
-                },
-                pullToRefreshState = pullToRefreshState,
-                topAppBarScrollBehavior = topAppBarScrollBehavior,
-                contentPadding = PaddingValues(top = innerPadding.calculateTopPadding()),
-                refreshTexts = listOf(
-                    stringResource(id = R.string.refresh_pull_down),
-                    stringResource(id = R.string.refresh_release),
-                    stringResource(id = R.string.refreshing),
-                    stringResource(id = R.string.refresh_success),
-                ),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                val top = innerPadding.calculateTopPadding()
-                val bottom = innerPadding.calculateBottomPadding()
-                val contentPadding = remember(top, bottom) {
-                    PaddingValues(top = top, start = 0.dp, end = 0.dp, bottom = bottom)
                 }
-                LazyColumn(
-                    state = lazyListState,
-                    modifier = Modifier.pageScrollModifiers(
-                        enableScrollEndHaptic = true,
-                        showTopAppBar = false,
-                        topAppBarScrollBehavior = topAppBarScrollBehavior,
-                    ),
-                    contentPadding = contentPadding,
-                ) {
-                    lyriconSections(
-                        official = officialUiState.value,
-                        autoUpdate = autoUpdate,
-                        tabs = tabs,
-                        onOpenDownloads = { navigator.navigate(Route.LyricProviderDownloads) },
-                        pluginContent = {
-                            OfficialProviderTabContent(
-                                officialUiState = officialUiState.value,
-                                expandedStates = expandedStates,
-                                onOfficialEnabledChange = setOfficialProviderEnabled,
-                                onUpdateOfficial = updateOfficialProvider,
-                                onRepairOfficial = repairOfficialProvider,
-                                onRemoveOfficial = removeOfficialProvider,
-                                onApplyNowOfficial = applyNowOfficialProvider,
-                            )
-                        },
-                        legacyContent = {
-                            LegacyProviderTabContent(
-                                uiState = providerUiState.value,
-                                groupedModules = groupedModules,
-                                expandedStates = expandedStates,
-                                legacyProviderReleaseHome = legacyProviderReleaseHome,
-                            )
-                        },
-                    )
-                }
+                PendingRestartFloatingCardHost(
+                    visible = pendingUi.showCard,
+                    summary = pendingUi.summary,
+                    isRefreshing = pendingUi.isRefreshing,
+                    titleRes = R.plurals.lyricon_pending_restart_title,
+                    onOneTapRefresh = pendingUi.refresh,
+                    onMeasuredHeight = { height -> pendingCardHeight = height },
+                )
             }
         }
     }
+}
 
-    OneTapRefreshHost(controller = oneTapRefresh)
+private enum class DownloadBodyState {
+    Loading,
+    Error,
+    Content,
 }
 
 @Composable
 fun OfficialProviderDownloadPage() {
+    OfficialProviderDownloadScreen()
+}
+
+@Composable
+internal fun OfficialProviderDownloadScreen(
+    loadItems: suspend (Context) -> List<OfficialProviderItem> = { context ->
+        OfficialProviderRepository.loadItems(context)
+    },
+    installProvider: suspend (Context, OfficialProviderItem) -> ProviderPackManifest = { context, item ->
+        OfficialProviderRepository.downloadAndInstall(context, item)
+    },
+    syncInstalled: suspend (
+        Context,
+        MutableStateFlow<OfficialProviderUiState>,
+        (List<OfficialProviderItem>, List<OfficialProviderItem>) -> List<OfficialProviderItem>,
+    ) -> Unit = ::syncInstalledProviders,
+    resolvePermission: (Context) -> String? = InstalledAppsPermission::resolve,
+    isPermissionGranted: (Context, String?) -> Boolean = InstalledAppsPermission::isGranted,
+    loadInstalledMusicApps: suspend (Context) -> Map<String, String> = ::loadInstalledMusicAppLabels,
+    readCurrentScopes: suspend () -> Set<String>? = ::readCurrentXposedScopes,
+    loadAppIcon: suspend (Context, String) -> Bitmap? = { context, packageName ->
+        InstalledAppRepository.loadIcon(context.applicationContext, packageName)
+    },
+    openUrl: (Context, String) -> Unit = ::openExternalUrl,
+    killTargetProcesses: suspend (Collection<String>) -> Boolean = ShellUtils::killAppProcesses,
+) {
     val context = LocalContext.current
     val navigator = LocalNavigator.current
     val backdrop = rememberBlurBackdrop()
@@ -548,58 +584,145 @@ fun OfficialProviderDownloadPage() {
     val barColor = if (blurActive) Color.Transparent else MiuixTheme.colorScheme.surface
     val topAppBarScrollBehavior = MiuixScrollBehavior()
     val coroutineScope = rememberCoroutineScope()
-    val stateFlow = remember { MutableStateFlow(OfficialProviderUiState()) }
+    val stateFlow = remember { MutableStateFlow(OfficialProviderUiState(isLoading = true)) }
     val state = stateFlow.collectAsState()
     val pullToRefreshState = rememberPullToRefreshState()
     var isManualRefreshing by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
-    // 插件添加完成后同样提供一键刷新入口。
-    val oneTapRefresh = rememberOneTapRefreshController(snackbarHostState)
-    var showRefreshFab by remember { mutableStateOf(false) }
-    val addSuccessFormat = stringResource(R.string.provider_add_success)
-    val addSuccessSystemUiMessage = stringResource(R.string.provider_add_success_system_ui)
+    val pendingStoreState by OfficialProviderPendingRestartStore.state.collectAsState()
     val unknownText = stringResource(R.string.unknown)
     val addFailedFormat = stringResource(R.string.provider_add_failed)
+    val batchFailedFormat = stringResource(R.string.provider_download_batch_failed)
+    val nameSeparator = stringResource(R.string.lyricon_name_separator)
     val providerErrorTexts = rememberProviderErrorTexts()
 
-    LaunchedEffect(Unit) {
-        refreshOfficialProviders(context, stateFlow)
+    val installedAppsPermission = remember(context) { resolvePermission(context) }
+    var hasInstalledAppsPermission by remember(context, installedAppsPermission) {
+        mutableStateOf(isPermissionGranted(context, installedAppsPermission))
     }
-    // 平行窗口另一栏的插件页移除了插件：这里重新列为可添加。
-    val providerRevision by OfficialProviderInstaller.revision.value.collectAsState()
-    LaunchedEffect(providerRevision) {
-        syncInstalledProviders(context, stateFlow, OfficialProviderInstallSync::catalogList)
+    var installedAppsRefreshEpoch by remember { mutableIntStateOf(0) }
+    var skipNextResumeAppRefresh by remember { mutableStateOf(false) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val nowGranted = granted || isPermissionGranted(context, installedAppsPermission)
+        if (!hasInstalledAppsPermission && nowGranted) {
+            skipNextResumeAppRefresh = true
+        }
+        hasInstalledAppsPermission = nowGranted
+    }
+    var installedPackageLabels by remember { mutableStateOf<Map<String, String>?>(null) }
+    var everFinishedInitialLoad by remember { mutableStateOf(false) }
+    var isBatchAdding by remember { mutableStateOf(false) }
+    var sessionAddedPlugins by remember { mutableStateOf<List<OfficialProviderItem>>(emptyList()) }
+    var currentScopes by remember { mutableStateOf<Set<String>?>(null) }
+    var sessionDisplayedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingCardHeight by remember { mutableStateOf(0.dp) }
+
+    LaunchedEffect(Unit) {
+        refreshDownloadProviders(context, stateFlow, loadItems)
+    }
+    // 平行窗口另一栏的插件页移除了插件：只在 revision 真正变化后同步，避免进页并发多读一次。
+    ProviderRevisionSyncEffect(OfficialProviderInstaller.revision.value) {
+        syncInstalled(context, stateFlow, OfficialProviderInstallSync::catalogList)
+    }
+    LaunchedEffect(hasInstalledAppsPermission, installedAppsRefreshEpoch) {
+        installedPackageLabels = if (hasInstalledAppsPermission) {
+            loadInstalledMusicApps(context)
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(state.value.isLoading, state.value.error, hasInstalledAppsPermission, installedPackageLabels) {
+        if (!state.value.isLoading && (state.value.error != null || !hasInstalledAppsPermission || installedPackageLabels != null)) {
+            everFinishedInitialLoad = true
+        }
+    }
+    LaunchedEffect(pendingStoreState.entries) {
+        if (pendingStoreState.entries.isNotEmpty()) {
+            currentScopes = readCurrentScopes()
+        }
+    }
+    LaunchedEffect(state.value.items) {
+        if (sessionAddedPlugins.isNotEmpty()) {
+            val installedById = state.value.items.filter { it.installed }.associateBy { it.catalog.id }
+            val synced = sessionAddedPlugins.filter { it.catalog.id in installedById }
+            if (synced.size != sessionAddedPlugins.size) {
+                sessionAddedPlugins = synced
+            }
+        }
+    }
+    var hasResumedOnce by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        if (!hasResumedOnce) {
+            hasResumedOnce = true
+        } else {
+            val wasGranted = hasInstalledAppsPermission
+            val granted = isPermissionGranted(context, installedAppsPermission)
+            val skipRefresh = skipNextResumeAppRefresh
+            skipNextResumeAppRefresh = false
+            hasInstalledAppsPermission = granted
+            // 权限刚从未授予变为已授予时交给 LaunchedEffect 读一次；权限原本就有且未变时递增计数以重读一次新装的 App。
+            if (wasGranted && granted && !skipRefresh) {
+                installedAppsRefreshEpoch++
+            }
+            if (OfficialProviderPendingRestartStore.state.value.entries.isNotEmpty()) {
+                coroutineScope.launch {
+                    currentScopes = readCurrentScopes()
+                }
+            }
+        }
+        onPauseOrDispose { }
     }
 
-    val installProvider: (OfficialProviderItem) -> Unit = { item ->
-        if (item.catalog.id !in stateFlow.value.busyPluginIds) {
-            stateFlow.update { it.copy(busyPluginIds = it.busyPluginIds + item.catalog.id) }
+    val effectiveUiState = if (!everFinishedInitialLoad && state.value.error == null) {
+        state.value.copy(isLoading = true)
+    } else {
+        state.value
+    }
+    val availableItems = remember(effectiveUiState.items) {
+        availableDownloadProviders(effectiveUiState.items)
+    }
+    LaunchedEffect(availableItems) {
+        if (availableItems.isNotEmpty()) {
+            sessionDisplayedIds = sessionDisplayedIds + availableItems.map { it.catalog.id }
+        }
+    }
+    val activeInstalledLabels = if (hasInstalledAppsPermission) installedPackageLabels else null
+    val partition = remember(availableItems, activeInstalledLabels) {
+        partitionDownloadProviders(availableItems, activeInstalledLabels?.keys)
+    }
+    val heroState = remember(effectiveUiState, availableItems, partition, sessionAddedPlugins) {
+        resolveDownloadHeroState(
+            uiState = effectiveUiState,
+            availableItems = availableItems,
+            partition = partition,
+            hasSessionAddedPlugins = sessionAddedPlugins.isNotEmpty(),
+        )
+    }
+    val pendingUi = rememberPendingRestartUi(
+        pendingStoreState = pendingStoreState,
+        installedLabels = activeInstalledLabels,
+        currentScopes = currentScopes,
+        snackbarHostState = snackbarHostState,
+        killTargetProcesses = killTargetProcesses,
+    )
+
+    val recordAddedPlugin: (OfficialProviderItem) -> Unit = { added ->
+        sessionAddedPlugins = sessionAddedPlugins.filterNot { it.catalog.id == added.catalog.id } + added
+        OfficialProviderPendingRestartStore.record(added, requiresScope = true)
+    }
+
+    val installSingle: (OfficialProviderItem) -> Unit = { item ->
+        if (!isBatchAdding && item.catalog.id !in stateFlow.value.busyPluginIds) {
             coroutineScope.launch {
-                OfficialProviderAcquisitionLog.info("开始添加插件: id=${item.catalog.id}")
-                runCatching {
-                    OfficialProviderRepository.downloadAndInstall(context, item)
-                    refreshOfficialProviders(context, stateFlow)
-                }.onSuccess {
-                    showRefreshFab = true
-                    snackbarHostState.showSnackbar(
-                        message = if (item.usesSystemMediaRuntime()) {
-                            addSuccessSystemUiMessage
-                        } else {
-                            addSuccessFormat.replace("%1\$s", item.catalog.displayName)
-                        },
-                        duration = SnackbarDuration.Custom(2500L),
-                    )
-                }.onFailure { error ->
-                    OfficialProviderAcquisitionLog.error(
-                        "插件添加失败: id=${item.catalog.id} " +
-                            "error=${OfficialProviderAcquisitionLog.describe(error)}",
-                    )
-                    stateFlow.update {
-                        it.copy(
-                            busyPluginIds = it.busyPluginIds - item.catalog.id,
-                            error = null,
-                        )
-                    }
+                val result = installDownloadableProvider(
+                    item = item,
+                    stateFlow = stateFlow,
+                    onAdded = recordAddedPlugin,
+                    install = { target -> installProvider(context, target) },
+                )
+                result.onFailure { error ->
                     snackbarHostState.showSnackbar(
                         message = addFailedFormat.replace(
                             "%1\$s",
@@ -612,22 +735,35 @@ fun OfficialProviderDownloadPage() {
         }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(state = snackbarHostState) },
-        floatingActionButton = {
-            AnimatedVisibility(
-                visible = showRefreshFab,
-                enter = fadeIn() + scaleIn(),
-                exit = fadeOut() + scaleOut(),
-            ) {
-                FloatingActionButton(onClick = { oneTapRefresh.open() }) {
-                    Icon(
-                        imageVector = MiuixIcons.Refresh,
-                        contentDescription = stringResource(R.string.title_one_tap_refresh),
-                        tint = MiuixTheme.colorScheme.onPrimary,
+    val installAllMatched: () -> Unit = {
+        if (!isBatchAdding && stateFlow.value.busyPluginIds.isEmpty()) {
+            val targets = partition.matched.toList()
+            coroutineScope.launch {
+                val failed = installMatchedProvidersBatch(
+                    targets = targets,
+                    stateFlow = stateFlow,
+                    onBatchStateChange = { isBatchAdding = it },
+                    onAdded = recordAddedPlugin,
+                    install = { target -> installProvider(context, target) },
+                )
+                if (failed.isNotEmpty()) {
+                    val failedNames = failed.joinToString(nameSeparator) { it.catalog.displayName }
+                    snackbarHostState.showSnackbar(
+                        message = batchFailedFormat.replace("%1\$s", failedNames),
+                        duration = SnackbarDuration.Custom(3500L),
                     )
                 }
             }
+        }
+    }
+
+    Scaffold(
+        snackbarHost = {
+            PendingRestartSnackbarHost(
+                snackbarHostState = snackbarHostState,
+                showPendingCard = pendingUi.showCard,
+                pendingCardHeight = pendingCardHeight,
+            )
         },
         topBar = {
             BlurredBar(backdrop, blurActive) {
@@ -647,133 +783,270 @@ fun OfficialProviderDownloadPage() {
             }
         },
     ) { innerPadding ->
-        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
-            PullToRefresh(
-                isRefreshing = isManualRefreshing,
-                onRefresh = {
-                    coroutineScope.launch {
-                        isManualRefreshing = true
-                        try {
-                            refreshOfficialProviders(context, stateFlow)
-                        } finally {
-                            isManualRefreshing = false
+        CompositionLocalProvider(LocalPageBlurBackdrop provides backdrop) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+                ) {
+                    PullToRefresh(
+                        isRefreshing = isManualRefreshing,
+                        onRefresh = {
+                            coroutineScope.launch {
+                                isManualRefreshing = true
+                                try {
+                                    refreshDownloadProviders(context, stateFlow, loadItems)
+                                } finally {
+                                    isManualRefreshing = false
+                                }
+                            }
+                        },
+                        pullToRefreshState = pullToRefreshState,
+                        topAppBarScrollBehavior = topAppBarScrollBehavior,
+                        contentPadding = PaddingValues(top = innerPadding.calculateTopPadding()),
+                        refreshTexts = listOf(
+                            stringResource(id = R.string.refresh_pull_down),
+                            stringResource(id = R.string.refresh_release),
+                            stringResource(id = R.string.refreshing),
+                            stringResource(id = R.string.refresh_success),
+                        ),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        val lazyListState = rememberLazyListState()
+                        val displayPartition = remember(
+                            effectiveUiState.items,
+                            sessionDisplayedIds,
+                            activeInstalledLabels,
+                        ) {
+                            val displayed = effectiveUiState.items.filter { item ->
+                                OfficialProviderCatalog.shouldShowInDownloadList(item.catalog.id) &&
+                                    (!item.installed || item.catalog.id in sessionDisplayedIds)
+                            }
+                            partitionDownloadProviders(displayed, activeInstalledLabels?.keys)
+                        }
+                        val otherGroupTitle = stringResource(
+                            when {
+                                !partition.canReadInstalledApps -> R.string.provider_download_group_all
+                                partition.matched.isNotEmpty() || sessionAddedPlugins.isNotEmpty() ->
+                                    R.string.provider_download_group_other
+                                else -> R.string.provider_download_group_all
+                            },
+                        )
+                        val bottomSpacer = innerPadding.calculateBottomPadding() +
+                            if (pendingUi.showCard) pendingCardHeight else 16.dp
+                        LazyColumn(
+                            state = lazyListState,
+                            modifier = Modifier.pageScrollModifiers(
+                                enableScrollEndHaptic = true,
+                                showTopAppBar = false,
+                                topAppBarScrollBehavior = topAppBarScrollBehavior,
+                            ),
+                            contentPadding = PaddingValues(
+                                top = innerPadding.calculateTopPadding(),
+                                bottom = bottomSpacer,
+                            ),
+                        ) {
+                            item(key = "download_hero") {
+                                DownloadHeroCard(
+                                    heroState = heroState,
+                                    providerErrorTexts = providerErrorTexts,
+                                    unknownText = unknownText,
+                                    isBatchAdding = isBatchAdding,
+                                    hasBusyPlugin = effectiveUiState.busyPluginIds.isNotEmpty(),
+                                    onRetry = {
+                                        coroutineScope.launch {
+                                            refreshDownloadProviders(context, stateFlow, loadItems)
+                                        }
+                                    },
+                                    onRequestAppListPermission = {
+                                        installedAppsPermission?.let(permissionLauncher::launch)
+                                    },
+                                    onAddAllMatched = installAllMatched,
+                                )
+                            }
+                            item(key = "download_body") {
+                                val bodyState = when (heroState.kind) {
+                                    DownloadHeroKind.Loading -> DownloadBodyState.Loading
+                                    DownloadHeroKind.Error -> DownloadBodyState.Error
+                                    else -> DownloadBodyState.Content
+                                }
+                                Crossfade(
+                                    targetState = bodyState,
+                                    animationSpec = stateChangeTween(),
+                                    label = "downloadBodyCrossfade",
+                                ) { target ->
+                                    when (target) {
+                                        DownloadBodyState.Loading -> DownloadLoadingPlaceholderSection()
+                                        DownloadBodyState.Error -> Spacer(modifier = Modifier.fillMaxWidth())
+                                        DownloadBodyState.Content -> Column {
+                                            DownloadProviderGroupSection(
+                                                title = stringResource(R.string.provider_download_group_device_apps),
+                                                items = displayPartition.matched,
+                                                visible = partition.matched.isNotEmpty(),
+                                                isMatchedGroup = true,
+                                                installedPackages = activeInstalledLabels?.keys,
+                                                busyPluginIds = effectiveUiState.busyPluginIds,
+                                                isBatchAdding = isBatchAdding,
+                                                loadAppIcon = loadAppIcon,
+                                                onAddClick = installSingle,
+                                            )
+                                            DownloadProviderGroupSection(
+                                                title = otherGroupTitle,
+                                                items = displayPartition.others,
+                                                visible = partition.others.isNotEmpty(),
+                                                isMatchedGroup = false,
+                                                installedPackages = activeInstalledLabels?.keys,
+                                                busyPluginIds = effectiveUiState.busyPluginIds,
+                                                isBatchAdding = isBatchAdding,
+                                                loadAppIcon = loadAppIcon,
+                                                onAddClick = installSingle,
+                                            )
+                                            AnimatedVisibility(
+                                                visible = heroState.kind == DownloadHeroKind.AllAdded,
+                                                enter = SectionEnter,
+                                                exit = SectionExit,
+                                            ) {
+                                                AllAddedFeedbackCard(
+                                                    onOpenGithub = { openUrl(context, ProjectLinks.NEW_ISSUE) },
+                                                    onOpenCoolapk = { openUrl(context, ProjectLinks.COOLAPK_PROFILE) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                },
-                pullToRefreshState = pullToRefreshState,
-                topAppBarScrollBehavior = topAppBarScrollBehavior,
-                contentPadding = PaddingValues(top = innerPadding.calculateTopPadding()),
-                refreshTexts = listOf(
-                    stringResource(id = R.string.refresh_pull_down),
-                    stringResource(id = R.string.refresh_release),
-                    stringResource(id = R.string.refreshing),
-                    stringResource(id = R.string.refresh_success),
-                ),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                val lazyListState = rememberLazyListState()
-                val availableItems = state.value.items.filter { item ->
-                    !item.installed &&
-                        OfficialProviderCatalog.shouldShowInDownloadList(item.catalog.id)
                 }
-                LazyColumn(
-                    state = lazyListState,
-                    modifier = Modifier.pageScrollModifiers(
-                        enableScrollEndHaptic = true,
-                        showTopAppBar = false,
-                        topAppBarScrollBehavior = topAppBarScrollBehavior,
-                    ),
-                    contentPadding = PaddingValues(
-                        top = innerPadding.calculateTopPadding(),
-                        bottom = innerPadding.calculateBottomPadding(),
-                    ),
-                ) {
-                    if (state.value.isLoading || state.value.error != null || availableItems.isEmpty()) {
-                        item(key = "download_state") {
-                            Card(
-                                modifier = Modifier
-                                    .padding(horizontal = 12.dp)
-                                    .padding(bottom = 12.dp)
-                                    .fillMaxWidth(),
-                            ) {
-                                ProComponent(
-                                    title = when {
-                                        state.value.isLoading -> stringResource(R.string.provider_catalog_loading)
-                                        state.value.error != null -> stringResource(R.string.provider_catalog_load_failed)
-                                        else -> stringResource(R.string.provider_no_available_plugins)
-                                    },
-                                    summary = state.value.error?.let {
-                                        localizeProviderError(it, providerErrorTexts, unknownText)
-                                    },
-                                    showIndication = false,
-                                )
-                            }
-                        }
+                PendingRestartFloatingCardHost(
+                    visible = pendingUi.showCard,
+                    summary = pendingUi.summary,
+                    isRefreshing = pendingUi.isRefreshing,
+                    titleRes = R.plurals.provider_download_pending_title,
+                    onOneTapRefresh = pendingUi.refresh,
+                    onMeasuredHeight = { height -> pendingCardHeight = height },
+                )
+            }
+        }
+    }
+}
+
+private data class PendingRestartUiState(
+    val summary: PendingRestartSummary?,
+    val showCard: Boolean,
+    val isRefreshing: Boolean,
+    val refresh: (PendingRestartSummary) -> Unit,
+)
+
+@Composable
+private fun rememberPendingRestartUi(
+    pendingStoreState: PendingRestartStoreState,
+    installedLabels: Map<String, String>?,
+    currentScopes: Set<String>?,
+    snackbarHostState: SnackbarHostState,
+    killTargetProcesses: suspend (Collection<String>) -> Boolean,
+): PendingRestartUiState {
+    val coroutineScope = rememberCoroutineScope()
+    val noRootMessage = stringResource(R.string.toast_one_tap_refresh_no_root)
+    val summary = remember(pendingStoreState.entries, installedLabels, currentScopes) {
+        buildPendingRestartSummary(
+            entries = pendingStoreState.entries,
+            installedPackageLabels = installedLabels,
+            currentScopes = currentScopes,
+        )
+    }
+    var isRefreshing by remember { mutableStateOf(false) }
+    val latestInstalledKeys by rememberUpdatedState(installedLabels?.keys)
+    val latestKillTargetProcesses by rememberUpdatedState(killTargetProcesses)
+    val latestNoRootMessage by rememberUpdatedState(noRootMessage)
+    val refresh: (PendingRestartSummary) -> Unit = remember(coroutineScope, snackbarHostState) {
+        { targetSummary ->
+            val packages = targetSummary.refreshPackages
+            if (!isRefreshing && packages.isNotEmpty()) {
+                isRefreshing = true
+                coroutineScope.launch {
+                    val success = try {
+                        runCatching { latestKillTargetProcesses(packages) }.getOrDefault(false)
+                    } finally {
+                        isRefreshing = false
+                    }
+                    if (success) {
+                        OfficialProviderPendingRestartStore.onProcessesRestarted(
+                            restartedPackages = packages,
+                            installedPackages = latestInstalledKeys,
+                        )
                     } else {
-                        items(
-                            count = availableItems.size,
-                            key = { "download_${availableItems[it].catalog.id}" },
-                        ) { index ->
-                            val item = availableItems[index]
-                            val busy = item.catalog.id in state.value.busyPluginIds
-                            val downloadable = item.selectedRelease != null
-                            val versionText = item.selectedRelease?.versionName
-                                ?: item.catalog.versionName
-                                ?: stringResource(R.string.unknown)
-                            Card(
-                                modifier = Modifier
-                                    .padding(horizontal = 12.dp)
-                                    .padding(bottom = 12.dp)
-                                    .fillMaxWidth(),
-                            ) {
-                                ProComponent(
-                                    title = item.catalog.displayName,
-                                    summary = buildString {
-                                        append(
-                                            if (downloadable) {
-                                                stringResource(R.string.provider_status_available, versionText)
-                                            } else {
-                                                stringResource(R.string.provider_status_unavailable)
-                                            },
-                                        )
-                                        if (item.catalog.id == "salt-player") {
-                                            append("\n")
-                                            append(stringResource(R.string.provider_salt_player_upgrade_hint))
-                                        }
-                                        append("\n")
-                                        append(item.catalog.targetPackages.joinToString())
-                                    },
-                                    onClick = if (!busy && downloadable) {
-                                        { installProvider(item) }
-                                    } else {
-                                        null
-                                    },
-                                    endActions = {
-                                        Text(
-                                            text = if (busy) {
-                                                stringResource(R.string.provider_status_downloading)
-                                            } else if (!downloadable) {
-                                                stringResource(R.string.provider_status_unavailable)
-                                            } else {
-                                                stringResource(R.string.provider_action_download)
-                                            },
-                                            color = if (downloadable || busy) {
-                                                MiuixTheme.colorScheme.primary
-                                            } else {
-                                                MiuixTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                            },
-                                           fontSize = 14.sp,
-                                       )
-                                   },
-                                    enabled = !busy && downloadable,
-                                )
-                            }
-                        }
+                        snackbarHostState.showSnackbar(
+                            message = latestNoRootMessage,
+                            duration = SnackbarDuration.Custom(2000L),
+                        )
                     }
                 }
             }
         }
     }
+    return remember(summary, pendingStoreState.dismissed, isRefreshing, refresh) {
+        PendingRestartUiState(
+            summary = summary,
+            showCard = summary != null && !pendingStoreState.dismissed,
+            isRefreshing = isRefreshing,
+            refresh = refresh,
+        )
+    }
+}
 
-    OneTapRefreshHost(controller = oneTapRefresh)
+@Composable
+private fun PendingRestartSnackbarHost(
+    snackbarHostState: SnackbarHostState,
+    showPendingCard: Boolean,
+    pendingCardHeight: Dp,
+) {
+    Box(
+        modifier = Modifier.padding(
+            bottom = if (showPendingCard) pendingCardHeight else 0.dp,
+        ),
+    ) {
+        SnackbarHost(state = snackbarHostState)
+    }
+}
+
+private class LastNonNullSummaryHolder(var value: PendingRestartSummary? = null)
+
+@Composable
+private fun BoxScope.PendingRestartFloatingCardHost(
+    visible: Boolean,
+    summary: PendingRestartSummary?,
+    @PluralsRes titleRes: Int,
+    onOneTapRefresh: (PendingRestartSummary) -> Unit,
+    onMeasuredHeight: (Dp) -> Unit,
+    isRefreshing: Boolean = false,
+) {
+    // 清空条目时 summary 与 visible 同帧变空，缓存最后一次非空摘要以走完 SectionExit 退场动画。
+    val cachedSummary = remember { LastNonNullSummaryHolder() }
+    if (summary != null) {
+        cachedSummary.value = summary
+    }
+    val displaySummary = summary ?: cachedSummary.value
+    AnimatedVisibility(
+        visible = visible,
+        enter = SectionEnter,
+        exit = SectionExit,
+        modifier = Modifier.align(Alignment.BottomCenter),
+    ) {
+        if (displaySummary != null) {
+            PendingRestartFloatingCard(
+                summary = displaySummary,
+                isRefreshing = isRefreshing,
+                title = pluralStringResource(
+                    titleRes,
+                    displaySummary.addedCount,
+                    displaySummary.addedCount,
+                ),
+                onDismiss = { if (summary != null) OfficialProviderPendingRestartStore.dismiss() },
+                onOneTapRefresh = { summary?.let(onOneTapRefresh) },
+                onMeasuredHeight = onMeasuredHeight,
+            )
+        }
+    }
 }

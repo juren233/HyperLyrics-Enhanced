@@ -329,20 +329,11 @@
     <string name="provider_action_update">Update</string>
     <string name="provider_action_repair">Repair</string>
     <string name="provider_remove">Remove plugin</string>
-    <string name="provider_remove_success">Plugin removed</string>
     <string name="provider_remove_failed">Failed to remove plugin: %1$s</string>
-    <string name="provider_no_available_plugins">All available plugins are already added! Want support for another music app? Open a GitHub issue or tag @juren233 on CoolApk—your request may come true.</string>
     <string name="provider_add_success">Plugin added. Restart %1$s and SystemUI.</string>
-    <string name="provider_add_success_system_ui">Plugin added. Restart SystemUI.</string>
-    <string name="provider_update_success">Plugin updated. Restart %1$s and SystemUI.</string>
-    <string name="provider_update_success_system_ui">Plugin updated. Restart SystemUI.</string>
-    <string name="provider_repair_success">Plugin repaired. Restart %1$s and SystemUI.</string>
-    <string name="provider_repair_success_system_ui">Plugin repaired. Restart SystemUI.</string>
     <string name="provider_add_failed">Failed to add plugin: %1$s</string>
     <string name="provider_update_failed">Failed to update plugin: %1$s</string>
     <string name="provider_repair_failed">Failed to repair plugin: %1$s</string>
-    <string name="provider_change_applied">Change applied. Restart %1$s and SystemUI.</string>
-    <string name="provider_change_applied_system_ui">Change applied. Restart SystemUI.</string>
     <string name="provider_error_network">Network request failed. Check your connection and try again.</string>
     <string name="provider_error_http">The server returned HTTP %1$s (from %2$s)</string>
     <string name="provider_error_catalog_signature">Catalog signature verification failed for all sources. Your network may be hijacked or a mirror outdated; switch between Wi-Fi and mobile data, then retry.</string>
@@ -391,7 +382,47 @@
     <string name="lyricon_tile_add_plugin">Add plugins</string>
     <string name="lyricon_tile_add_plugin_summary">Download lyrics plugins</string>
     <string name="lyricon_tab_plugins">Plugins</string>
-    <string name="lyricon_tab_legacy">Standalone Provider (App)</string>
+    <string name="lyricon_tab_legacy">Standalone</string>
+    <plurals name="lyricon_pending_restart_title">
+        <item quantity="one">%d plugin change; restart to apply</item>
+        <item quantity="other">%d plugin changes; restart to apply</item>
+    </plurals>
+    <string name="provider_download_hero_overline_loading">Plugin catalog</string>
+    <string name="provider_download_hero_overline_count">Plugin catalog · %d available</string>
+    <plurals name="provider_download_hero_matched_title">
+        <item quantity="one">%d recommended plugin</item>
+        <item quantity="other">%d recommended plugins</item>
+    </plurals>
+    <string name="provider_download_hero_matched_summary">Add what you need</string>
+    <string name="provider_download_hero_neutral_title">Find what you need below</string>
+    <string name="provider_download_hero_neutral_summary">Restart processes as guided after adding</string>
+    <string name="provider_download_hero_no_permission_title">Grant permission for plugin recommendations</string>
+    <string name="provider_download_hero_no_permission_summary">You can still add plugins without it</string>
+    <string name="provider_download_hero_device_done_title">All recommended plugins added</string>
+    <string name="provider_download_hero_device_done_summary">Restart the processes listed below to apply</string>
+    <string name="provider_download_hero_all_added_title">No more plugins to add</string>
+    <string name="provider_download_hero_all_added_summary">Quite a music lover :3</string>
+    <string name="provider_download_hero_retry_note">Tap to retry</string>
+    <string name="provider_download_group_device_apps">Recommended plugins</string>
+    <string name="provider_download_group_other">Other plugins</string>
+    <string name="provider_download_group_all">All plugins</string>
+    <string name="provider_download_hint_system_media">No LSPosed scope needed; restart SystemUI to apply</string>
+    <string name="provider_download_hint_salt_player">Salt Player 12.2.0+ works without this plugin</string>
+    <string name="provider_download_action_add">Add</string>
+    <string name="provider_download_action_adding">Adding</string>
+    <string name="provider_download_action_add_all">Add all</string>
+    <string name="provider_download_action_grant_permission">Grant access</string>
+    <string name="provider_download_batch_failed">Failed to add: %1$s</string>
+    <plurals name="provider_download_pending_title">
+        <item quantity="one">%d plugin added; restart to apply</item>
+        <item quantity="other">%d plugins added; restart to apply</item>
+    </plurals>
+    <string name="provider_download_pending_scope_missing">LSPosed scope missing for music apps: %1$s</string>
+    <string name="provider_download_action_later">Later</string>
+    <string name="provider_download_all_added_card_title">Want more music apps supported?</string>
+    <string name="provider_download_all_added_card_body">Open a GitHub issue or tag @juren233 on CoolApk. Your request may come true.</string>
+    <string name="provider_download_action_github">Suggest on GitHub</string>
+    <string name="provider_download_action_coolapk">CoolApk @juren233</string>
     <string name="title_lyric_whitelist">Lyrics Whitelist</string>
 
     <!-- ———————————————————————— DynamicIslandNotificationPage ———————————————————————— -->

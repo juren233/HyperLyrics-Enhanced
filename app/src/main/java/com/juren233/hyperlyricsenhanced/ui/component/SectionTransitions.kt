@@ -3,6 +3,8 @@ package com.juren233.hyperlyricsenhanced.ui.component
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,3 +18,6 @@ import androidx.compose.ui.Alignment
 val SectionEnter: EnterTransition = fadeIn() + expandVertically(expandFrom = Alignment.Top)
 
 val SectionExit: ExitTransition = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top)
+
+/** 状态切换（磁贴开关、头卡状态、加载态与内容交叉淡入淡出）的统一过渡（300ms FastOutSlowIn）。 */
+internal fun <T> stateChangeTween() = tween<T>(durationMillis = 300, easing = FastOutSlowInEasing)
