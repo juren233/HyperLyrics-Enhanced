@@ -1152,7 +1152,6 @@
     <string name="module_update_interval_title">Auto update frequency</string>
     <string name="module_update_interval_hours">%1$d h</string>
     <string name="update_interval_custom">Custom</string>
-    <string name="update_interval_custom_selected">Custom (%1$d h)</string>
     <string name="update_interval_custom_hours">%1$d hours</string>
     <string name="update_interval_custom_title">Custom update frequency</string>
     <string name="update_interval_custom_label">Hours between checks (1–720)</string>

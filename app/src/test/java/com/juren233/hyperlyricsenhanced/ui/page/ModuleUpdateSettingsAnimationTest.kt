@@ -43,7 +43,13 @@ class ModuleUpdateSettingsAnimationTest {
     val compose = createEmptyComposeRule()
 
     /** [installedChannel]：假定装着的包属于哪个通道；和所选通道相同时才显示「立即切换至 Debug / Release 包」。 */
-    private fun show(channel: ModuleUpdateChannel, debugPreferred: Boolean, installedChannel: ModuleUpdateChannel = channel) {
+    private fun show(
+        channel: ModuleUpdateChannel,
+        debugPreferred: Boolean,
+        installedChannel: ModuleUpdateChannel = channel,
+        intervalHours: Int = ModuleUpdatePrefs.DEFAULT_INTERVAL_HOURS,
+        customIntervalMode: Boolean = false,
+    ) {
         val app = RuntimeEnvironment.getApplication()
         // 界面要取 App 文案，只有带 -PhleTestResources 运行时才有资源；平时跳过。
         assumeTrue(runCatching { app.getString(R.string.module_update_title) }.isSuccess)
@@ -52,6 +58,9 @@ class ModuleUpdateSettingsAnimationTest {
         ModuleUpdatePrefs(app).apply {
             this.channel = channel
             this.debugPreferred = debugPreferred
+            this.intervalHours = intervalHours
+            this.customIntervalMode = customIntervalMode
+            if (customIntervalMode) this.customIntervalHours = intervalHours
         }
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         activity.setContent { ThemeUtils.MiuixThemeWrapper { ModuleUpdateSettingsCard(installedChannel = installedChannel) } }
@@ -98,10 +107,36 @@ class ModuleUpdateSettingsAnimationTest {
         assertEquals(0, count(DEBUG_TITLE))
     }
 
+    @Test
+    fun `频率从自定义切回预设后自定义更新频率行要收起而不是一下消失`() {
+        show(
+            channel = ModuleUpdateChannel.STABLE,
+            debugPreferred = BuildConfig.DEBUG,
+            intervalHours = 36,
+            customIntervalMode = true,
+        )
+        assertEquals(1, count(CUSTOM_INTERVAL_TITLE))
+
+        compose.onNodeWithText(INTERVAL_TITLE).performClick()
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        compose.onAllNodesWithText(INTERVAL_24H)
+            .fetchSemanticsNodes()
+            .let { assumeTrue("下拉菜单没弹出来", it.isNotEmpty()) }
+        compose.onAllNodesWithText(INTERVAL_24H)[0].performClick()
+        compose.mainClock.advanceTimeBy(100)
+        assertEquals("动画进行中自定义更新频率这一行还应在", 1, count(CUSTOM_INTERVAL_TITLE))
+
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(0, count(CUSTOM_INTERVAL_TITLE))
+    }
+
     private companion object {
         const val MODULE_UPDATE_TITLE = "模块自动更新"
         const val CHANNEL_OFF = "不开启"
         const val INTERVAL_TITLE = "自动更新频率"
+        const val INTERVAL_24H = "24 小时"
+        const val CUSTOM_INTERVAL_TITLE = "自定义更新频率"
         const val DEBUG_TITLE = "Debug 调试包"
         const val SWITCH_TO_RELEASE = "立即切换至 Release 包"
     }

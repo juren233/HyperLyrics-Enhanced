@@ -236,12 +236,15 @@ object IslandViewHelper {
     }
 
     /**
-     * 动态长度开启时，在宽度重算前标记左右区域子树强制重新测量，
+     * 动态长度或横屏去间隙激活时，在宽度重算前标记左右区域子树强制重新测量，
      * 覆盖 triggerSystemRelayout 与系统自发 calculateBigIslandWidth 两条路径；
-     * 并把区域预测量到内容自然宽度，保证宽度计算的输入不受上一次布局宽度污染。
+     * 并把区域预测量到内容自然宽度，保证宽度计算的输入不受上一次布局宽度或刚清零内边距污染。
      */
-    internal fun forceLayoutIslandAreasIfDynamicWidth(rootView: ViewGroup): IslandNaturalWidthSnapshot<View>? {
-        if (!isDynamicWidthEnabled()) return null
+    internal fun forceLayoutIslandAreasIfDynamicWidth(
+        rootView: ViewGroup,
+        force: Boolean = false,
+    ): IslandNaturalWidthSnapshot<View>? {
+        if (!force && !isDynamicWidthEnabled() && !IslandGaplessSeam.isActive(rootView)) return null
         val left = findViewByName(rootView, "area_left")
         val right = findViewByName(rootView, "area_right")
         forceLayoutIslandAreas(rootView, left, right)
@@ -251,7 +254,7 @@ object IslandViewHelper {
     /** Reuse only the immediately preceding successful measurement, before any native calculation. */
     internal fun reuseNaturalWidthPremeasure(rootView: ViewGroup, contentChanged: Boolean): Boolean {
         val prepared = premeasureScope.take(rootView) ?: return false
-        if (!isDynamicWidthEnabled() || contentChanged) return false
+        if ((!isDynamicWidthEnabled() && !IslandGaplessSeam.isActive(rootView)) || contentChanged) return false
         val left = findViewByName(rootView, "area_left")
         val right = findViewByName(rootView, "area_right")
         val available = rootView.width.takeIf { it > 0 }
@@ -294,8 +297,8 @@ object IslandViewHelper {
      * 否则内容应用返回时的立即测量只能量到上一行宽度。
      * 开关状态在触发时实时读取，找不到宿主视图时静默返回。
      */
-    fun triggerSystemRelayoutForDescendant(view: View) {
-        if (!isDynamicWidthEnabled()) return
+    fun triggerSystemRelayoutForDescendant(view: View, ignoreDynamicWidth: Boolean = false) {
+        if (!ignoreDynamicWidth && !isDynamicWidthEnabled()) return
         var parent = view.parent
         while (parent is View) {
             if (parent is ViewGroup &&

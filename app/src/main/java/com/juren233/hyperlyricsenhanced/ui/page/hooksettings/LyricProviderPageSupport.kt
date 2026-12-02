@@ -65,7 +65,6 @@ import com.juren233.hyperlyricsenhanced.provider.auto.ProviderAutoUpdatePolicy
 import com.juren233.hyperlyricsenhanced.provider.auto.ProviderAutoUpdateScheduler
 import com.juren233.hyperlyricsenhanced.ui.component.CustomUpdateIntervalDialog
 import com.juren233.hyperlyricsenhanced.ui.component.ProComponent
-import com.juren233.hyperlyricsenhanced.ui.component.customUpdateIntervalItem
 import com.juren233.hyperlyricsenhanced.ui.component.SuperSwitchPreference
 import com.juren233.hyperlyricsenhanced.ui.component.TagComponent
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
@@ -237,17 +236,26 @@ internal class ProviderAutoUpdateChoice(
     /** 当前间隔的简短文字（如「12 小时」「36 小时」），磁贴状态里用。 */
     val currentLabel: String,
     val summary: String,
-    val select: (Int) -> Unit,
+    val isCustom: Boolean,
+    val customHours: Int,
+    val openCustomDialog: () -> Unit,
+    /** 下拉行模式（引导页）：选「自定义」切到自定义模式（生效值取 [customHours]），不直接弹窗。 */
+    val selectFromDropdown: (Int) -> Unit,
+    /** 弹出菜单模式（插件页小磁贴）：无下方独立设置行空间，选「自定义」直接弹窗。 */
+    val selectFromPopup: (Int) -> Unit,
 )
 
 /**
- * 末尾的「自定义」和模块自动更新共用同一个弹窗；选它时弹出输入框，确定后才保存。
- * 弹窗跟着调用处一起显示，所以这里顺带画出它。
+ * 末尾的「自定义」和模块自动更新共用同一个弹窗；
+ * 引导页下拉选中「自定义」时切到自定义模式，由下方展开行打开输入框；
+ * 插件页小磁贴无下方设置行空间，点选「自定义」时直接弹窗。
  */
 @Composable
 internal fun rememberProviderAutoUpdateChoice(): ProviderAutoUpdateChoice {
     val context = LocalContext.current
     var intervalHours by remember { mutableIntStateOf(ProviderAutoUpdatePolicy.intervalHours()) }
+    var customMode by remember { mutableStateOf(ProviderAutoUpdatePolicy.isCustomMode()) }
+    var customHours by remember { mutableIntStateOf(ProviderAutoUpdatePolicy.customIntervalHours()) }
     var showCustom by remember { mutableStateOf(false) }
     val presets = ProviderAutoUpdatePolicy.CHOICE_HOURS
     val apply: (Int) -> Unit = { hours ->
@@ -256,12 +264,22 @@ internal fun rememberProviderAutoUpdateChoice(): ProviderAutoUpdateChoice {
         // 立即应用调度变化（如改为不开启时取消已排任务）。
         ProviderAutoUpdateScheduler.onAppOpened(context)
     }
+    val selectPreset: (Int) -> Unit = { hours ->
+        customMode = false
+        ProviderAutoUpdatePolicy.putCustomMode(false)
+        apply(hours)
+    }
     CustomUpdateIntervalDialog(
         show = showCustom,
-        initialHours = intervalHours.takeIf(CustomUpdateInterval::isValid)
-            ?: RootConstants.DEFAULT_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS,
+        initialHours = customHours,
         onDismiss = { showCustom = false },
-        onConfirm = apply,
+        onConfirm = { hours ->
+            customHours = hours
+            ProviderAutoUpdatePolicy.putCustomIntervalHours(hours)
+            customMode = true
+            ProviderAutoUpdatePolicy.putCustomMode(true)
+            apply(hours)
+        },
     )
     val items = listOf(
         stringResource(R.string.provider_auto_update_interval_off),
@@ -270,13 +288,15 @@ internal fun rememberProviderAutoUpdateChoice(): ProviderAutoUpdateChoice {
         stringResource(R.string.provider_auto_update_interval_6h),
         stringResource(R.string.provider_auto_update_interval_12h),
         stringResource(R.string.provider_auto_update_interval_24h),
-    ) + customUpdateIntervalItem(presets, intervalHours)
-    val selectedIndex = CustomUpdateInterval.selectedIndex(presets, intervalHours)
+        stringResource(R.string.update_interval_custom),
+    )
+    val selectedIndex = CustomUpdateInterval.selectedIndex(presets, intervalHours, customMode)
+    val isCustom = CustomUpdateInterval.isCustomIndex(presets, selectedIndex)
     return ProviderAutoUpdateChoice(
         items = items,
         selectedIndex = selectedIndex,
-        currentLabel = if (CustomUpdateInterval.isCustomIndex(presets, selectedIndex)) {
-            stringResource(R.string.update_interval_custom_hours, intervalHours)
+        currentLabel = if (isCustom) {
+            stringResource(R.string.update_interval_custom_hours, customHours)
         } else {
             items[selectedIndex]
         },
@@ -287,8 +307,24 @@ internal fun rememberProviderAutoUpdateChoice(): ProviderAutoUpdateChoice {
                 R.string.provider_auto_update_summary
             },
         ),
-        select = { index ->
-            if (CustomUpdateInterval.isCustomIndex(presets, index)) showCustom = true else apply(presets[index])
+        isCustom = isCustom,
+        customHours = customHours,
+        openCustomDialog = { showCustom = true },
+        selectFromDropdown = { index ->
+            if (CustomUpdateInterval.isCustomIndex(presets, index)) {
+                customMode = true
+                ProviderAutoUpdatePolicy.putCustomMode(true)
+                apply(customHours)
+            } else {
+                selectPreset(presets[index])
+            }
+        },
+        selectFromPopup = { index ->
+            if (CustomUpdateInterval.isCustomIndex(presets, index)) {
+                showCustom = true
+            } else {
+                selectPreset(presets[index])
+            }
         },
     )
 }

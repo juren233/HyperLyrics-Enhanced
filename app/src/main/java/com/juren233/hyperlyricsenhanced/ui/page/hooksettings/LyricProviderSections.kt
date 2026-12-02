@@ -140,7 +140,7 @@ private fun LyriconQuickTiles(autoUpdate: ProviderAutoUpdateChoice, onOpenDownlo
 
 /** 「插件自动更新」小磁贴：开着时用主题色底，点按弹出间隔选项（与原下拉框同一组选项）。 */
 @Composable
-private fun AutoUpdateTile(autoUpdate: ProviderAutoUpdateChoice, modifier: Modifier) {
+internal fun AutoUpdateTile(autoUpdate: ProviderAutoUpdateChoice, modifier: Modifier) {
     var show by remember { mutableStateOf(false) }
     val on = autoUpdate.selectedIndex != 0
     Box(modifier = modifier) {
@@ -166,7 +166,7 @@ private fun AutoUpdateTile(autoUpdate: ProviderAutoUpdateChoice, modifier: Modif
                         DropdownItem(
                             text = label,
                             selected = index == autoUpdate.selectedIndex,
-                            onClick = { autoUpdate.select(index) },
+                            onClick = { autoUpdate.selectFromPopup(index) },
                         )
                     },
                 ),

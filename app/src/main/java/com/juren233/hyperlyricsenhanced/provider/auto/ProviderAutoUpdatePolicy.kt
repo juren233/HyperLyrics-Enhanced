@@ -66,6 +66,43 @@ object ProviderAutoUpdatePolicy {
         PrefsBridge.putInt(RootConstants.KEY_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS, hours)
     }
 
+    /** 是否处于「自定义」模式；未存过该键时按当前间隔是否不在预设里推导（兼容老版本升级）。 */
+    fun isCustomMode(): Boolean {
+        val prefs = PrefsBridge.getPrefs()
+        return if (prefs.contains(RootConstants.KEY_PROVIDER_AUTO_UPDATE_CUSTOM_MODE)) {
+            prefs.getBoolean(RootConstants.KEY_PROVIDER_AUTO_UPDATE_CUSTOM_MODE, false)
+        } else {
+            intervalHours() !in CHOICE_HOURS
+        }
+    }
+
+    fun putCustomMode(enabled: Boolean) {
+        PrefsBridge.putBoolean(RootConstants.KEY_PROVIDER_AUTO_UPDATE_CUSTOM_MODE, enabled)
+    }
+
+    /** 记住上次保存的自定义间隔小时数（1–720），切回预设再切回「自定义」时直接复用。 */
+    fun customIntervalHours(): Int {
+        val prefs = PrefsBridge.getPrefs()
+        if (prefs.contains(RootConstants.KEY_PROVIDER_AUTO_UPDATE_CUSTOM_HOURS)) {
+            val stored = prefs.getInt(
+                RootConstants.KEY_PROVIDER_AUTO_UPDATE_CUSTOM_HOURS,
+                0,
+            )
+            if (CustomUpdateInterval.isValid(stored)) return stored
+        }
+        val current = intervalHours()
+        return if (current !in CHOICE_HOURS) {
+            current
+        } else {
+            RootConstants.DEFAULT_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS
+        }
+    }
+
+    fun putCustomIntervalHours(hours: Int) {
+        require(CustomUpdateInterval.isValid(hours)) { "不支持的自动更新间隔: $hours" }
+        PrefsBridge.putInt(RootConstants.KEY_PROVIDER_AUTO_UPDATE_CUSTOM_HOURS, hours)
+    }
+
     /** 后台周期任务的间隔：不超过一天时固定 24 小时，自定义超过一天时按所选间隔。 */
     fun periodHours(intervalHours: Int): Long = maxOf(PERIOD_HOURS, intervalHours.toLong())
 

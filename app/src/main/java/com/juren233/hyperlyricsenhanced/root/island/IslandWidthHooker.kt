@@ -77,7 +77,7 @@ internal object IslandWidthHooker {
                     }
                 } else {
                     traceIslandPerformance("HLE.width.premeasure") {
-                        IslandViewHelper.forceLayoutIslandAreasIfDynamicWidth(contentView)
+                        IslandViewHelper.forceLayoutIslandAreasIfDynamicWidth(contentView, force = gapChanged)
                     }
                 }
                 lyricWidthCalculationActive = true

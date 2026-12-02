@@ -93,6 +93,7 @@ import com.juren233.hyperlyricsenhanced.provider.OfficialProviderItem
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderUiState
 import com.juren233.hyperlyricsenhanced.root.RootApplication
+import com.juren233.hyperlyricsenhanced.ui.component.CustomUpdateIntervalRow
 import com.juren233.hyperlyricsenhanced.ui.component.EnhancedVersionNotice
 import com.juren233.hyperlyricsenhanced.ui.component.ProComponent
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.localizeProviderError
@@ -1020,14 +1021,7 @@ private fun LyricSourceSelectionPage(
                     enter = SectionEnter,
                     exit = SectionExit,
                 ) {
-                    val autoUpdate = rememberProviderAutoUpdateChoice()
-                    OverlayDropdownPreference(
-                        title = stringResource(R.string.provider_auto_update_title),
-                        summary = autoUpdate.summary,
-                        items = autoUpdate.items,
-                        selectedIndex = autoUpdate.selectedIndex,
-                        onSelectedIndexChange = autoUpdate.select,
-                    )
+                    SetupProviderAutoUpdateSection()
                 }
             }
         }
@@ -1175,6 +1169,26 @@ private fun LyricSourceSelectionPage(
                 }
             }
         }
+    }
+}
+
+/** 引导页歌词源卡片里的「插件自动更新」：选「自定义」后在下方展开独立子项。 */
+@Composable
+internal fun SetupProviderAutoUpdateSection() {
+    Column {
+        val autoUpdate = rememberProviderAutoUpdateChoice()
+        OverlayDropdownPreference(
+            title = stringResource(R.string.provider_auto_update_title),
+            summary = autoUpdate.summary,
+            items = autoUpdate.items,
+            selectedIndex = autoUpdate.selectedIndex,
+            onSelectedIndexChange = autoUpdate.selectFromDropdown,
+        )
+        CustomUpdateIntervalRow(
+            visible = autoUpdate.isCustom,
+            hours = autoUpdate.customHours,
+            onClick = autoUpdate.openCustomDialog,
+        )
     }
 }
 

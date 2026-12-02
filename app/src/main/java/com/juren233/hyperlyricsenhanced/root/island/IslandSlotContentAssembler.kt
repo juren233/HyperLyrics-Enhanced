@@ -521,6 +521,7 @@ internal object IslandSlotContentAssembler {
                 )
                 val duration = if (previewEnabled || config.nextLineOnRight) 220L
                     else (300L * config.switchAnimRateFactor).toLong().coerceAtLeast(1L)
+                val gapBeforeMorph = IslandGaplessSeam.isActiveSlot(view)
                 val transitionResult = IslandShortLyricTransition.update(
                         view, !independentSlots, key, duration,
                         lineOverride ?: buildSlotLyricLine(view, prefs, config, isLeft = false),
@@ -529,9 +530,10 @@ internal object IslandSlotContentAssembler {
                         applySlotContent(slot, prefs, config, mode, lineOverride,
                             force = forceBind, playbackActive = playbackActive, suppressAnimation = true,
                             mediaInfo = mediaInfo)
-                        if (slot.main.isRightSide && config.dynamicWidthEnabled) {
+                        val gapChanged = IslandGaplessSeam.isActiveSlot(slot) != gapBeforeMorph
+                        if (slot.main.isRightSide && (config.dynamicWidthEnabled || gapChanged)) {
                             // Native relayout can reenter slot binding; leave the atomic commit first.
-                            slot.post { relayoutAfterDeferredContent(slot, config) }
+                            slot.post { relayoutAfterDeferredContent(slot, config, forceForGapChange = gapChanged) }
                         }
                     }
                 if (transitionResult != IslandShortLyricTransition.UpdateResult.NOT_HANDLED) {
@@ -1476,8 +1478,10 @@ internal object IslandSlotContentAssembler {
                 // not overwrite a later song/line when the native morph ends.
                 invalidate(target)
             } else {
+                val gapBefore = IslandGaplessSeam.isActiveSlot(target)
                 update(target)
-                relayoutAfterDeferredContent(target, config)
+                val gapChanged = IslandGaplessSeam.isActiveSlot(target) != gapBefore
+                relayoutAfterDeferredContent(target, config, forceForGapChange = gapChanged)
             }
         }
         // 动画速率只作用于歌词切换动画：以所选样式内置时长为 1x 缩放出/入段；
@@ -1535,9 +1539,13 @@ internal object IslandSlotContentAssembler {
      * 动态长度：延迟落地（换句动画回调、预览提升动画结束）后的第二次岛宽重算。
      * 同步内容路径不经过这里，由调用方在内容应用后自行重算一次。
      */
-    private fun relayoutAfterDeferredContent(view: View, config: IslandSlotRuntimeConfig) {
-        if (!config.dynamicWidthEnabled) return
-        IslandViewHelper.triggerSystemRelayoutForDescendant(view)
+    private fun relayoutAfterDeferredContent(
+        view: View,
+        config: IslandSlotRuntimeConfig,
+        forceForGapChange: Boolean = false,
+    ) {
+        if (!config.dynamicWidthEnabled && !forceForGapChange) return
+        IslandViewHelper.triggerSystemRelayoutForDescendant(view, ignoreDynamicWidth = forceForGapChange)
     }
 
     internal fun shouldAnimateContentUpdate(

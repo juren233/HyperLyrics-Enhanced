@@ -160,7 +160,9 @@ internal object IslandTextHookerSupport {
         val realView = callNoArgMethodResult(fakeView, "getRealView") as? ViewGroup ?: return
         IslandViewRegistry.register(realView, mediaInfo.packageName)
         val changed = IslandLyricTextInjector.restoreExistingSlotsLightweight(realView)
+        val gapBefore = IslandGaplessSeam.isActive(realView)
         IslandLyricTextInjector.refreshCurrentContent(realView)
+        val gapChanged = IslandGaplessSeam.isActive(realView) != gapBefore
         realView.visibility = View.VISIBLE
         val backgroundView = callNoArgMethodResult(realView, "getBackgroundView") as? View
         backgroundView?.visibility = View.VISIBLE
@@ -178,7 +180,7 @@ internal object IslandTextHookerSupport {
                 BaseIslandRenderer.currentPlaybackActive(),
             )
         }
-        if (changed) {
+        if (changed || gapChanged) {
             IslandHostFacade.triggerSystemRelayout(realView)
         }
         // 收起结束后原生渲染的 capsule 仍是 fake 视图：其槽位在过渡拆建后常处于空模型

@@ -15,6 +15,7 @@ import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.SystemUiScreenStateMonitor
 import com.juren233.hyperlyricsenhanced.root.island.IslandAlbumCoverStyleHooker
 import com.juren233.hyperlyricsenhanced.root.island.IslandContentUpdateCoordinator
+import com.juren233.hyperlyricsenhanced.root.island.IslandGaplessSeam
 import com.juren233.hyperlyricsenhanced.root.island.IslandHostFacade
 import com.juren233.hyperlyricsenhanced.root.island.IslandHostRetirementPolicy
 import com.juren233.hyperlyricsenhanced.root.island.IslandPureMusicGate
@@ -260,14 +261,16 @@ object BaseIslandRenderer : IslandRenderer {
                 } else {
                     IslandHostFacade.applyHostSettings(cv, prefs)
                 }
+                val gapBefore = IslandGaplessSeam.isActive(cv)
                 val contentChanged = updateContentForView(cv, lyricPkg, prefs, config)
+                val gapChanged = IslandGaplessSeam.isActive(cv) != gapBefore
                 // Also force measurement when turning dynamic width OFF: the
                 // normal width hook intentionally only invalidates while ON.
                 // Apply current content/hug options before measuring either way.
                 if (refreshWidth) {
                     IslandViewHelper.forceLayoutIslandAreas(cv)
                 }
-                if (refreshWidth || (config.dynamicWidthEnabled && contentChanged)) {
+                if (refreshWidth || gapChanged || (config.dynamicWidthEnabled && contentChanged)) {
                     IslandHostFacade.triggerSystemRelayout(cv)
                 }
                 val injected = IslandLyricTextInjector.hasInjectedLyricView(cv)
@@ -392,10 +395,12 @@ object BaseIslandRenderer : IslandRenderer {
                             dedupeKey = "ISLAND/line",
                         ) { "targetViews=${activeViews.size}, injectionChanged=$injectionChanged" }
                     }
+                    val gapBefore = IslandGaplessSeam.isActive(cv)
                     val contentChanged = updateLyricContentForView(cv, prefs, config)
+                    val gapChanged = IslandGaplessSeam.isActive(cv) != gapBefore
                     if (injectionRecovered) {
                         IslandHostFacade.triggerSystemRelayout(cv)
-                    } else if (config.dynamicWidthEnabled && contentChanged) {
+                    } else if (gapChanged || (config.dynamicWidthEnabled && contentChanged)) {
                         IslandHostFacade.triggerLyricContentRelayout(cv)
                     }
                     // 任意健康路径（重注入成功或视图本就存在）都清零暂态失败计数。
@@ -702,7 +707,9 @@ object BaseIslandRenderer : IslandRenderer {
             updateViewPosition(cv.findViewWithTag(IslandProbeUtils.LEFT_TEST_VIEW_TAG), position, isSeek = true)
             updateViewPosition(cv.findViewWithTag(IslandProbeUtils.RIGHT_TEST_VIEW_TAG), position, isSeek = true)
         }
+        val gapBefore = IslandGaplessSeam.isActive(cv)
         val changed = updateContentForView(cv, packageName, prefs, config)
+        val gapChanged = IslandGaplessSeam.isActive(cv) != gapBefore
         updateViewPosition(cv.findViewWithTag(IslandProbeUtils.LEFT_TEST_VIEW_TAG), position, isSeek = false)
         updateViewPosition(cv.findViewWithTag(IslandProbeUtils.RIGHT_TEST_VIEW_TAG), position, isSeek = false)
         if (IslandContentUpdateCoordinator.isRealContent(cv)) {
@@ -710,7 +717,7 @@ object BaseIslandRenderer : IslandRenderer {
         } else {
             IslandLyricTextInjector.freezeInjectedLyricProgress(cv, position)
         }
-        if (injected || (config.dynamicWidthEnabled && changed)) {
+        if (injected || gapChanged || (config.dynamicWidthEnabled && changed)) {
             IslandHostFacade.triggerLyricContentRelayout(cv)
         }
     }

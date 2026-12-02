@@ -1,6 +1,7 @@
 package com.juren233.hyperlyricsenhanced.ui.component
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,8 +25,11 @@ import androidx.compose.ui.unit.dp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.CustomUpdateInterval
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
 fun NumberInputDialog(
@@ -82,14 +86,31 @@ fun NumberInputDialog(
     }
 }
 
-/** 下拉末尾「自定义」那一项的文字：当前是自定义值时带上小时数，如「自定义（2 小时）」。 */
+/** 选「自定义」后在下拉下方展开的独立设置行，动效与「提前预览下一句」等子项保持一致。 */
 @Composable
-fun customUpdateIntervalItem(presets: List<Int>, hours: Int): String =
-    if (CustomUpdateInterval.selectedIndex(presets, hours) == presets.size) {
-        stringResource(R.string.update_interval_custom_selected, hours)
-    } else {
-        stringResource(R.string.update_interval_custom)
+fun CustomUpdateIntervalRow(
+    visible: Boolean,
+    hours: Int,
+    onClick: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = SectionEnter,
+        exit = SectionExit,
+    ) {
+        ArrowPreference(
+            title = stringResource(R.string.update_interval_custom_title),
+            endActions = {
+                Text(
+                    stringResource(R.string.update_interval_custom_hours, hours),
+                    fontSize = MiuixTheme.textStyles.body2.fontSize,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                )
+            },
+            onClick = onClick,
+        )
     }
+}
 
 /** 「自动更新频率」的「自定义」弹窗：模块自动更新和插件自动更新共用，按整数小时填，范围 1–720。 */
 @Composable

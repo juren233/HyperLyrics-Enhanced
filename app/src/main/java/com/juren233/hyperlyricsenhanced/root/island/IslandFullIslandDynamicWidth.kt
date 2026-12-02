@@ -29,7 +29,7 @@ internal object IslandFullIslandDynamicWidth {
         if (!IslandWidthHooker.lyricWidthCalculationActive) return result
         val prefs = HookEntry.instance?.prefs ?: return result
         val config = IslandSlotRuntimeConfig.from(prefs)
-        if (!config.dynamicWidthEnabled || !config.isFullIslandMode) return result
+        if (!config.isFullIslandMode) return result
         if (result == null || params == null || helper == null) return result
         val left = root.findViewWithTag<View>(IslandProbeUtils.LEFT_TEST_VIEW_TAG)
             as? SpaceGateRichLyricLineView ?: return result
@@ -38,6 +38,11 @@ internal object IslandFullIslandDynamicWidth {
         if (BaseIslandRenderer.isSlotReservedByNextSongPreview(root, IslandProbeUtils.LEFT_TEST_VIEW_TAG) ||
             BaseIslandRenderer.isSlotReservedByNextSongPreview(root, IslandProbeUtils.RIGHT_TEST_VIEW_TAG)
         ) return result
+        // Consume the roles actually bound to both views, including the old pair during fade-out.
+        val continuous = left.continuousSpaceGate
+        if (continuous != right.continuousSpaceGate) return result
+        val gapless = IslandGaplessSeam.isActive(left, right)
+        if (!config.dynamicWidthEnabled && !gapless) return result
         return runCatching {
             val leftArea = IslandViewHelper.findViewByName(root, "area_left") as? ViewGroup ?: return result
             val rightArea = IslandViewHelper.findViewByName(root, "area_right") as? ViewGroup ?: return result
@@ -50,7 +55,7 @@ internal object IslandFullIslandDynamicWidth {
             val values = api.getters.map { it.invoke(result) as Int }.toMutableList()
             // A preview promotion may temporarily reserve an incoming width. It is not
             // a new maximum capacity; preserve the last native limit until landing.
-            if (!left.isNextLinePromotionRunning && !right.isNextLinePromotionRunning) {
+            if (config.dynamicWidthEnabled && !left.isNextLinePromotionRunning && !right.isNextLinePromotionRunning) {
                 IslandShortLyricLayout.updateCapacity(right, config,
                     IslandFullIslandWidthPolicy.contentCapacity(values[2], rightArea.measuredWidth, right.measuredWidth))
             }
@@ -58,14 +63,15 @@ internal object IslandFullIslandDynamicWidth {
                 loggedHit = true
                 HookLogger.d("IslandFullWidth", "first calculation pad=$pad full=${left.continuousSpaceGate}/${right.continuousSpaceGate}")
             }
-            // Consume the roles actually bound to both views, including the old pair during fade-out.
-            val continuous = left.continuousSpaceGate
-            if (continuous != right.continuousSpaceGate) return result
             // The next line previewed on the right half occupies its own width; keep the band.
-            if (continuous && config.nextLineOnRight) return result
+            val shrinkToContent = config.dynamicWidthEnabled && !(continuous && config.nextLineOnRight)
+            if (!shrinkToContent && !gapless) return result
             val leftDemand: Int
             val rightDemand: Int
-            if (continuous) {
+            if (!shrinkToContent) {
+                leftDemand = leftArea.measuredWidth
+                rightDemand = rightArea.measuredWidth
+            } else if (continuous) {
                 // 换句淡出期间按即将落地的行计算，岛宽与换句动画同时变化。
                 val line = right.widthDemandLine ?: return result
                 val side = IslandFullIslandWidthPolicy.continuousSide(
@@ -85,7 +91,7 @@ internal object IslandFullIslandDynamicWidth {
                     right.measuredWidth, right.measureIndependentContentWidth(rightLine))
             }
             // Gapless seam: the cutout spacer is GONE, so no middle width is reserved.
-            val fixedOverride = if (continuous && !left.seamOcclusion) 0 else null
+            val fixedOverride = if (gapless) 0 else null
             val screenWidth = IslandReflect.noArgMethod(
                 params.javaClass,
                 IslandDynamicLimitProfile.SCREEN_WIDTH_GETTER,
@@ -93,8 +99,17 @@ internal object IslandFullIslandDynamicWidth {
             val floor = IslandDynamicLimitProfile.readIslandHeight(helper) +
                 (2 * root.resources.displayMetrics.density).toInt()
             val original = Geometry(values[0], values[1], values[2], values[3])
-            val target = IslandFullIslandWidthPolicy.shrink(original, leftDemand, rightDemand,
-                screenWidth, floor, pad, fixedOverride)
+            val target = IslandFullIslandWidthPolicy.shrink(
+                original = original,
+                leftDemand = leftDemand,
+                rightDemand = rightDemand,
+                screenWidth = screenWidth,
+                minWidth = floor,
+                pad = pad,
+                fixedOverride = fixedOverride,
+                maxLeft = leftArea.measuredWidth.takeIf { gapless },
+                maxRight = rightArea.measuredWidth.takeIf { gapless },
+            )
             if (target == original) return result
             values[0] = target.width
             values[1] = target.left
@@ -103,7 +118,8 @@ internal object IslandFullIslandDynamicWidth {
             // Retain the native HasSmallIsland alternative, as the existing unlock hooks do.
             if (BuildConfig.DEBUG) HookLogger.d("IslandFullWidth",
                 "${if (continuous) "continuous" else "independent"} pad=$pad gapless=${fixedOverride != null} " +
-                    "demand=$leftDemand/$rightDemand capacity=$original final=$target")
+                    "dynamic=${config.dynamicWidthEnabled} demand=$leftDemand/$rightDemand " +
+                    "capacity=$original final=$target")
             api.constructor.newInstance(*values.toTypedArray())
         }.onFailure {
             if (BuildConfig.DEBUG) HookLogger.w("IslandFullWidth", "measure failed: ${it.javaClass.simpleName}")

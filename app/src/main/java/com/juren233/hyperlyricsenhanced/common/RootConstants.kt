@@ -137,6 +137,8 @@ object RootConstants {
 
     /** 打开 App 时的检查节流间隔（小时）。0=不开启，24=仅后台 24 小时周期。 */
     const val KEY_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS = "key_provider_auto_update_interval_hours"
+    const val KEY_PROVIDER_AUTO_UPDATE_CUSTOM_MODE = "key_provider_auto_update_custom_mode"
+    const val KEY_PROVIDER_AUTO_UPDATE_CUSTOM_HOURS = "key_provider_auto_update_custom_hours"
     const val DEFAULT_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS = 6
 
     /** 已废弃的布尔开关，仅用于一次性迁移到间隔偏好。 */

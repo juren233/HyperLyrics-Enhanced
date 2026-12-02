@@ -1142,7 +1142,6 @@
     <string name="module_update_interval_title">自动更新频率</string>
     <string name="module_update_interval_hours">%1$d 小时</string>
     <string name="update_interval_custom">自定义</string>
-    <string name="update_interval_custom_selected">自定义（%1$d 小时）</string>
     <string name="update_interval_custom_hours">%1$d 小时</string>
     <string name="update_interval_custom_title">自定义更新频率</string>
     <string name="update_interval_custom_label">间隔小时数（1–720）</string>
