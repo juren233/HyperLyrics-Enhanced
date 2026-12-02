@@ -28,7 +28,49 @@ internal object ProviderBaselinePack {
     @Volatile
     private var cached: Pair<String, VerifiedProviderPack?>? = null
 
+    internal data class BaselineSnapshot(
+        val manifest: ProviderPackManifest? = null,
+        val present: Boolean = manifest != null,
+    ) {
+        companion object {
+            val ABSENT = BaselineSnapshot()
+        }
+    }
+
     fun assetEntry(pluginId: String): String = "$ASSET_PREFIX$pluginId.hlp"
+
+    /** [snapshot] 查过的「APK 里有没有这个基线条目」，与 [cached] 同一个键。 */
+    @Volatile
+    private var presence: Pair<String, Boolean>? = null
+
+    /**
+     * 同步读取基线包存在性与已缓存清单：已在内存缓存时直接返回缓存结果。
+     * 未缓存时，只有 [checkArchive] 为 true 才打开 APK 检查 [assetEntry] 条目是否存在
+     * （不读取内容也不验签），结果按 APK 与版本缓存；为 false 时不碰磁盘，只返回内存里已有的结果。
+     */
+    fun snapshot(context: Context, pluginId: String, checkArchive: Boolean = true): BaselineSnapshot =
+        context.applicationInfo?.sourceDir?.let { apkPath -> snapshot(apkPath, pluginId, checkArchive) }
+            ?: BaselineSnapshot.ABSENT
+
+    fun snapshot(apkPath: String, pluginId: String, checkArchive: Boolean = true): BaselineSnapshot {
+        val key = "$apkPath|$pluginId|${BuildConfig.VERSION_CODE}"
+        cached?.let { (cachedKey, value) ->
+            if (cachedKey == key) {
+                return BaselineSnapshot(manifest = value?.manifest, present = value != null)
+            }
+        }
+        presence?.let { (cachedKey, exists) ->
+            if (cachedKey == key) return BaselineSnapshot(manifest = null, present = exists)
+        }
+        if (!checkArchive) return BaselineSnapshot.ABSENT
+        val exists = runCatching {
+            ZipFile(apkPath).use { apk ->
+                apk.getEntry(assetEntry(pluginId)) != null
+            }
+        }.getOrDefault(false)
+        presence = key to exists
+        return BaselineSnapshot(manifest = null, present = exists)
+    }
 
     fun verified(context: Context, pluginId: String): VerifiedProviderPack? =
         verified(context.applicationInfo.sourceDir, pluginId)

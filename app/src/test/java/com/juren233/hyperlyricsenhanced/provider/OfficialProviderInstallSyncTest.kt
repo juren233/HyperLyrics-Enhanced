@@ -19,12 +19,20 @@ class OfficialProviderInstallSyncTest {
         enabled: Boolean = true,
         versionName: String? = installed.takeIf { it > 0 }?.toString(),
         release: Int? = null,
+        needsRepair: Boolean = false,
+        restartPending: Boolean = false,
+        loadedVersionCode: Int = 0,
+        displayVersionName: String? = versionName,
     ) = OfficialProviderItem(
         catalog = ProviderCatalogEntry(id = id, displayName = id, targetPackages = listOf("pkg.$id"), available = release != null),
         installedVersionCode = installed,
         installedVersionName = versionName,
         enabled = enabled,
+        needsRepair = needsRepair,
         selectedRelease = release?.let { ProviderCatalogRelease(it, it.toString(), "https://x/$id-$it.hlp", "00") },
+        restartPending = restartPending,
+        loadedVersionCode = loadedVersionCode,
+        displayVersionName = displayVersionName,
     )
 
     @Test
@@ -78,5 +86,58 @@ class OfficialProviderInstallSyncTest {
         val merged = OfficialProviderInstallSync.catalogList(shown, local = listOf(item("b", 2)))
         assertTrue(merged.single().installed)
         assertEquals(2, merged.single().selectedRelease?.versionCode)
+    }
+
+    @Test
+    fun unknownVersionSnapshotMergesRealVersionFromLocalLoad() {
+        val snapshot = listOf(item("applemusic", installed = 0, enabled = true, versionName = null))
+        val local = listOf(item("applemusic", installed = 39, enabled = true, versionName = "1.0.38"))
+        val merged = OfficialProviderInstallSync.installedList(snapshot, local).single()
+        assertEquals(39, merged.installedVersionCode)
+        assertEquals("1.0.38", merged.installedVersionName)
+        assertEquals("1.0.38", merged.displayVersionName)
+        assertTrue(merged.enabled)
+    }
+
+    @Test
+    fun snapshotMissingVersionNameGetsFilledEvenWhenVersionCodeMatches() {
+        val snapshot = listOf(item("netease", installed = 29, enabled = true, versionName = null))
+        val local = listOf(item("netease", installed = 29, enabled = true, versionName = "1.0.28"))
+        val merged = OfficialProviderInstallSync.installedList(snapshot, local).single()
+        assertEquals("1.0.28", merged.installedVersionName)
+        assertEquals("1.0.28", merged.displayVersionName)
+    }
+
+    @Test
+    fun mergeUpdatesNeedsRepairAndEnabledWhileKeepingRemoteAndRestartState() {
+        val shown = listOf(
+            item(
+                id = "netease",
+                installed = 29,
+                enabled = true,
+                versionName = "1.0.28",
+                release = 30,
+                needsRepair = false,
+                restartPending = true,
+                loadedVersionCode = 28,
+                displayVersionName = "1.0.27",
+            ),
+        )
+        val local = listOf(
+            item(
+                id = "netease",
+                installed = 29,
+                enabled = false,
+                versionName = "1.0.28",
+                needsRepair = true,
+            ),
+        )
+        val merged = OfficialProviderInstallSync.installedList(shown, local).single()
+        assertEquals(false, merged.enabled)
+        assertTrue(merged.needsRepair)
+        assertTrue(merged.restartPending)
+        assertEquals(30, merged.selectedRelease?.versionCode)
+        assertEquals(28, merged.loadedVersionCode)
+        assertEquals("1.0.27", merged.displayVersionName)
     }
 }

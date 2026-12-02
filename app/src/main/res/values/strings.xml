@@ -305,6 +305,7 @@
     <string name="provider_status_update_available">可更新至 v%1$s</string>
     <string name="provider_status_installed_enabled">版本号 v%1$s</string>
     <string name="provider_status_installed_disabled">未启用 · 版本号 v%1$s</string>
+    <string name="provider_status_disabled">未启用</string>
     <string name="provider_status_available">可下载 v%1$s</string>
     <string name="provider_status_unavailable">暂不可用</string>
     <string name="provider_status_needs_repair">需修复 · 文件缺失或损坏 (v%1$s)</string>

@@ -137,6 +137,27 @@ object OfficialProviderRepository {
     }
 
     /**
+     * 同步返回内存状态里的已安装/内置插件快照，供页面首帧直接渲染。
+     *
+     * 只读 [PrefsBridge] 内存偏好与 [OfficialProviderCatalog.definitions]，并通过
+     * [ProviderBaselinePack.snapshot] 判断内置基线包是否存在；不读 `.hlp` 文件、
+     * 不走 `xposedService`、不验签。拿不到真实版本号时保持 0 / null，等后台补齐。
+     * 已有安装记录时插件本来就会出现在列表里，基线只用内存里已有的结果，不在主线程打开 APK；
+     * 只有没有安装记录、要靠基线判断「内置插件在不在」时才检查 APK 条目。
+     */
+    fun peekInstalledItems(context: Context): List<OfficialProviderItem> =
+        resolveLocalInstalledItems(
+            readBaseline = { pluginId, installedVersionCode ->
+                ProviderBaselinePack.snapshot(
+                    context = context,
+                    pluginId = pluginId,
+                    checkArchive = installedVersionCode <= 0,
+                )
+            },
+            readInstalledManifest = null,
+        )
+
+    /**
      * Returns the official packs that are already installed locally.
      *
      * This intentionally does not touch the network. The main Provider page can
@@ -145,63 +166,87 @@ object OfficialProviderRepository {
      */
     suspend fun loadInstalledItems(context: Context): List<OfficialProviderItem> =
         withContext(ModuleDispatchers.IO) {
-            OfficialProviderCatalog.definitions.mapNotNull { definition ->
-                val installedVersionCode = PrefsBridge.getInt(
-                    OfficialProviderCatalog.installedVersionKey(definition.id),
-                    0,
-                )
-                // Apple Music 的基线包随主程序内置，没有安装记录也应出现在插件列表里；
-                // 用户显式移除后不再回退到基线。
-                val baselineManifest = if (
-                    definition.id == OfficialProviderCatalog.APPLE_MUSIC_PLUGIN_ID &&
-                    !PrefsBridge.getBoolean(OfficialProviderCatalog.removedKey(definition.id), false)
-                ) {
-                    ProviderBaselinePack.manifest(context, definition.id)
-                } else {
-                    null
-                }
-                val effectiveVersionCode = ProviderLoadedVersion.effectiveVersionCode(
-                    installedVersionCode = installedVersionCode,
-                    baselineVersionCode = baselineManifest?.versionCode ?: 0,
-                )
-                if (effectiveVersionCode <= 0) return@mapNotNull null
-
-                val installedManifest = if (installedVersionCode > 0) {
+            resolveLocalInstalledItems(
+                readBaseline = { pluginId, _ ->
+                    val manifest = ProviderBaselinePack.manifest(context, pluginId)
+                    ProviderBaselinePack.BaselineSnapshot(
+                        manifest = manifest,
+                        present = manifest != null,
+                    )
+                },
+                readInstalledManifest = { pluginId, versionCode ->
                     OfficialProviderInstaller.readInstalledManifest(
                         context = context,
-                        pluginId = definition.id,
-                        versionCode = installedVersionCode,
+                        pluginId = pluginId,
+                        versionCode = versionCode,
                     )
-                } else {
-                    null
-                }
-                val versionNameKey = OfficialProviderCatalog.installedVersionNameKey(definition.id)
-                val storedVersionName = PrefsBridge.getString(versionNameKey)
-                val installedVersionName = ProviderLoadedVersion.effectiveVersionName(
-                    installedVersionCode = installedVersionCode,
-                    installedVersionName = installedManifest?.versionName
-                        ?: baselineManifest?.versionName
-                        ?: storedVersionName,
-                    baselineVersionCode = baselineManifest?.versionCode ?: 0,
-                    baselineVersionName = baselineManifest?.versionName,
-                )
+                },
+            )
+        }
 
-                OfficialProviderItem(
-                    catalog = ProviderCatalogEntry(
-                        id = definition.id,
-                        displayName = definition.displayName,
-                        targetPackages = definition.targetPackages.toList(),
-                        available = false,
-                    ),
-                    installedVersionCode = effectiveVersionCode,
-                    installedVersionName = installedVersionName,
-                    enabled = PrefsBridge.getBoolean(
-                        OfficialProviderCatalog.enabledKey(definition.id),
-                        definition.id == OfficialProviderCatalog.APPLE_MUSIC_PLUGIN_ID,
-                    ),
-                    needsRepair = installedVersionCode > 0 && installedManifest == null,
-                )
+    private fun resolveLocalInstalledItems(
+        readBaseline: (pluginId: String, installedVersionCode: Int) -> ProviderBaselinePack.BaselineSnapshot,
+        readInstalledManifest: ((pluginId: String, versionCode: Int) -> ProviderPackManifest?)?,
+    ): List<OfficialProviderItem> =
+        OfficialProviderCatalog.definitions.mapNotNull { definition ->
+            val installedVersionCode = PrefsBridge.getInt(
+                OfficialProviderCatalog.installedVersionKey(definition.id),
+                0,
+            )
+            // Apple Music 的基线包随主程序内置，没有安装记录也应出现在插件列表里；
+            // 用户显式移除后不再回退到基线。
+            val baseline = if (
+                definition.id == OfficialProviderCatalog.APPLE_MUSIC_PLUGIN_ID &&
+                !PrefsBridge.getBoolean(OfficialProviderCatalog.removedKey(definition.id), false)
+            ) {
+                readBaseline(definition.id, installedVersionCode)
+            } else {
+                ProviderBaselinePack.BaselineSnapshot.ABSENT
             }
+            val baselineManifest = baseline.manifest
+            val effectiveVersionCode = ProviderLoadedVersion.effectiveVersionCode(
+                installedVersionCode = installedVersionCode,
+                baselineVersionCode = baselineManifest?.versionCode ?: 0,
+            )
+            if (effectiveVersionCode <= 0 && !baseline.present) return@mapNotNull null
+
+            val installedManifest = if (installedVersionCode > 0 && readInstalledManifest != null) {
+                readInstalledManifest(definition.id, installedVersionCode)
+            } else {
+                null
+            }
+            val versionNameKey = OfficialProviderCatalog.installedVersionNameKey(definition.id)
+            val storedVersionName = if (installedVersionCode > 0) {
+                PrefsBridge.getString(versionNameKey)
+            } else {
+                null
+            }
+            val installedVersionName = ProviderLoadedVersion.effectiveVersionName(
+                installedVersionCode = installedVersionCode,
+                installedVersionName = installedManifest?.versionName
+                    ?: storedVersionName
+                    ?: baselineManifest?.versionName,
+                baselineVersionCode = baselineManifest?.versionCode ?: 0,
+                baselineVersionName = baselineManifest?.versionName,
+            )
+
+            OfficialProviderItem(
+                catalog = ProviderCatalogEntry(
+                    id = definition.id,
+                    displayName = definition.displayName,
+                    targetPackages = definition.targetPackages.toList(),
+                    available = false,
+                ),
+                installedVersionCode = effectiveVersionCode,
+                installedVersionName = installedVersionName,
+                enabled = PrefsBridge.getBoolean(
+                    OfficialProviderCatalog.enabledKey(definition.id),
+                    definition.id == OfficialProviderCatalog.APPLE_MUSIC_PLUGIN_ID,
+                ),
+                needsRepair = installedVersionCode > 0 &&
+                    readInstalledManifest != null &&
+                    installedManifest == null,
+            )
         }
 
     /**
