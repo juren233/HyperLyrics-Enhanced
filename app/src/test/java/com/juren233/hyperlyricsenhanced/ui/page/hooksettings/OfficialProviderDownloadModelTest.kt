@@ -15,6 +15,7 @@ import com.juren233.hyperlyricsenhanced.provider.ProviderCatalogRelease
 import com.juren233.hyperlyricsenhanced.provider.ProviderPackManifest
 import com.juren233.hyperlyricsenhanced.ui.component.HeroTone
 import com.juren233.hyperlyricsenhanced.ui.page.main.OneTapRefreshSelectionPolicy
+import com.juren233.hyperlyricsenhanced.ui.page.setupProviderAddSuccessMessage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -295,7 +296,7 @@ class OfficialProviderDownloadModelTest {
     }
 
     @Test
-    fun `pending summary lists system ui and installed non-system target apps only`() {
+    fun `pending summary lists installed non-system music apps only and ignores systemMediaRuntime`() {
         val summary = requireNotNull(
             buildPendingRestartSummary(
                 addedPlugins = listOf(item("qishui"), item("qqmusic")),
@@ -308,10 +309,9 @@ class OfficialProviderDownloadModelTest {
             ),
         )
 
-        assertEquals(2, summary.addedCount)
+        assertEquals(1, summary.addedCount)
         assertEquals(
             listOf(
-                PendingProcessTarget(OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE, null, isSystemUi = true),
                 PendingProcessTarget("com.tencent.qqmusic", "QQ音乐"),
                 PendingProcessTarget("com.miui.player", "小米音乐"),
             ),
@@ -319,11 +319,28 @@ class OfficialProviderDownloadModelTest {
         )
         assertEquals(
             listOf(
-                OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE,
                 "com.tencent.qqmusic",
                 "com.miui.player",
             ),
             summary.refreshPackages,
+        )
+    }
+
+    @Test
+    fun `pending summary returns null when no process requires restart`() {
+        assertNull(
+            buildPendingRestartSummary(
+                addedPlugins = listOf(item("qishui")),
+                installedPackageLabels = mapOf("com.luna.music" to "汽水音乐"),
+                currentScopes = emptySet(),
+            ),
+        )
+        assertNull(
+            buildPendingRestartSummary(
+                addedPlugins = listOf(item("qqmusic")),
+                installedPackageLabels = mapOf("com.netease.cloudmusic" to "网易云音乐"),
+                currentScopes = emptySet(),
+            ),
         )
     }
 
@@ -437,35 +454,54 @@ class OfficialProviderDownloadModelTest {
     }
 
     @Test
-    fun `pending restart store onProcessesRestarted respects system ui, systemMediaRuntime, and partial restarts`() {
+    fun `pending restart store record ignores systemMediaRuntime and keeps dismissed state`() {
+        OfficialProviderPendingRestartStore.record(item("qishui"), requiresScope = true)
+        assertTrue(OfficialProviderPendingRestartStore.state.value.entries.isEmpty())
+
+        OfficialProviderPendingRestartStore.record(item("netease"), requiresScope = true)
+        OfficialProviderPendingRestartStore.dismiss()
+        OfficialProviderPendingRestartStore.record(item("qishui"), requiresScope = true)
+
+        val state = OfficialProviderPendingRestartStore.state.value
+        assertEquals(listOf("netease"), state.entries.map { it.pluginId })
+        assertTrue(state.dismissed)
+    }
+
+    @Test
+    fun `pending restart store onProcessesRestarted clears matching music apps without system ui and keeps partial restarts`() {
         val installed = setOf("com.tencent.qqmusic", "com.miui.player", "com.luna.music")
         OfficialProviderPendingRestartStore.record(item("qishui"), requiresScope = true)
         OfficialProviderPendingRestartStore.record(item("qqmusic"), requiresScope = true)
         OfficialProviderPendingRestartStore.dismiss()
+        assertEquals(listOf("qqmusic"), OfficialProviderPendingRestartStore.state.value.entries.map { it.pluginId })
 
-        // 系统界面未重启时保持现有条目不变。
+        // 仅重启系统界面时，音乐 App 插件仍需重启对应音乐 App，保留条目。
         OfficialProviderPendingRestartStore.onProcessesRestarted(
-            restartedPackages = listOf("com.tencent.qqmusic", "com.miui.player"),
-            installedPackages = installed,
-        )
-        assertEquals(listOf("qishui", "qqmusic"), OfficialProviderPendingRestartStore.state.value.entries.map { it.pluginId })
-        assertTrue(OfficialProviderPendingRestartStore.state.value.dismissed)
-
-        // 重启系统界面 + 部分音乐 App：systemMediaRuntime 插件直接移出，未全部重启的普通插件保留。
-        OfficialProviderPendingRestartStore.onProcessesRestarted(
-            restartedPackages = listOf(OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE, "com.tencent.qqmusic"),
+            restartedPackages = listOf(OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE),
             installedPackages = installed,
         )
         assertEquals(listOf("qqmusic"), OfficialProviderPendingRestartStore.state.value.entries.map { it.pluginId })
         assertTrue(OfficialProviderPendingRestartStore.state.value.dismissed)
 
-        // 补齐全部已安装的音乐 App 并重启系统界面：全部移空并重置 dismissed。
+        // 仅重启部分已安装音乐 App：保留条目。
         OfficialProviderPendingRestartStore.onProcessesRestarted(
-            restartedPackages = listOf(
-                OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE,
-                "com.tencent.qqmusic",
-                "com.miui.player",
-            ),
+            restartedPackages = listOf("com.tencent.qqmusic"),
+            installedPackages = installed,
+        )
+        assertEquals(listOf("qqmusic"), OfficialProviderPendingRestartStore.state.value.entries.map { it.pluginId })
+        assertTrue(OfficialProviderPendingRestartStore.state.value.dismissed)
+
+        // 仅重启余下另一半音乐 App（未在同一次重启里覆盖全部已装目标）：不做跨多次重启累计，仍保留。
+        OfficialProviderPendingRestartStore.onProcessesRestarted(
+            restartedPackages = listOf("com.miui.player"),
+            installedPackages = installed,
+        )
+        assertEquals(listOf("qqmusic"), OfficialProviderPendingRestartStore.state.value.entries.map { it.pluginId })
+        assertTrue(OfficialProviderPendingRestartStore.state.value.dismissed)
+
+        // 单次重启覆盖全部已安装的音乐 App（无需重启系统界面）：移空并重置 dismissed。
+        OfficialProviderPendingRestartStore.onProcessesRestarted(
+            restartedPackages = listOf("com.tencent.qqmusic", "com.miui.player"),
             installedPackages = installed,
         )
         assertTrue(OfficialProviderPendingRestartStore.state.value.entries.isEmpty())
@@ -473,7 +509,8 @@ class OfficialProviderDownloadModelTest {
     }
 
     @Test
-    fun `pending restart store onProcessesRestarted clears normal plugins when installedPackages is null`() {
+    fun `pending restart store onProcessesRestarted with null installedPackages keeps normal plugins on system ui only`() {
+        OfficialProviderPendingRestartStore.record(item("qishui"), requiresScope = true)
         OfficialProviderPendingRestartStore.record(item("netease"), requiresScope = true)
         OfficialProviderPendingRestartStore.dismiss()
 
@@ -482,6 +519,35 @@ class OfficialProviderDownloadModelTest {
             installedPackages = null,
         )
 
+        assertEquals(listOf("netease"), OfficialProviderPendingRestartStore.state.value.entries.map { it.pluginId })
+        assertTrue(OfficialProviderPendingRestartStore.state.value.dismissed)
+    }
+
+    @Test
+    fun `pending restart store onProcessesRestarted with null installedPackages requires all non-system targetPackages in one restart`() {
+        OfficialProviderPendingRestartStore.record(item("netease"), requiresScope = true)
+        OfficialProviderPendingRestartStore.dismiss()
+
+        // 只覆盖部分非系统目标包，且两次分别重启也不累计，仍保留。
+        OfficialProviderPendingRestartStore.onProcessesRestarted(
+            restartedPackages = listOf("com.netease.cloudmusic"),
+            installedPackages = null,
+        )
+        assertEquals(listOf("netease"), OfficialProviderPendingRestartStore.state.value.entries.map { it.pluginId })
+        assertTrue(OfficialProviderPendingRestartStore.state.value.dismissed)
+
+        OfficialProviderPendingRestartStore.onProcessesRestarted(
+            restartedPackages = listOf("com.hihonor.cloudmusic"),
+            installedPackages = null,
+        )
+        assertEquals(listOf("netease"), OfficialProviderPendingRestartStore.state.value.entries.map { it.pluginId })
+        assertTrue(OfficialProviderPendingRestartStore.state.value.dismissed)
+
+        // 单次重启覆盖全部非系统目标包（不含系统界面）：清除并重置 dismissed。
+        OfficialProviderPendingRestartStore.onProcessesRestarted(
+            restartedPackages = listOf("com.netease.cloudmusic", "com.hihonor.cloudmusic"),
+            installedPackages = null,
+        )
         assertTrue(OfficialProviderPendingRestartStore.state.value.entries.isEmpty())
         assertFalse(OfficialProviderPendingRestartStore.state.value.dismissed)
     }
@@ -494,8 +560,8 @@ class OfficialProviderDownloadModelTest {
             "com.netease.cloudmusic" to "网易云音乐",
             "com.tencent.qqmusic" to "QQ音乐",
         )
-        // 停用或移除（requiresScope = false）：即使 currentScopes 为空也绝不提示缺少 LSPosed 作用域。
-        val disableOnly = requireNotNull(
+        // requiresScope = false：即使 currentScopes 为空也不提示缺少 LSPosed 作用域。
+        val withoutScopeCheck = requireNotNull(
             buildPendingRestartSummary(
                 entries = listOf(
                     PendingRestartEntry("netease", listOf("com.netease.cloudmusic"), requiresScope = false),
@@ -504,12 +570,9 @@ class OfficialProviderDownloadModelTest {
                 currentScopes = setOf("com.android.systemui"),
             ),
         )
-        assertEquals(1, disableOnly.addedCount)
-        assertEquals(
-            listOf(OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE, "com.netease.cloudmusic"),
-            disableOnly.refreshPackages,
-        )
-        assertTrue(disableOnly.missingScopeLabels.isEmpty())
+        assertEquals(1, withoutScopeCheck.addedCount)
+        assertEquals(listOf("com.netease.cloudmusic"), withoutScopeCheck.refreshPackages)
+        assertTrue(withoutScopeCheck.missingScopeLabels.isEmpty())
 
         // 混合条目：进程列表包含两者已装 App，作用域校验仅针对 requiresScope = true 的条目。
         val mixed = requireNotNull(
@@ -525,7 +588,6 @@ class OfficialProviderDownloadModelTest {
         assertEquals(2, mixed.addedCount)
         assertEquals(
             listOf(
-                OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE,
                 "com.netease.cloudmusic",
                 "com.tencent.qqmusic",
             ),
@@ -535,8 +597,8 @@ class OfficialProviderDownloadModelTest {
     }
 
     @Test
-    fun `buildPendingRestartSummary refreshPackages falls back to non-system targetPackages when app list unreadable`() {
-        val systemMediaOnly = requireNotNull(
+    fun `buildPendingRestartSummary falls back to deduplicated display labels and non-system targetPackages when app list unreadable`() {
+        assertNull(
             buildPendingRestartSummary(
                 entries = listOf(
                     PendingRestartEntry("qishui", listOf("com.luna.music"), requiresScope = true),
@@ -545,12 +607,38 @@ class OfficialProviderDownloadModelTest {
                 currentScopes = emptySet(),
             ),
         )
-        assertEquals(
-            listOf(OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE),
-            systemMediaOnly.refreshPackages,
+
+        val qqSummary = requireNotNull(
+            buildPendingRestartSummary(
+                entries = listOf(
+                    PendingRestartEntry(
+                        "qqmusic",
+                        OfficialProviderCatalog.definitionForId("qqmusic")!!.targetPackages.toList(),
+                        requiresScope = true,
+                    ),
+                ),
+                installedPackageLabels = null,
+                currentScopes = emptySet(),
+            ),
         )
-        assertEquals(1, systemMediaOnly.processTargets.size)
-        assertTrue(systemMediaOnly.missingScopeLabels.isEmpty())
+        assertEquals(
+            listOf(
+                PendingProcessTarget("com.tencent.qqmusic", "QQ音乐"),
+                PendingProcessTarget("com.tencent.qqmusicpad", "QQ音乐HD"),
+                PendingProcessTarget("com.miui.player", "小米音乐"),
+                PendingProcessTarget("com.tencent.freemusic", "QQ音乐简洁版"),
+            ),
+            qqSummary.processTargets,
+        )
+        assertEquals(
+            listOf(
+                "com.tencent.qqmusic",
+                "com.tencent.qqmusicpad",
+                "com.miui.player",
+                "com.tencent.freemusic",
+            ),
+            qqSummary.refreshPackages,
+        )
 
         val normalPlugins = requireNotNull(
             buildPendingRestartSummary(
@@ -577,16 +665,69 @@ class OfficialProviderDownloadModelTest {
                 currentScopes = emptySet(),
             ),
         )
+        assertEquals(2, normalPlugins.addedCount)
         assertEquals(
             listOf(
-                OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE,
                 "com.netease.cloudmusic",
                 "com.hihonor.cloudmusic",
                 "com.tencent.qqmusic",
             ),
             normalPlugins.refreshPackages,
         )
-        assertEquals(1, normalPlugins.processTargets.size)
+        assertEquals(
+            listOf(
+                PendingProcessTarget("com.netease.cloudmusic", "网易云音乐"),
+                PendingProcessTarget("com.tencent.qqmusic", "com.tencent.qqmusic"),
+            ),
+            normalPlugins.processTargets,
+        )
         assertTrue(normalPlugins.missingScopeLabels.isEmpty())
+    }
+
+    @Test
+    fun `setup add success message skips restart prompt for systemMediaRuntime`() {
+        assertEquals(
+            "插件已添加，已自动生效",
+            setupProviderAddSuccessMessage(
+                item = item("qishui"),
+                restartFormat = "插件已添加，请重启%1\$s",
+                autoApplyMessage = "插件已添加，已自动生效",
+            ),
+        )
+        assertEquals(
+            "插件已添加，请重启网易云音乐",
+            setupProviderAddSuccessMessage(
+                item = item("netease"),
+                restartFormat = "插件已添加，请重启%1\$s",
+                autoApplyMessage = "插件已添加，已自动生效",
+            ),
+        )
+    }
+
+    @Test
+    fun `device done hero state propagates hasPendingRestart flag`() {
+        val available = listOf(item("netease"))
+        val partition = partitionDownloadProviders(available, setOf("com.luna.music"))
+        val idle = OfficialProviderUiState(items = available, isLoading = false)
+
+        val pendingHero = resolveDownloadHeroState(
+            uiState = idle,
+            availableItems = available,
+            partition = partition,
+            hasSessionAddedPlugins = true,
+            hasPendingRestart = true,
+        )
+        assertEquals(DownloadHeroKind.DeviceDone, pendingHero.kind)
+        assertTrue(pendingHero.hasPendingRestart)
+
+        val appliedHero = resolveDownloadHeroState(
+            uiState = idle,
+            availableItems = available,
+            partition = partition,
+            hasSessionAddedPlugins = true,
+            hasPendingRestart = false,
+        )
+        assertEquals(DownloadHeroKind.DeviceDone, appliedHero.kind)
+        assertFalse(appliedHero.hasPendingRestart)
     }
 }

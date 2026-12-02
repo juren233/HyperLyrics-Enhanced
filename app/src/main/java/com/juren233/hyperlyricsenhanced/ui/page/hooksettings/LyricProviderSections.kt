@@ -8,39 +8,30 @@ package com.juren233.hyperlyricsenhanced.ui.page.hooksettings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderItem
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderUiState
 import com.juren233.hyperlyricsenhanced.ui.component.HeroCard
 import com.juren233.hyperlyricsenhanced.ui.component.HeroTone
-import com.juren233.hyperlyricsenhanced.ui.component.PinnedHeaderState
 import com.juren233.hyperlyricsenhanced.ui.component.SettingsTile
 import com.juren233.hyperlyricsenhanced.ui.component.SettingsTileSpec
 import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphs
-import com.juren233.hyperlyricsenhanced.ui.component.SwipeableSegmentedTabs
-import com.juren233.hyperlyricsenhanced.ui.component.pinnedHeader
-import com.juren233.hyperlyricsenhanced.ui.component.settingsHeroCard
+import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
@@ -54,9 +45,15 @@ import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.window.WindowCascadingListPopup
 
 /*
- * Lyricon 配置页的头卡、标签切换器与「插件」标签页顶部的两枚小磁贴。
- * 页面外壳（顶栏、下拉刷新、提示条）和插件 / 独立 Provider 卡片在 LyricProviderPage.kt 与 LyricProviderPageSupport.kt。
+ * Lyricon 配置页「插件」标签页的头卡、快捷磁贴与标签页枚举。
+ * 页面外壳（顶栏固定标签、独立分页滚动、下拉刷新、待生效浮动卡）和插件 / 独立 Provider 卡片
+ * 在 LyricProviderPage.kt 与 LyricProviderPageSupport.kt。
  */
+
+/** Lyricon 配置页两个标签页各自独立列表的标识，供 UI 测试验证独立滚动。 */
+internal const val LYRICON_PLUGINS_LIST_TEST_TAG = "lyricon_plugins_list"
+internal const val LYRICON_LEGACY_LIST_TEST_TAG = "lyricon_legacy_list"
+internal const val LYRICON_HERO_CARD_TEST_TAG = "lyricon_hero_card"
 
 /** Lyricon 配置页的两个标签页，按显示顺序。 */
 internal enum class LyriconTab(val label: Int) {
@@ -64,26 +61,14 @@ internal enum class LyriconTab(val label: Int) {
     Legacy(R.string.lyricon_tab_legacy),
 }
 
-/** 标签切换器停在顶栏下方所需的状态，见 PinnedHeader.kt。 */
-internal class LyriconTabsState(
-    val pagerState: PagerState,
-    val header: PinnedHeaderState,
-    val listState: LazyListState,
-    val pagesMinHeight: Dp,
-)
-
 /**
- * Lyricon 配置页：状态头卡 → 标签切换器 → 两个标签页。
- * 「插件」标签页顶部是「插件自动更新」「添加插件」两枚小磁贴，下面是原来的插件卡片；
- * 「独立 Provider (APP)」标签页是原来的独立 Provider 模块列表。
+ * Lyricon 配置页「插件」标签页：状态头卡 → 快捷磁贴（「插件自动更新」「添加插件」）→ 已添加的插件卡片。
  */
-internal fun LazyListScope.lyriconSections(
+internal fun LazyListScope.lyriconPluginsSections(
     official: OfficialProviderUiState,
     autoUpdate: ProviderAutoUpdateChoice,
-    tabs: LyriconTabsState,
     onOpenDownloads: () -> Unit,
     pluginContent: @Composable () -> Unit,
-    legacyContent: @Composable () -> Unit,
 ) {
     item(key = "lyricon_hero") {
         LyriconHeroCard(
@@ -91,29 +76,11 @@ internal fun LazyListScope.lyriconSections(
             onOpenDownloads = onOpenDownloads,
         )
     }
-    // 标签切换器滚动时固定在顶栏下方；滑块跟随下方分页移动，也可拖动或点按切换。
-    pinnedHeader(tabs.header, tabs.listState) {
-        SwipeableSegmentedTabs(
-            labels = LyriconTab.entries.map { stringResource(it.label) },
-            pagerState = tabs.pagerState,
-            modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp),
-        )
+    item(key = "lyricon_quick_tiles") {
+        LyriconQuickTiles(autoUpdate, onOpenDownloads)
     }
-    item(key = "lyricon_tab_pages") {
-        HorizontalPager(
-            state = tabs.pagerState,
-            modifier = Modifier.fillMaxWidth().heightIn(min = tabs.pagesMinHeight),
-            verticalAlignment = Alignment.Top,
-            beyondViewportPageCount = 1,
-        ) { page ->
-            when (LyriconTab.entries[page]) {
-                LyriconTab.Plugins -> Column {
-                    LyriconQuickTiles(autoUpdate, onOpenDownloads)
-                    pluginContent()
-                }
-                LyriconTab.Legacy -> legacyContent()
-            }
-        }
+    item(key = "lyricon_plugins_content") {
+        pluginContent()
     }
 }
 
@@ -201,7 +168,9 @@ private fun LyriconHeroCard(
         decorationIcon = icon,
         // 还没有插件时头卡也是添加入口。
         onClick = if (overview.kind == LyriconOverviewKind.Empty) onOpenDownloads else null,
-        modifier = Modifier.settingsHeroCard(),
+        modifier = Modifier
+            .settingsCard()
+            .testTag(LYRICON_HERO_CARD_TEST_TAG),
     )
 }
 

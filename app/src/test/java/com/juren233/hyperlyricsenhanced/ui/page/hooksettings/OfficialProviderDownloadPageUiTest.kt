@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.R
@@ -37,7 +38,7 @@ import com.juren233.hyperlyricsenhanced.provider.ProviderPackManifest
 import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Navigator
-import com.juren233.hyperlyricsenhanced.ui.page.main.OneTapRefreshSelectionPolicy
+import com.juren233.hyperlyricsenhanced.ui.navigation.Route
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -156,11 +157,12 @@ class OfficialProviderDownloadPageUiTest {
         scopes: Set<String>? = emptySet(),
         openUrl: (Context, String) -> Unit = { _, _ -> },
         killTargetProcesses: suspend (Collection<String>) -> Boolean = { true },
+        navigator: Navigator = Navigator(mutableListOf()),
     ) {
         controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller!!.get().setContent {
             ThemeUtils.MiuixThemeWrapper {
-                CompositionLocalProvider(LocalNavigator provides Navigator(mutableListOf())) {
+                CompositionLocalProvider(LocalNavigator provides navigator) {
                     OfficialProviderDownloadScreen(
                         loadItems = loadItems,
                         installProvider = installProvider,
@@ -194,6 +196,8 @@ class OfficialProviderDownloadPageUiTest {
         assertEquals(1, compose.onAllNodesWithText("正在加载插件目录").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("暂无更多可添加插件").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("想要更多音乐 App 获得适配？").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("列表没有你需要的插件？").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("带我去启用").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("插件目录加载失败").fetchSemanticsNodes().size)
         assertEquals(0, syncCalls)
 
@@ -204,6 +208,8 @@ class OfficialProviderDownloadPageUiTest {
         gate.complete(emptyList())
         compose.waitForIdle()
         assertEquals(1, compose.onAllNodesWithText("暂无更多可添加插件").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("列表没有你需要的插件？").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("带我去启用").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -238,7 +244,7 @@ class OfficialProviderDownloadPageUiTest {
         assertEquals(1, compose.onAllNodesWithText("汽水音乐").fetchSemanticsNodes().size)
         assertEquals(1, compose.onAllNodesWithText("椒盐音乐").fetchSemanticsNodes().size)
         // 提示进第二行标签位，第三行只留版本号。
-        compose.onNodeWithText("不用勾选作用域，重启系统界面即可").assertExists()
+        compose.onNodeWithText("不用勾选作用域，添加后自动生效").assertExists()
         compose.onNodeWithText("椒盐音乐 12.2.0 起无需此插件").assertExists()
         assertEquals(4, compose.onAllNodesWithText("v1.0.10").fetchSemanticsNodes().size)
         // 非 systemMediaRuntime 普通插件不写 LSPosed 作用域提示。
@@ -294,6 +300,8 @@ class OfficialProviderDownloadPageUiTest {
 
         compose.onNodeWithText("插件目录加载失败").assertExists()
         compose.onNodeWithText("点击重试").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("列表没有你需要的插件？").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("带我去启用").fetchSemanticsNodes().size)
 
         compose.onNodeWithText("插件目录加载失败").performClick()
         compose.waitForIdle()
@@ -301,14 +309,16 @@ class OfficialProviderDownloadPageUiTest {
         assertEquals(2, attempts)
         compose.onNodeWithText("添加").assertExists()
         assertTrue(compose.onAllNodesWithText("网易云音乐").fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithText("列表没有你需要的插件？").assertExists()
+        compose.onNodeWithText("带我去启用").assertExists()
     }
 
     @Test
     fun `device done hero appears when all matched plugins added while others remain and directly kills targets`() {
         val killedBatches = mutableListOf<List<String>>()
         launchPage(
-            loadItems = { listOf(catalogItem("qishui"), catalogItem("netease")) },
-            installedApps = mapOf("com.luna.music" to "汽水音乐"),
+            loadItems = { listOf(catalogItem("qqmusic"), catalogItem("netease")) },
+            installedApps = mapOf("com.tencent.qqmusic" to "QQ音乐"),
             killTargetProcesses = { packages ->
                 killedBatches += packages.toList()
                 true
@@ -322,19 +332,41 @@ class OfficialProviderDownloadPageUiTest {
         compose.onNodeWithText("推荐插件均已添加").assertExists()
         compose.onNodeWithText("重启下方列出的进程后生效").assertExists()
         compose.onNodeWithText("已添加 1 个插件，重启后生效").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("系统界面").fetchSemanticsNodes().size)
+        assertTrue(compose.onAllNodesWithText("QQ音乐").fetchSemanticsNodes().isNotEmpty())
 
-        // 点击「一键刷新」直接强停，不弹二级弹窗；成功后待重启卡消失，但头卡「推荐插件均已添加」保持不变。
+        // 点击「一键刷新」直接强停，不弹二级弹窗；成功后待重启卡消失，头卡副标题切为「已全部生效」。
         compose.onNodeWithText("一键刷新").performClick()
         compose.waitForIdle()
 
         assertEquals(0, compose.onAllNodesWithText("取消").fetchSemanticsNodes().size)
-        assertEquals(listOf(listOf(OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE)), killedBatches)
+        assertEquals(listOf(listOf("com.tencent.qqmusic")), killedBatches)
         assertEquals(0, compose.onAllNodesWithText("已添加 1 个插件，重启后生效").fetchSemanticsNodes().size)
         compose.onNodeWithText("推荐插件均已添加").assertExists()
+        compose.onNodeWithText("已全部生效").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("重启下方列出的进程后生效").fetchSemanticsNodes().size)
     }
 
     @Test
-    fun `unreadable app list still kills plugin targetPackages on one tap refresh`() {
+    fun `adding only systemMediaRuntime plugin shows applied device done hero without pending card`() {
+        launchPage(
+            loadItems = { listOf(catalogItem("qishui"), catalogItem("netease")) },
+            installedApps = mapOf("com.luna.music" to "汽水音乐"),
+        )
+        compose.waitForIdle()
+
+        compose.onNodeWithText("全部添加").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("推荐插件均已添加").assertExists()
+        compose.onNodeWithText("已全部生效").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("重启下方列出的进程后生效").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("重启后生效", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("一键刷新").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `unreadable app list shows deduplicated fallback labels and kills plugin targetPackages on one tap refresh`() {
         val killedBatches = mutableListOf<List<String>>()
         launchPage(
             loadItems = { listOf(catalogItem("netease")) },
@@ -350,6 +382,9 @@ class OfficialProviderDownloadPageUiTest {
         compose.onNodeWithText("添加").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("已添加 1 个插件，重启后生效").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("系统界面").fetchSemanticsNodes().size)
+        // 已添加行收起退场后，待生效卡仍保留合并后的 1 个「网易云音乐」标签。
+        assertEquals(1, compose.onAllNodesWithText("网易云音乐").fetchSemanticsNodes().size)
 
         compose.onNodeWithText("一键刷新").performClick()
         compose.waitForIdle()
@@ -357,7 +392,6 @@ class OfficialProviderDownloadPageUiTest {
         assertEquals(
             listOf(
                 listOf(
-                    OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE,
                     "com.netease.cloudmusic",
                     "com.hihonor.cloudmusic",
                 ),
@@ -368,28 +402,34 @@ class OfficialProviderDownloadPageUiTest {
     }
 
     @Test
-    fun `batch add adds matched group only, disables buttons while busy, reports failures, and updates pending card`() {
+    fun `batch add adds matched group only, skips systemMediaRuntime from pending card, and updates pending card`() {
         val gate = CompletableDeferred<Unit>()
         val installedIds = mutableListOf<String>()
+        var qqAttempt = 0
         launchPage(
             loadItems = {
                 listOf(
                     catalogItem("qqmusic"),
                     catalogItem("qishui"),
+                    catalogItem("kuwo"),
                     catalogItem("netease"),
                 )
             },
             installProvider = { _, item ->
                 installedIds += item.catalog.id
                 if (item.catalog.id == "qqmusic") {
-                    gate.await()
-                    error("网络超时")
+                    qqAttempt++
+                    if (qqAttempt == 1) {
+                        gate.await()
+                        error("网络超时")
+                    }
                 }
                 manifest(item.catalog.id)
             },
             installedApps = mapOf(
                 "com.tencent.qqmusic" to "QQ音乐",
                 "com.luna.music" to "汽水音乐",
+                "cn.kuwo.player" to "酷我音乐",
             ),
             scopes = setOf("com.android.systemui"),
         )
@@ -410,21 +450,27 @@ class OfficialProviderDownloadPageUiTest {
         gate.complete(Unit)
         compose.waitForIdle()
 
-        // 只添加匹配组（qqmusic、qishui），不添加其他插件（netease）；qqmusic 失败后继续添加了 qishui。
-        assertEquals(listOf("qqmusic", "qishui"), installedIds)
+        // 只添加匹配组（qqmusic、qishui、kuwo），不添加其他插件（netease）；qqmusic 失败后继续添加了 qishui 与 kuwo。
+        assertEquals(listOf("qqmusic", "qishui", "kuwo"), installedIds)
         assertEquals(0, compose.onAllNodesWithText("正在加载插件目录").fetchSemanticsNodes().size)
         compose.onNodeWithText("以下插件添加失败：QQ音乐 & 小米音乐").assertExists()
+        // qishui 自动生效不进待生效卡，仅 kuwo 计入待生效卡且不含系统界面。
         compose.onNodeWithText("已添加 1 个插件，重启后生效").assertExists()
-        compose.onNodeWithText("系统界面").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("系统界面").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("汽水音乐").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("酷我音乐").fetchSemanticsNodes().size)
 
-        // 点「稍后」收起待生效卡，再次添加新插件后重新出现。
+        // 点「稍后」收起待生效卡，重试添加失败的已装匹配插件 qqmusic 后卡片重新出现并变为 2 个。
         compose.onNodeWithText("稍后").performClick()
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("已添加 1 个插件，重启后生效").fetchSemanticsNodes().size)
 
-        compose.onAllNodesWithText("添加").onLast().performClick()
+        compose.onAllNodesWithText("添加")[0].performClick()
         compose.waitForIdle()
         compose.onNodeWithText("已添加 2 个插件，重启后生效").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("系统界面").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("酷我音乐").fetchSemanticsNodes().size)
+        assertTrue(compose.onAllNodesWithText("QQ音乐").fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test
@@ -471,17 +517,88 @@ class OfficialProviderDownloadPageUiTest {
     }
 
     @Test
-    fun `all added state shows updated copy and github and coolapk buttons`() {
+    fun `missing plugin fallback card shows when plugins remain and navigates with showGuide`() {
+        // 1. Matched 态（同时覆盖点击「带我去启用」导航至带指引的「更多App」页）。
+        val matchedNavigator = Navigator(mutableListOf(Route.LyricProviderDownloads))
+        launchPage(
+            loadItems = { listOf(catalogItem("netease"), catalogItem("qqmusic")) },
+            installedApps = mapOf("com.netease.cloudmusic" to "网易云音乐"),
+            navigator = matchedNavigator,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("列表没有你需要的插件？").assertExists()
+        compose.onNodeWithText(
+            "你可以选择使用第二页的独立 Provider 模块（部分音乐软件内置 Lyricon 接口，它们也在那一页），也可以选择「三方在线源」进行获取在线歌词，直接使用",
+        ).assertExists()
+        compose.onNodeWithText("带我去启用").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(
+            Route.MediaSessionOnlineFallbackPlayers(showGuide = true),
+            matchedNavigator.backStack.last(),
+        )
+        ComposeMainDispatcher.closeActivity(controller!!)
+        controller = null
+
+        // 2. DeviceDone 态（本会话添加完推荐插件但仍有其他插件未添加）。
+        launchPage(
+            loadItems = { listOf(catalogItem("qishui"), catalogItem("netease")) },
+            installedApps = mapOf("com.luna.music" to "汽水音乐"),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("全部添加").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("推荐插件均已添加").assertExists()
+        compose.onNodeWithText("列表没有你需要的插件？").assertExists()
+        compose.onNodeWithText("带我去启用").assertExists()
+        ComposeMainDispatcher.closeActivity(controller!!)
+        controller = null
+
+        // 3. NoPermission 态。
+        launchPage(
+            loadItems = { listOf(catalogItem("netease")) },
+            permissionName = "com.android.permission.GET_INSTALLED_APPS",
+            permissionGranted = false,
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("给予权限可为你推荐插件").assertExists()
+        compose.onNodeWithText("列表没有你需要的插件？").assertExists()
+        compose.onNodeWithText("带我去启用").assertExists()
+        ComposeMainDispatcher.closeActivity(controller!!)
+        controller = null
+
+        // 4. Neutral 态。
+        launchPage(
+            loadItems = { listOf(catalogItem("netease")) },
+            installedApps = emptyMap(),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("在下方寻找你需要的").assertExists()
+        compose.onNodeWithText("列表没有你需要的插件？").assertExists()
+        compose.onNodeWithText("带我去启用").assertExists()
+    }
+
+    @Test
+    fun `all added state shows updated copy, online sources action, and github and coolapk buttons`() {
         val openedUrls = mutableListOf<String>()
+        val navigator = Navigator(mutableListOf(Route.LyricProviderDownloads))
         launchPage(
             loadItems = { listOf(catalogItem("netease", installedVersionCode = 10)) },
             openUrl = { _, url -> openedUrls += url },
+            navigator = navigator,
         )
         compose.waitForIdle()
 
         compose.onNodeWithText("暂无更多可添加插件").assertExists()
         compose.onNodeWithText("听得还挺多嘛 :3").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("列表没有你需要的插件？").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("带我去启用").fetchSemanticsNodes().size)
         compose.onNodeWithText("想要更多音乐 App 获得适配？").assertExists()
+        compose.onNodeWithText("在 GitHub 上提 issue 或酷安 App 发帖 @juren233 告诉我，或许你的愿望真的会被实现呢？").assertExists()
+        compose.onNodeWithText("你也可以选择「三方在线源」进行获取在线歌词，直接使用").assertExists()
+        compose.onNodeWithText("跳转「三方在线源配置」页面").assertIsEnabled().performClick()
+        compose.waitForIdle()
+        assertEquals(Route.OnlineTranslationSources, navigator.backStack.last())
+
         compose.onNodeWithText("GitHub 提建议").assertIsEnabled().performClick()
         compose.onNodeWithText("酷安 @juren233").assertIsEnabled().performClick()
 

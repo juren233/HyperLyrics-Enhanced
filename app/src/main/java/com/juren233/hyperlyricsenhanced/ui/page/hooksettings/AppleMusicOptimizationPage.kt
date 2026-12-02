@@ -10,11 +10,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -26,7 +24,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -35,6 +32,7 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
+import com.juren233.hyperlyricsenhanced.ui.component.AdaptiveHeightHorizontalPager
 import com.juren233.hyperlyricsenhanced.ui.component.AppSettingsIconButton
 import com.juren233.hyperlyricsenhanced.ui.component.CustomFontColorPreview
 import com.juren233.hyperlyricsenhanced.ui.component.FloatRangeInputDialog
@@ -627,11 +625,10 @@ fun AppleMusicOptimizationPage(
             )
         }
         item(key = "apple_music_tab_pages") {
-            HorizontalPager(
+            AdaptiveHeightHorizontalPager(
                 state = tabPagerState,
-                modifier = Modifier.fillMaxWidth().heightIn(min = tabPagesMinHeight),
-                verticalAlignment = Alignment.Top,
-                beyondViewportPageCount = 1,
+                modifier = Modifier.fillMaxWidth(),
+                minHeight = tabPagesMinHeight,
             ) { page ->
                 when (AppleMusicSettingsTab.entries[page]) {
                     AppleMusicSettingsTab.Lyrics -> Column {

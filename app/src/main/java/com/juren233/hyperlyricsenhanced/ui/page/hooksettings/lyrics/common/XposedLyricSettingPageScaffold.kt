@@ -3,7 +3,9 @@ package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -19,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.R
@@ -87,6 +90,8 @@ internal fun XposedLyricSettingPage(
     floatingActionButton: (@Composable () -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     pinnedHeader: PinnedHeaderState? = null,
+    bottomOverlayHeight: Dp = 0.dp,
+    bottomOverlay: (@Composable BoxScope.() -> Unit)? = null,
     content: LazyListScope.() -> Unit
 ) {
     val navigator = LocalNavigator.current
@@ -182,30 +187,41 @@ internal fun XposedLyricSettingPage(
         val bottomPadding = padding.calculateBottomPadding()
         // 外层（主界面）只取底部：顶部的状态栏已由本页顶栏计入，再加外层顶部会重复留出一段空白，与主页的 pageContentPadding 一致。
         val outerBottomPadding = outerPadding.calculateBottomPadding()
+        val extraBottomPadding = if (bottomOverlayHeight > 0.dp) bottomOverlayHeight else 16.dp
         val contentPadding = remember(
             topPadding,
             bottomPadding,
             outerBottomPadding,
+            extraBottomPadding,
         ) {
             PaddingValues(
                 top = topPadding,
                 start = 0.dp,
                 end = 0.dp,
-                bottom = bottomPadding + outerBottomPadding + 16.dp,
+                bottom = bottomPadding + outerBottomPadding + extraBottomPadding,
             )
         }
-        Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .pageScrollModifiers(
-                        enableScrollEndHaptic = true,
-                        showTopAppBar = true,
-                        topAppBarScrollBehavior = topAppBarScrollBehavior
-                    ),
-                contentPadding = contentPadding,
-                content = content
-            )
+        CompositionLocalProvider(LocalPageBlurBackdrop provides backdrop) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .pageScrollModifiers(
+                                enableScrollEndHaptic = true,
+                                showTopAppBar = true,
+                                topAppBarScrollBehavior = topAppBarScrollBehavior
+                            ),
+                        contentPadding = contentPadding,
+                        content = content
+                    )
+                }
+                bottomOverlay?.invoke(this)
+            }
         }
     }
 }

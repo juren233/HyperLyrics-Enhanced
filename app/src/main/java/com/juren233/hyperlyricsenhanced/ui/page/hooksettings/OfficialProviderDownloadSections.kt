@@ -22,7 +22,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -39,7 +38,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,7 +58,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.SubcomposeLayout
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -79,22 +76,24 @@ import com.juren233.hyperlyricsenhanced.provider.OfficialProviderAcquisitionLog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderItem
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderUiState
 import com.juren233.hyperlyricsenhanced.root.RootApplication
+import com.juren233.hyperlyricsenhanced.ui.component.CircularQuestionGlyph
+import com.juren233.hyperlyricsenhanced.ui.component.FloatingBlurCard
+import com.juren233.hyperlyricsenhanced.ui.component.FloatingBlurCardTitle
 import com.juren233.hyperlyricsenhanced.ui.component.HeroCard
 import com.juren233.hyperlyricsenhanced.ui.component.HeroTone
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
+import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphDefaults
 import com.juren233.hyperlyricsenhanced.ui.component.heroPalette
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
 import com.juren233.hyperlyricsenhanced.ui.component.settingsHeroCard
 import com.juren233.hyperlyricsenhanced.ui.page.main.OneTapRefreshCatalog
 import com.juren233.hyperlyricsenhanced.ui.utils.LocaleUtils
-import com.juren233.hyperlyricsenhanced.ui.utils.floatingBlurSurface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.ProgressIndicatorDefaults
@@ -276,7 +275,13 @@ internal fun DownloadHeroCard(
             unknownText,
         )
         DownloadHeroKind.AllAdded -> stringResource(R.string.provider_download_hero_all_added_summary)
-        DownloadHeroKind.DeviceDone -> stringResource(R.string.provider_download_hero_device_done_summary)
+        DownloadHeroKind.DeviceDone -> stringResource(
+            if (heroState.hasPendingRestart) {
+                R.string.provider_download_hero_device_done_summary
+            } else {
+                R.string.provider_download_hero_device_done_summary_applied
+            },
+        )
         DownloadHeroKind.Matched -> stringResource(R.string.provider_download_hero_matched_summary)
         DownloadHeroKind.NoPermission -> stringResource(R.string.provider_download_hero_no_permission_summary)
         DownloadHeroKind.Neutral -> stringResource(R.string.provider_download_hero_neutral_summary)
@@ -847,9 +852,8 @@ internal fun DownloadActionCapsuleButton(
 }
 
 @Composable
-internal fun AllAddedFeedbackCard(
-    onOpenGithub: () -> Unit,
-    onOpenCoolapk: () -> Unit,
+private fun DownloadFooterCard(
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(modifier = Modifier.settingsCard()) {
         Column(
@@ -857,30 +861,85 @@ internal fun AllAddedFeedbackCard(
                 .fillMaxWidth()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun DownloadFooterTitle(text: String) {
+    Text(
+        text = text,
+        fontSize = 17.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = MiuixTheme.colorScheme.onSurface,
+    )
+}
+
+@Composable
+private fun DownloadFooterBody(text: String) {
+    Text(
+        text = text,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+    )
+}
+
+@Composable
+internal fun MissingPluginFallbackCard(
+    onEnableFallback: () -> Unit,
+) {
+    DownloadFooterCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularQuestionGlyph(tone = HeroTone.Accent)
+            Spacer(modifier = Modifier.width(StatusGlyphDefaults.TitleSpacing))
+            DownloadFooterTitle(text = stringResource(R.string.provider_download_missing_card_title))
+        }
+        DownloadFooterBody(text = stringResource(R.string.provider_download_missing_card_body))
+        TextButton(
+            text = stringResource(R.string.provider_download_action_go_enable),
+            colors = ButtonDefaults.textButtonColorsPrimary(),
+            onClick = onEnableFallback,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+        )
+    }
+}
+
+@Composable
+internal fun AllAddedFeedbackCard(
+    onOpenOnlineSources: () -> Unit,
+    onOpenGithub: () -> Unit,
+    onOpenCoolapk: () -> Unit,
+) {
+    DownloadFooterCard {
+        DownloadFooterTitle(text = stringResource(R.string.provider_download_all_added_card_title))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            DownloadFooterBody(text = stringResource(R.string.provider_download_all_added_card_body))
+            DownloadFooterBody(text = stringResource(R.string.provider_download_all_added_card_online_body))
+        }
+        val githubText = stringResource(R.string.provider_download_action_github)
+        val coolapkText = stringResource(R.string.provider_download_action_coolapk)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(ButtonPairSpacing),
         ) {
-            Text(
-                text = stringResource(R.string.provider_download_all_added_card_title),
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MiuixTheme.colorScheme.onSurface,
+            TextButton(
+                text = stringResource(R.string.provider_download_action_online_sources),
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = onOpenOnlineSources,
+                modifier = Modifier.fillMaxWidth(),
             )
-            Text(
-                text = stringResource(R.string.provider_download_all_added_card_body),
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-            val githubText = stringResource(R.string.provider_download_action_github)
-            val coolapkText = stringResource(R.string.provider_download_action_coolapk)
             AdaptiveButtonPair(
                 spacing = ButtonPairSpacing,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
                 first = { buttonModifier ->
                     TextButton(
                         text = githubText,
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
                         onClick = onOpenGithub,
                         modifier = buttonModifier,
                     )
@@ -965,41 +1024,17 @@ internal fun PendingRestartFloatingCard(
         summary.addedCount,
     ),
 ) {
-    val density = LocalDensity.current
-    val shape = RoundedCornerShape(CardDefaults.CornerRadius)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 12.dp)
-            .onGloballyPositioned { coordinates ->
-                onMeasuredHeight(with(density) { coordinates.size.height.toDp() + 24.dp })
-            }
-            .floatingBlurSurface(cornerRadius = CardDefaults.CornerRadius)
-            .border(0.5.dp, MiuixTheme.colorScheme.dividerLine, shape),
+    FloatingBlurCard(
+        onMeasuredHeight = onMeasuredHeight,
+        modifier = modifier,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = title,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MiuixTheme.colorScheme.onSurface,
-            )
+        FloatingBlurCardTitle(text = title)
+        if (summary.processTargets.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 summary.processTargets.forEach { target ->
-                    val label = if (target.isSystemUi) {
-                        stringResource(R.string.option_refresh_system_ui)
-                    } else {
-                        target.label.orEmpty()
-                    }
                     Box(
                         modifier = Modifier
                             .background(
@@ -1009,7 +1044,7 @@ internal fun PendingRestartFloatingCard(
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            text = label,
+                            text = target.label,
                             fontSize = 12.sp,
                             lineHeight = 16.sp,
                             color = MiuixTheme.colorScheme.onSecondaryContainer,
@@ -1017,42 +1052,42 @@ internal fun PendingRestartFloatingCard(
                     }
                 }
             }
-            if (summary.missingScopeLabels.isNotEmpty()) {
-                val missingText = summary.missingScopeLabels.joinToString(
-                    stringResource(R.string.lyricon_name_separator),
-                )
-                Text(
-                    text = stringResource(
-                        R.string.provider_download_pending_scope_missing,
-                        missingText,
-                    ),
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    color = heroPalette(HeroTone.Warning).content,
-                )
-            }
-            val laterText = stringResource(R.string.provider_download_action_later)
-            val refreshText = stringResource(R.string.title_one_tap_refresh)
-            AdaptiveButtonPair(
-                spacing = ButtonPairSpacing,
-                modifier = Modifier.fillMaxWidth(),
-                first = { buttonModifier ->
-                    TextButton(
-                        text = laterText,
-                        onClick = onDismiss,
-                        modifier = buttonModifier,
-                    )
-                },
-                second = { buttonModifier ->
-                    TextButton(
-                        text = refreshText,
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        enabled = !isRefreshing,
-                        onClick = onOneTapRefresh,
-                        modifier = buttonModifier,
-                    )
-                },
+        }
+        if (summary.missingScopeLabels.isNotEmpty()) {
+            val missingText = summary.missingScopeLabels.joinToString(
+                stringResource(R.string.lyricon_name_separator),
+            )
+            Text(
+                text = stringResource(
+                    R.string.provider_download_pending_scope_missing,
+                    missingText,
+                ),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = heroPalette(HeroTone.Warning).content,
             )
         }
+        val laterText = stringResource(R.string.provider_download_action_later)
+        val refreshText = stringResource(R.string.title_one_tap_refresh)
+        AdaptiveButtonPair(
+            spacing = ButtonPairSpacing,
+            modifier = Modifier.fillMaxWidth(),
+            first = { buttonModifier ->
+                TextButton(
+                    text = laterText,
+                    onClick = onDismiss,
+                    modifier = buttonModifier,
+                )
+            },
+            second = { buttonModifier ->
+                TextButton(
+                    text = refreshText,
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    enabled = !isRefreshing,
+                    onClick = onOneTapRefresh,
+                    modifier = buttonModifier,
+                )
+            },
+        )
     }
 }

@@ -7,7 +7,6 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -16,6 +15,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.juren233.hyperlyricsenhanced.common.ProjectLinks
 import com.juren233.hyperlyricsenhanced.ui.component.DebugPackageSwitchHost
+import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphCanvas
+import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphDefaults
 import com.juren233.hyperlyricsenhanced.ui.component.rememberDebugPackageSwitch
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalysisReport
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheck
@@ -51,7 +52,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.root.RootApplication
-import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.HeroTone
@@ -59,6 +59,8 @@ import com.juren233.hyperlyricsenhanced.ui.component.SimpleDialog
 import com.juren233.hyperlyricsenhanced.ui.component.heroPalette
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
+import com.juren233.hyperlyricsenhanced.ui.page.main.LocalAppProcessKiller
+import com.juren233.hyperlyricsenhanced.ui.page.main.restartAppProcesses
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalysisHealth
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogEvidence
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogFinding
@@ -74,7 +76,9 @@ import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.ModuleLogLineParser
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.ModuleLogSourceStatus
 import io.github.libxposed.service.XposedService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -215,15 +219,19 @@ private const val WARNING_CORNER = 5.5f
 internal fun StatusGlyph(status: LogCheckStatus, size: Dp, filled: Boolean = false) {
     val tone = toneOf(status)
     val symbol = glyphInkOf(status)
-    Canvas(modifier = Modifier.size(size)) {
-        val r = this.size.minDimension / 2f
-        val fill = if (filled) tone else tone.copy(alpha = 0.16f)
-        val ink = if (filled) Color.White else symbol
-        val stroke = r * if (filled) 0.17f else 0.2f
-        when (statusGlyphShape(status)) {
-            StatusGlyphShape.CIRCLE -> drawCircle(color = fill, radius = r)
-            StatusGlyphShape.ROUNDED_TRIANGLE -> drawPath(roundedTrianglePath(r * 2f), fill)
-        }
+    StatusGlyphCanvas(
+        tone = tone,
+        ink = symbol,
+        size = size,
+        filled = filled,
+        drawBackground = { r, fill ->
+            when (statusGlyphShape(status)) {
+                StatusGlyphShape.CIRCLE -> drawCircle(color = fill, radius = r)
+                StatusGlyphShape.ROUNDED_TRIANGLE -> drawPath(roundedTrianglePath(r * 2f), fill)
+            }
+        },
+    ) { r, ink, stroke ->
+        val dotRadius = stroke * StatusGlyphDefaults.DotRadiusRatio
         when (status) {
             LogCheckStatus.PASS -> {
                 val path = Path().apply {
@@ -235,12 +243,12 @@ internal fun StatusGlyph(status: LogCheckStatus, size: Dp, filled: Boolean = fal
             }
             LogCheckStatus.ERROR -> {
                 drawLine(ink, Offset(r, r * 0.55f), Offset(r, r * 1.12f), strokeWidth = stroke, cap = StrokeCap.Round)
-                drawCircle(ink, radius = stroke * 0.62f, center = Offset(r, r * 1.45f))
+                drawCircle(ink, radius = dotRadius, center = Offset(r, r * 1.45f))
             }
             LogCheckStatus.WARNING -> {
                 // 感叹号在三角形里视觉居中：圆点底部到底边的距离，与竖线顶端到两条斜边的距离相等（都约 4.3 个单位）。
                 drawLine(ink, Offset(r, r * 0.62f), Offset(r, r * 1.09f), strokeWidth = stroke, cap = StrokeCap.Round)
-                drawCircle(ink, radius = stroke * 0.62f, center = Offset(r, r * 1.4f))
+                drawCircle(ink, radius = dotRadius, center = Offset(r, r * 1.4f))
             }
             LogCheckStatus.SKIPPED -> drawLine(
                 ink,
@@ -317,6 +325,7 @@ private fun FixActionButton(action: LogFixAction, primary: Boolean, onDone: () -
     val scope = rememberCoroutineScope()
     var confirmRestart by remember { mutableStateOf(false) }
     val debugSwitch = rememberDebugPackageSwitch()
+    val killProcesses = LocalAppProcessKiller.current
     val label = when (action) {
         is LogFixAction.RequestScope -> stringResource(R.string.log_analysis_action_request_scope)
         is LogFixAction.RestartProcesses -> stringResource(R.string.log_analysis_action_restart)
@@ -382,12 +391,18 @@ private fun FixActionButton(action: LogFixAction, primary: Boolean, onDone: () -
             onConfirm = {
                 confirmRestart = false
                 scope.launch {
-                    val ok = ShellUtils.killAppProcesses(action.packages)
-                    if (!ok) {
-                        Toast.makeText(context, R.string.log_analysis_restart_failed, Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, R.string.log_analysis_restart_done, Toast.LENGTH_SHORT).show()
-                        onDone()
+                    val ok = restartAppProcesses(
+                        context = context,
+                        packages = action.packages,
+                        killProcesses = killProcesses,
+                    )
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!ok) {
+                            Toast.makeText(context, R.string.log_analysis_restart_failed, Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, R.string.log_analysis_restart_done, Toast.LENGTH_SHORT).show()
+                            onDone()
+                        }
                     }
                 }
             },

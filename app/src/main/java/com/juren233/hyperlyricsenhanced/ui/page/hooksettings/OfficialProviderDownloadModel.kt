@@ -61,14 +61,17 @@ internal data class DownloadHeroState(
     val matchedCount: Int = 0,
     val canReadInstalledApps: Boolean = true,
     val showAddAllButton: Boolean = false,
+    val hasPendingRestart: Boolean = false,
     val errorMessage: String? = null,
 )
+
+private fun isNonSystemTargetPackage(packageName: String): Boolean =
+    packageName != OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE && packageName != "android"
 
 /** 底部「待生效」卡列出的需要重启的进程。 */
 internal data class PendingProcessTarget(
     val packageName: String,
-    val label: String?,
-    val isSystemUi: Boolean = false,
+    val label: String,
 )
 
 /** 底部「待生效」卡所需的完整状态。 */
@@ -102,6 +105,12 @@ internal object OfficialProviderPendingRestartStore {
     val state: StateFlow<PendingRestartStoreState> = _state.asStateFlow()
 
     fun record(item: OfficialProviderItem, requiresScope: Boolean) {
+        val isSystemMedia =
+            OfficialProviderCatalog.definitionForId(item.catalog.id)?.systemMediaRuntime == true
+        if (isSystemMedia) {
+            remove(item.catalog.id)
+            return
+        }
         val entry = PendingRestartEntry(
             pluginId = item.catalog.id,
             targetPackages = item.catalog.targetPackages.toList(),
@@ -134,15 +143,22 @@ internal object OfficialProviderPendingRestartStore {
         installedPackages: Set<String>?,
     ) {
         val restartedSet = restartedPackages.toSet()
-        if (OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE !in restartedSet) return
+        if (restartedSet.isEmpty()) return
         _state.update { current ->
             val remaining = current.entries.filterNot { entry ->
-                if (entry.systemMediaRuntime || installedPackages == null) {
+                val isSystemMedia = entry.systemMediaRuntime ||
+                    OfficialProviderCatalog.definitionForId(entry.pluginId)?.systemMediaRuntime == true
+                if (isSystemMedia) {
                     true
                 } else {
-                    entry.targetPackages
-                        .filter { it in installedPackages }
-                        .all { it in restartedSet }
+                    val requiredPackages = if (installedPackages == null) {
+                        entry.targetPackages.filter(::isNonSystemTargetPackage)
+                    } else {
+                        entry.targetPackages.filter {
+                            it in installedPackages && isNonSystemTargetPackage(it)
+                        }
+                    }
+                    requiredPackages.all { it in restartedSet }
                 }
             }
             PendingRestartStoreState(
@@ -206,25 +222,34 @@ internal fun partitionDownloadProviders(
     )
 }
 
+private fun mergedPackageTags(
+    targetPackages: Iterable<String>,
+    definition: OfficialProviderCatalog.Definition?,
+    installedPackages: Set<String>?,
+): List<DownloadPackageTag> = targetPackages
+    .map { packageName ->
+        DownloadPackageTag(
+            packageName = packageName,
+            label = definition?.displayNameForPackage(packageName) ?: packageName,
+            installed = installedPackages != null && packageName in installedPackages,
+        )
+    }
+    // 同名不同渠道包（如网易云音乐官包与荣耀版）合并为一个标签；任一已安装即标为已安装。
+    .groupBy(DownloadPackageTag::label)
+    .values
+    .map { group ->
+        group.first().copy(installed = group.any(DownloadPackageTag::installed))
+    }
+
 internal fun packageTagsFor(
     item: OfficialProviderItem,
     installedPackages: Set<String>?,
 ): List<DownloadPackageTag> {
-    val definition = OfficialProviderCatalog.definitionForId(item.catalog.id)
-    val merged = item.catalog.targetPackages
-        .map { packageName ->
-            DownloadPackageTag(
-                packageName = packageName,
-                label = definition?.displayNameForPackage(packageName) ?: packageName,
-                installed = installedPackages != null && packageName in installedPackages,
-            )
-        }
-        // 同名不同渠道包（如网易云音乐官包与荣耀版）合并为一个标签；任一已安装即标为已安装。
-        .groupBy(DownloadPackageTag::label)
-        .values
-        .map { group ->
-            group.first().copy(installed = group.any(DownloadPackageTag::installed))
-        }
+    val merged = mergedPackageTags(
+        targetPackages = item.catalog.targetPackages,
+        definition = OfficialProviderCatalog.definitionForId(item.catalog.id),
+        installedPackages = installedPackages,
+    )
     // 合并后只对应一个 App 名时标题已直接说明该 App，不再重复显示 App 名标签。
     return if (merged.size <= 1) emptyList() else merged
 }
@@ -253,6 +278,7 @@ internal fun resolveDownloadHeroState(
     availableItems: List<OfficialProviderItem>,
     partition: DownloadProviderPartition,
     hasSessionAddedPlugins: Boolean,
+    hasPendingRestart: Boolean = false,
 ): DownloadHeroState {
     if (uiState.isLoading && uiState.items.isEmpty()) {
         return DownloadHeroState(kind = DownloadHeroKind.Loading)
@@ -284,6 +310,7 @@ internal fun resolveDownloadHeroState(
             kind = DownloadHeroKind.DeviceDone,
             availableCount = availableItems.size,
             canReadInstalledApps = true,
+            hasPendingRestart = hasPendingRestart,
         )
     }
     if (!partition.canReadInstalledApps) {
@@ -324,10 +351,13 @@ internal fun markPluginInstalled(
 
 /**
  * 汇总待生效插件所需的重启进程与缺失的 LSPosed 作用域。
- * - 进程清单始终含系统界面，再加上非 systemMediaRuntime 插件的目标 App 中手机上已安装的应用；
- * - [PendingRestartSummary.refreshPackages] 始终以系统界面开头：已授权读已装应用时仅含已安装的非系统媒体目标包，
- *   未授权时包含非系统媒体条目的全部目标包（过滤系统界面与 android），避免漏停音乐 App；
- * - 仅 [PendingRestartEntry.requiresScope] 为 true 的条目会收集作用域校验，停用/移除绝不报缺少作用域；
+ * - 不包含系统界面，也不包含自动生效的 systemMediaRuntime 插件；
+ * - 有应用列表权限时，只列出各条目目标 App 中已安装的非系统音乐 App；
+ * - 无权限时（[installedPackageLabels] 为 null），[PendingRestartSummary.refreshPackages] 兜底取
+ *   全部非系统目标包名，[PendingRestartSummary.processTargets] 按 [OfficialProviderCatalog.Definition.displayNameForPackage]
+ *   转成显示名并合并同名标签，让用户知道一键刷新会停止哪些 App；
+ * - 没有任何进程需要重启时返回 `null`，卡片不显示；
+ * - 仅 [PendingRestartEntry.requiresScope] 为 true 的条目会收集作用域校验；
  * - 作用域缺失复用 [OfficialProviderScopeManager.scopeTargets]、[OfficialProviderScopeManager.filterInstalledScopes]
  *   与 [OfficialProviderScopeManager.missingScopes]，读不到 [currentScopes] 或都不缺时返回空列表。
  */
@@ -337,43 +367,50 @@ internal fun buildPendingRestartSummary(
     currentScopes: Set<String>?,
 ): PendingRestartSummary? {
     if (entries.isEmpty()) return null
-    val targets = mutableListOf(
-        PendingProcessTarget(
-            packageName = OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE,
-            label = null,
-            isSystemUi = true,
-        ),
-    )
-    val seenPackages = linkedSetOf(OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE)
-    val refreshPackageSet = linkedSetOf(OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE)
+    val targets = mutableListOf<PendingProcessTarget>()
+    val seenPackages = linkedSetOf<String>()
+    val seenLabels = linkedSetOf<String>()
+    val refreshPackageSet = linkedSetOf<String>()
     val desiredScopes = linkedSetOf<String>()
+    var pendingCount = 0
     entries.forEach { entry ->
         val definition = OfficialProviderCatalog.definitionForId(entry.pluginId)
-        if (entry.requiresScope) {
-            desiredScopes += definition?.let(OfficialProviderScopeManager::scopeTargets).orEmpty()
-        }
         val isSystemMedia = entry.systemMediaRuntime || definition?.systemMediaRuntime == true
         if (isSystemMedia) {
             return@forEach
         }
+        val nonSystemTargets = entry.targetPackages.filter(::isNonSystemTargetPackage)
+        var entryHasRestartTarget = false
         if (installedPackageLabels != null) {
-            entry.targetPackages.forEach { packageName ->
+            nonSystemTargets.forEach { packageName ->
                 val label = installedPackageLabels[packageName] ?: return@forEach
-                if (seenPackages.add(packageName)) {
+                entryHasRestartTarget = true
+                if (seenPackages.add(packageName) && seenLabels.add(label)) {
                     targets += PendingProcessTarget(packageName = packageName, label = label)
                 }
-                if (packageName != OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE && packageName != "android") {
-                    refreshPackageSet += packageName
-                }
+                refreshPackageSet += packageName
             }
-        } else {
-            entry.targetPackages.forEach { packageName ->
-                if (packageName != OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE && packageName != "android") {
-                    refreshPackageSet += packageName
+        } else if (nonSystemTargets.isNotEmpty()) {
+            entryHasRestartTarget = true
+            refreshPackageSet += nonSystemTargets
+            mergedPackageTags(
+                targetPackages = nonSystemTargets,
+                definition = definition,
+                installedPackages = null,
+            ).forEach { tag ->
+                if (seenPackages.add(tag.packageName) && seenLabels.add(tag.label)) {
+                    targets += PendingProcessTarget(packageName = tag.packageName, label = tag.label)
                 }
             }
         }
+        if (entryHasRestartTarget) {
+            pendingCount++
+            if (entry.requiresScope) {
+                desiredScopes += definition?.let(OfficialProviderScopeManager::scopeTargets).orEmpty()
+            }
+        }
     }
+    if (refreshPackageSet.isEmpty()) return null
     val installedDesired = if (installedPackageLabels != null) {
         OfficialProviderScopeManager.filterInstalledScopes(desiredScopes, installedPackageLabels.keys)
     } else {
@@ -390,7 +427,7 @@ internal fun buildPendingRestartSummary(
         .distinct()
 
     return PendingRestartSummary(
-        addedCount = entries.size,
+        addedCount = pendingCount,
         processTargets = targets,
         refreshPackages = refreshPackageSet.toList(),
         missingScopeLabels = missingScopeLabels,

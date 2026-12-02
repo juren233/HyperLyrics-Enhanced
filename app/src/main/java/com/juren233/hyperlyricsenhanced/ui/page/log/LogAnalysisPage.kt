@@ -24,6 +24,7 @@ import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.ui.component.HeroCard
 import com.juren233.hyperlyricsenhanced.ui.component.NoticeCard
+import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphDefaults
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
 import com.juren233.hyperlyricsenhanced.ui.component.settingsHeroCard
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
@@ -152,9 +153,9 @@ internal fun LazyListScope.logAnalysisDetailItems(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             StatusGlyph(
                                 if (finding.severity == LogFindingSeverity.ERROR) LogCheckStatus.ERROR else LogCheckStatus.WARNING,
-                                24.dp,
+                                StatusGlyphDefaults.DefaultSize,
                             )
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(StatusGlyphDefaults.TitleSpacing))
                             Text(
                                 text = describe(finding).title,
                                 fontSize = 16.sp,
@@ -217,7 +218,7 @@ private fun CheckLine(result: LogCheckResult, inset: Dp) {
         modifier = Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StatusGlyph(result.status, 24.dp)
+        StatusGlyph(result.status, StatusGlyphDefaults.DefaultSize)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(

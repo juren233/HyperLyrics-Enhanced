@@ -330,7 +330,8 @@
     <string name="provider_action_repair">Repair</string>
     <string name="provider_remove">Remove plugin</string>
     <string name="provider_remove_failed">Failed to remove plugin: %1$s</string>
-    <string name="provider_add_success">Plugin added. Restart %1$s and SystemUI.</string>
+    <string name="provider_add_success">Plugin added. Restart %1$s.</string>
+    <string name="provider_add_success_auto_apply">Plugin added. Takes effect automatically.</string>
     <string name="provider_add_failed">Failed to add plugin: %1$s</string>
     <string name="provider_update_failed">Failed to update plugin: %1$s</string>
     <string name="provider_repair_failed">Failed to repair plugin: %1$s</string>
@@ -400,13 +401,14 @@
     <string name="provider_download_hero_no_permission_summary">You can still add plugins without it</string>
     <string name="provider_download_hero_device_done_title">All recommended plugins added</string>
     <string name="provider_download_hero_device_done_summary">Restart the processes listed below to apply</string>
+    <string name="provider_download_hero_device_done_summary_applied">All active now</string>
     <string name="provider_download_hero_all_added_title">No more plugins to add</string>
     <string name="provider_download_hero_all_added_summary">Quite a music lover :3</string>
     <string name="provider_download_hero_retry_note">Tap to retry</string>
     <string name="provider_download_group_device_apps">Recommended plugins</string>
     <string name="provider_download_group_other">Other plugins</string>
     <string name="provider_download_group_all">All plugins</string>
-    <string name="provider_download_hint_system_media">No LSPosed scope needed; restart SystemUI to apply</string>
+    <string name="provider_download_hint_system_media">No LSPosed scope needed; takes effect automatically</string>
     <string name="provider_download_hint_salt_player">Salt Player 12.2.0+ works without this plugin</string>
     <string name="provider_download_action_add">Add</string>
     <string name="provider_download_action_adding">Adding</string>
@@ -419,8 +421,13 @@
     </plurals>
     <string name="provider_download_pending_scope_missing">LSPosed scope missing for music apps: %1$s</string>
     <string name="provider_download_action_later">Later</string>
+    <string name="provider_download_missing_card_title">Don\'t see the plugin you need?</string>
+    <string name="provider_download_missing_card_body">You can use a standalone Provider module on the second tab (music apps with a built-in Lyricon interface are listed there too), or use "3rd-Party Online Sources" to fetch online lyrics directly.</string>
+    <string name="provider_download_action_go_enable">Take me there</string>
     <string name="provider_download_all_added_card_title">Want more music apps supported?</string>
     <string name="provider_download_all_added_card_body">Open a GitHub issue or tag @juren233 on CoolApk. Your request may come true.</string>
+    <string name="provider_download_all_added_card_online_body">You can also use "3rd-Party Online Sources" to fetch online lyrics directly.</string>
+    <string name="provider_download_action_online_sources">Open 3rd-Party Online Sources</string>
     <string name="provider_download_action_github">Suggest on GitHub</string>
     <string name="provider_download_action_coolapk">CoolApk @juren233</string>
     <string name="title_lyric_whitelist">Lyrics Whitelist</string>
@@ -916,7 +923,7 @@
     <string name="summary_help_supported_devices">Supports only HyperOS 3/4 devices with LSPosed v2.0+ installed</string>
     <string name="summary_help_prerequisites">① Enable HyperLyrics Enhanced in LSPosed and select the recommended apps in the module scope. Select Settings only to show the HyperLyrics Enhanced entry in System Settings.\n② In "Lyrics Settings", select a source, then enable "Xiaomi HyperIsland Lyrics" on Home.\n③ Restart SystemUI and the music app</string>
     <string name="title_help_lyric_sources">Lyrics Sources</string>
-    <string name="summary_help_source_lyricon">Lyricon supports Apple Music and other compatible apps. The Apple Music Provider is built in; enable the recommended LSPosed scopes.\n\nFor other apps, open Lyricon Config and add the official Provider. HyperLyrics Enhanced includes Lyricon Central compatibility in SystemUI, so no separate lyrics service is needed. Restart the music app and SystemUI after adding or updating a Provider.</string>
+    <string name="summary_help_source_lyricon">Lyricon supports Apple Music and other compatible apps. The Apple Music Provider is built in; enable the recommended LSPosed scopes.\n\nFor other apps, open Lyricon Config and add the official Provider. HyperLyrics Enhanced includes Lyricon Central compatibility in SystemUI, so no separate lyrics service is needed. Restart the music app after adding or updating a Provider.</string>
     <string name="summary_help_source_superlyric">Reboot device</string>
     <string name="summary_help_source_lyricinfo">Restart SystemUI</string>
     <string name="tag_open_lyricon_configuration">Open Lyricon Config</string>
@@ -1041,23 +1048,23 @@
 
     <string name="setup_select_lyric_source">Select Lyrics Source</string>
     <string name="setup_apple_music_ready">Exclusive Plugins</string>
-    <string name="setup_apple_music_ready_summary">HyperLyrics Enhanced bundles the Lyricon service and mainstream Providers as plugins, so no extra module is needed.\n\nAdd your music app plugins below. Add each app to the LSPosed scope (except Qishui Music), then restart SystemUI and the app.\n\nIf an app is not listed, you can still use its standalone Provider; no separate Lyricon Central module is needed.</string>
+    <string name="setup_apple_music_ready_summary">HyperLyrics Enhanced bundles the Lyricon service and mainstream Providers as plugins, so no extra module is needed.\n\nAdd your music app plugins below. Add each app to the LSPosed scope (except Qishui Music) and restart the music app to apply (restart SystemUI once when enabling the module for the first time).\n\nIf an app is not listed, you can still use its standalone Provider; no separate Lyricon Central module is needed.</string>
     <string name="setup_available_provider_plugins">Available Plugins</string>
     <string name="setup_apple_music_plugin_summary">Preinstalled; no need to add it again</string>
     <string name="setup_provider_added">Added</string>
     <string name="setup_provider_retry">Retry</string>
     <string name="setup_other_players">Other Music Apps (Untested)</string>
-    <string name="setup_other_players_summary">Install the matching LyricProvider, then restart SystemUI and the music app. Lyricon Central is built in.</string>
+    <string name="setup_other_players_summary">Install the matching LyricProvider, then restart the music app. Lyricon Central is built in.</string>
     <string name="setup_download_provider">Other Apps: Download LyricProvider</string>
     <string name="setup_download_provider_summary">Install the matching LyricProvider for other apps</string>
     <string name="setup_download_superlyric">Download SuperLyric Module</string>
     <string name="setup_download_superlyric_summary">Download, install, and enable the module from GitHub</string>
     <string name="setup_no_dependency">No Dependencies (Experimental Source)</string>
     <string name="setup_no_dependency_summary">No extra components required. Features are limited; bug reports are not accepted.</string>
-    <string name="setup_completion_lyricon">Apple Music uses the built-in Provider. Other apps need only the matching LyricProvider; Lyricon Central is built in. Restart SystemUI and the music app.</string>
+    <string name="setup_completion_lyricon">Apple Music uses the built-in Provider. Other apps need only the matching LyricProvider; Lyricon Central is built in. Restart the music app.</string>
     <string name="setup_completion_superlyric">Enable SuperLyric in LSPosed, then restart the device</string>
     <string name="setup_completion_lyricinfo">Install and enable LyricInfo in LSPosed, select your music app, then restart SystemUI</string>
-    <string name="setup_completion_restart_hint">After adding a plugin, restart SystemUI and the music app, or tap "One-Tap Refresh" at the top-right of Home.</string>
+    <string name="setup_completion_restart_hint">After adding a plugin or standalone Provider, restart the music app (restart SystemUI once when enabling the module for the first time), or tap "One-Tap Refresh" at the top-right of Home.</string>
     <string name="setup_completion_apple_music_only">Apple Music works immediately with no extra module setup.</string>
     <string name="no_lyric_data">No Lyrics Available</string>
     <string name="title_apple_music_force_cellular_data_entry">Always Show Cellular Data on Tablets</string>
@@ -1194,6 +1201,9 @@
         <item quantity="one">%1$d app added</item>
         <item quantity="other">%1$d apps added</item>
     </plurals>
+    <string name="media_session_fallback_guide_title">Find your music app here</string>
+    <string name="media_session_fallback_guide_body">Takes effect immediately once enabled; no SystemUI restart needed.</string>
+    <string name="media_session_fallback_guide_action_acknowledge">Got it</string>
     <!-- Log analysis card -->
     <string name="log_analysis_title">Log analysis</string>
     <string name="log_analysis_check_module">Module</string>

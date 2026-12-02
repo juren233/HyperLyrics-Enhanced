@@ -16,13 +16,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -35,7 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -56,15 +58,13 @@ import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderUiState
 import com.juren233.hyperlyricsenhanced.provider.ProviderPackManifest
 import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
-import com.juren233.hyperlyricsenhanced.ui.component.PinnedHeaderBarLayout
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
-import com.juren233.hyperlyricsenhanced.ui.component.pinnedHeaderProgress
-import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderContentMinHeight
-import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderState
+import com.juren233.hyperlyricsenhanced.ui.component.SwipeableSegmentedTabs
 import com.juren233.hyperlyricsenhanced.ui.component.stateChangeTween
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
+import com.juren233.hyperlyricsenhanced.ui.page.main.restartAppProcesses
 import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBar
 import com.juren233.hyperlyricsenhanced.ui.utils.LocalPageBlurBackdrop
 import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
@@ -79,6 +79,7 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.PullToRefresh
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SnackbarDuration
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
@@ -139,8 +140,6 @@ internal fun LyricProviderScreen(
         )
     }
     val officialUiState = officialUiStateFlow.collectAsState()
-    val pullToRefreshState = rememberPullToRefreshState()
-    var isManualRefreshing by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val pendingStoreState by OfficialProviderPendingRestartStore.state.collectAsState()
     val hasPendingEntries = pendingStoreState.entries.isNotEmpty()
@@ -161,19 +160,9 @@ internal fun LyricProviderScreen(
     val legacyProviderReleaseHome = stringResource(R.string.legacy_provider_release_home)
     val providerErrorTexts = rememberProviderErrorTexts()
     val autoUpdate = rememberProviderAutoUpdateChoice()
-    val lazyListState = rememberLazyListState()
-    val tabsHeader = rememberPinnedHeaderState(key = "lyricon_tabs")
-    val tabs = LyriconTabsState(
-        pagerState = rememberPagerState { LyriconTab.entries.size },
-        header = tabsHeader,
-        listState = lazyListState,
-        // 分页至少填满标签栏以下的区域：标签栏停住时切到较短的标签页，列表不会被拉回。
-        pagesMinHeight = rememberPinnedHeaderContentMinHeight(tabsHeader, lazyListState),
-    )
-    val pinnedHeaderHeight = with(LocalDensity.current) { tabsHeader.heightPx.toDp() }
-    val pinnedProgress by remember(lazyListState, tabsHeader) {
-        derivedStateOf { lazyListState.pinnedHeaderProgress(tabsHeader) }
-    }
+    val pagerState = rememberPagerState { LyriconTab.entries.size }
+    val pluginsListState = rememberLazyListState()
+    val legacyListState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         loadLocalState(context, providerUiStateFlow, officialUiStateFlow)
@@ -217,6 +206,7 @@ internal fun LyricProviderScreen(
     }
 
     val activeInstalledLabels = if (hasInstalledAppsPermission) installedPackageLabels else null
+    val latestInstalledKeys by rememberUpdatedState(activeInstalledLabels?.keys)
     val pendingUi = rememberPendingRestartUi(
         pendingStoreState = pendingStoreState,
         installedLabels = activeInstalledLabels,
@@ -240,7 +230,11 @@ internal fun LyricProviderScreen(
                 },
             )
         }
-        OfficialProviderPendingRestartStore.record(item, requiresScope = enabled)
+        if (enabled) {
+            OfficialProviderPendingRestartStore.record(item, requiresScope = true)
+        } else {
+            OfficialProviderPendingRestartStore.remove(item.catalog.id)
+        }
     }
 
     val updateOfficialProvider: (OfficialProviderItem) -> Unit = { item ->
@@ -345,8 +339,12 @@ internal fun LyricProviderScreen(
     val applyNowOfficialProvider: (OfficialProviderItem) -> Unit = { item ->
         val targets = item.catalog.targetPackages.toList()
         coroutineScope.launch {
-            val stopped = runCatching { killTargetProcesses(targets) }
-                .getOrDefault(false)
+            val stopped = restartAppProcesses(
+                context = context,
+                packages = targets,
+                installedMusicPackages = { latestInstalledKeys },
+                killProcesses = killTargetProcesses,
+            )
             if (stopped) {
                 // 没有进程再运行旧版本：记下已对当前版本执行过，并立即撤掉「重启后生效」提示。
                 val installedVersionCode = PrefsBridge.getInt(
@@ -375,7 +373,6 @@ internal fun LyricProviderScreen(
                 // 强停发生在目标进程「健康宽限期」内时会被算作一次崩溃计数，
                 // 趁手上有 root 把标记清掉，避免两次强停被误判成连续崩溃回退。
                 clearPluginHealthMarkers(item.catalog.id, targets)
-                OfficialProviderPendingRestartStore.remove(item.catalog.id)
             }
             OfficialProviderAcquisitionLog.info(
                 "插件立即生效${if (stopped) "完成" else "失败"}: id=${item.catalog.id} " +
@@ -395,7 +392,7 @@ internal fun LyricProviderScreen(
                 state.copy(items = state.items.filterNot { it.catalog.id == item.catalog.id })
             }
         }.onSuccess {
-            OfficialProviderPendingRestartStore.record(item, requiresScope = false)
+            OfficialProviderPendingRestartStore.remove(item.catalog.id)
             // 有 root 时顺带清掉目标 App filesDir 里该插件的全部状态
             // （崩溃标记/坏版本/已加载版本），避免删除后重装继承旧的坏版本记录。
             coroutineScope.launch {
@@ -427,36 +424,45 @@ internal fun LyricProviderScreen(
             )
         },
         topBar = {
-            // 标签切换器在顶栏这一层画在顶栏之上，见 PinnedHeader.kt。
-            PinnedHeaderBarLayout(
-                state = tabsHeader,
-                listState = lazyListState,
-                // 没有模糊（设备不支持）时顶栏是实色，标签栏也铺同一底色。
-                background = if (blurActive) null else MiuixTheme.colorScheme.surface,
-            ) {
-                BlurredBar(
-                    backdrop = backdrop,
-                    blurEnabled = blurActive,
-                    pinnedHeight = pinnedHeaderHeight,
-                    pinnedProgress = pinnedProgress,
-                ) {
-                    TopAppBar(
-                        color = barColor,
-                        title = stringResource(id = R.string.title_lyric_provider),
-                        scrollBehavior = topAppBarScrollBehavior,
-                        navigationIcon = {
-                            IconButton(onClick = { navigator.pop() }) {
-                                Icon(
-                                    imageVector = MiuixIcons.Back,
-                                    contentDescription = stringResource(id = R.string.back),
-                                )
-                            }
-                        },
-                    )
-                }
+            BlurredBar(backdrop, blurActive) {
+                TopAppBar(
+                    color = barColor,
+                    title = stringResource(id = R.string.title_lyric_provider),
+                    scrollBehavior = topAppBarScrollBehavior,
+                    navigationIcon = {
+                        IconButton(onClick = { navigator.pop() }) {
+                            Icon(
+                                imageVector = MiuixIcons.Back,
+                                contentDescription = stringResource(id = R.string.back),
+                            )
+                        }
+                    },
+                    bottomContent = {
+                        SwipeableSegmentedTabs(
+                            labels = LyriconTab.entries.map { stringResource(it.label) },
+                            pagerState = pagerState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .padding(bottom = 8.dp),
+                        )
+                    },
+                )
             }
         },
     ) { innerPadding ->
+        val top = innerPadding.calculateTopPadding()
+        val bottom = innerPadding.calculateBottomPadding() +
+            if (pendingUi.showCard) pendingCardHeight else 0.dp
+        val refreshContentPadding = remember(top) { PaddingValues(top = top) }
+        val listContentPadding = remember(top, bottom) {
+            PaddingValues(
+                top = top + LYRICON_TAB_TOP_SPACING,
+                start = 0.dp,
+                end = 0.dp,
+                bottom = bottom,
+            )
+        }
         CompositionLocalProvider(LocalPageBlurBackdrop provides backdrop) {
             Box(modifier = Modifier.fillMaxSize()) {
                 Box(
@@ -464,69 +470,57 @@ internal fun LyricProviderScreen(
                         .fillMaxSize()
                         .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
                 ) {
-                    PullToRefresh(
-                        isRefreshing = isManualRefreshing,
-                        onRefresh = {
-                            coroutineScope.launch {
-                                isManualRefreshing = true
-                                try {
-                                    loadLocalState(context, providerUiStateFlow, officialUiStateFlow)
-                                } finally {
-                                    isManualRefreshing = false
-                                }
-                            }
-                        },
-                        pullToRefreshState = pullToRefreshState,
-                        topAppBarScrollBehavior = topAppBarScrollBehavior,
-                        contentPadding = PaddingValues(top = innerPadding.calculateTopPadding()),
-                        refreshTexts = listOf(
-                            stringResource(id = R.string.refresh_pull_down),
-                            stringResource(id = R.string.refresh_release),
-                            stringResource(id = R.string.refreshing),
-                            stringResource(id = R.string.refresh_success),
-                        ),
+                    HorizontalPager(
+                        state = pagerState,
+                        verticalAlignment = Alignment.Top,
+                        beyondViewportPageCount = 1,
                         modifier = Modifier.fillMaxSize(),
-                    ) {
-                        val top = innerPadding.calculateTopPadding()
-                        val bottom = innerPadding.calculateBottomPadding() +
-                            if (pendingUi.showCard) pendingCardHeight else 0.dp
-                        val contentPadding = remember(top, bottom) {
-                            PaddingValues(top = top, start = 0.dp, end = 0.dp, bottom = bottom)
+                    ) { page ->
+                        val tab = LyriconTab.entries[page]
+                        val listState = when (tab) {
+                            LyriconTab.Plugins -> pluginsListState
+                            LyriconTab.Legacy -> legacyListState
                         }
-                        LazyColumn(
-                            state = lazyListState,
-                            modifier = Modifier.pageScrollModifiers(
-                                enableScrollEndHaptic = true,
-                                showTopAppBar = false,
-                                topAppBarScrollBehavior = topAppBarScrollBehavior,
-                            ),
-                            contentPadding = contentPadding,
+                        val listTag = when (tab) {
+                            LyriconTab.Plugins -> LYRICON_PLUGINS_LIST_TEST_TAG
+                            LyriconTab.Legacy -> LYRICON_LEGACY_LIST_TEST_TAG
+                        }
+                        LyriconTabRefreshList(
+                            listState = listState,
+                            listTestTag = listTag,
+                            topAppBarScrollBehavior = topAppBarScrollBehavior,
+                            refreshContentPadding = refreshContentPadding,
+                            listContentPadding = listContentPadding,
+                            onRefresh = {
+                                loadLocalState(context, providerUiStateFlow, officialUiStateFlow)
+                            },
                         ) {
-                            lyriconSections(
-                                official = officialUiState.value,
-                                autoUpdate = autoUpdate,
-                                tabs = tabs,
-                                onOpenDownloads = { navigator.navigate(Route.LyricProviderDownloads) },
-                                pluginContent = {
-                                    OfficialProviderTabContent(
-                                        officialUiState = officialUiState.value,
-                                        expandedStates = expandedStates,
-                                        onOfficialEnabledChange = setOfficialProviderEnabled,
-                                        onUpdateOfficial = updateOfficialProvider,
-                                        onRepairOfficial = repairOfficialProvider,
-                                        onRemoveOfficial = removeOfficialProvider,
-                                        onApplyNowOfficial = applyNowOfficialProvider,
-                                    )
-                                },
-                                legacyContent = {
+                            when (tab) {
+                                LyriconTab.Plugins -> lyriconPluginsSections(
+                                    official = officialUiState.value,
+                                    autoUpdate = autoUpdate,
+                                    onOpenDownloads = { navigator.navigate(Route.LyricProviderDownloads) },
+                                    pluginContent = {
+                                        OfficialProviderTabContent(
+                                            officialUiState = officialUiState.value,
+                                            expandedStates = expandedStates,
+                                            onOfficialEnabledChange = setOfficialProviderEnabled,
+                                            onUpdateOfficial = updateOfficialProvider,
+                                            onRepairOfficial = repairOfficialProvider,
+                                            onRemoveOfficial = removeOfficialProvider,
+                                            onApplyNowOfficial = applyNowOfficialProvider,
+                                        )
+                                    },
+                                )
+                                LyriconTab.Legacy -> item(key = "lyricon_legacy_content") {
                                     LegacyProviderTabContent(
                                         uiState = providerUiState.value,
                                         groupedModules = groupedModules,
                                         expandedStates = expandedStates,
                                         legacyProviderReleaseHome = legacyProviderReleaseHome,
                                     )
-                                },
-                            )
+                                }
+                            }
                         }
                     }
                 }
@@ -540,6 +534,64 @@ internal fun LyricProviderScreen(
                 )
             }
         }
+    }
+}
+
+// TopAppBar 的 bottomContent 底部已有 8.dp 留白，各标签页顶部再补 4.dp，与卡片间 12.dp 垂直节奏统一。
+private val LYRICON_TAB_TOP_SPACING = 4.dp
+
+@Composable
+private fun LyriconTabRefreshList(
+    listState: LazyListState,
+    listTestTag: String,
+    topAppBarScrollBehavior: ScrollBehavior,
+    refreshContentPadding: PaddingValues,
+    listContentPadding: PaddingValues,
+    onRefresh: suspend () -> Unit,
+    content: LazyListScope.() -> Unit,
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val pullToRefreshState = rememberPullToRefreshState()
+    var isManualRefreshing by remember { mutableStateOf(false) }
+    PullToRefresh(
+        isRefreshing = isManualRefreshing,
+        onRefresh = {
+            if (!isManualRefreshing) {
+                coroutineScope.launch {
+                    isManualRefreshing = true
+                    try {
+                        onRefresh()
+                    } finally {
+                        isManualRefreshing = false
+                    }
+                }
+            }
+        },
+        pullToRefreshState = pullToRefreshState,
+        topAppBarScrollBehavior = topAppBarScrollBehavior,
+        contentPadding = refreshContentPadding,
+        refreshTexts = listOf(
+            stringResource(id = R.string.refresh_pull_down),
+            stringResource(id = R.string.refresh_release),
+            stringResource(id = R.string.refreshing),
+            stringResource(id = R.string.refresh_success),
+        ),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(listTestTag)
+                // PullToRefresh 已挂载 topAppBarScrollBehavior 的 nestedScrollConnection，这里保持 false 避免重复挂载与 contentOffset 翻倍。
+                .pageScrollModifiers(
+                    enableScrollEndHaptic = true,
+                    showTopAppBar = false,
+                    topAppBarScrollBehavior = topAppBarScrollBehavior,
+                ),
+            contentPadding = listContentPadding,
+            content = content,
+        )
     }
 }
 
@@ -692,14 +744,6 @@ internal fun OfficialProviderDownloadScreen(
     val partition = remember(availableItems, activeInstalledLabels) {
         partitionDownloadProviders(availableItems, activeInstalledLabels?.keys)
     }
-    val heroState = remember(effectiveUiState, availableItems, partition, sessionAddedPlugins) {
-        resolveDownloadHeroState(
-            uiState = effectiveUiState,
-            availableItems = availableItems,
-            partition = partition,
-            hasSessionAddedPlugins = sessionAddedPlugins.isNotEmpty(),
-        )
-    }
     val pendingUi = rememberPendingRestartUi(
         pendingStoreState = pendingStoreState,
         installedLabels = activeInstalledLabels,
@@ -707,6 +751,22 @@ internal fun OfficialProviderDownloadScreen(
         snackbarHostState = snackbarHostState,
         killTargetProcesses = killTargetProcesses,
     )
+    val hasPendingRestart = pendingUi.summary != null
+    val heroState = remember(
+        effectiveUiState,
+        availableItems,
+        partition,
+        sessionAddedPlugins,
+        hasPendingRestart,
+    ) {
+        resolveDownloadHeroState(
+            uiState = effectiveUiState,
+            availableItems = availableItems,
+            partition = partition,
+            hasSessionAddedPlugins = sessionAddedPlugins.isNotEmpty(),
+            hasPendingRestart = hasPendingRestart,
+        )
+    }
 
     val recordAddedPlugin: (OfficialProviderItem) -> Unit = { added ->
         sessionAddedPlugins = sessionAddedPlugins.filterNot { it.catalog.id == added.catalog.id } + added
@@ -903,11 +963,27 @@ internal fun OfficialProviderDownloadScreen(
                                                 onAddClick = installSingle,
                                             )
                                             AnimatedVisibility(
+                                                visible = heroState.kind != DownloadHeroKind.AllAdded,
+                                                enter = SectionEnter,
+                                                exit = SectionExit,
+                                            ) {
+                                                MissingPluginFallbackCard(
+                                                    onEnableFallback = {
+                                                        navigator.navigate(
+                                                            Route.MediaSessionOnlineFallbackPlayers(showGuide = true),
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                            AnimatedVisibility(
                                                 visible = heroState.kind == DownloadHeroKind.AllAdded,
                                                 enter = SectionEnter,
                                                 exit = SectionExit,
                                             ) {
                                                 AllAddedFeedbackCard(
+                                                    onOpenOnlineSources = {
+                                                        navigator.navigate(Route.OnlineTranslationSources)
+                                                    },
                                                     onOpenGithub = { openUrl(context, ProjectLinks.NEW_ISSUE) },
                                                     onOpenCoolapk = { openUrl(context, ProjectLinks.COOLAPK_PROFILE) },
                                                 )
@@ -947,6 +1023,7 @@ private fun rememberPendingRestartUi(
     snackbarHostState: SnackbarHostState,
     killTargetProcesses: suspend (Collection<String>) -> Boolean,
 ): PendingRestartUiState {
+    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val noRootMessage = stringResource(R.string.toast_one_tap_refresh_no_root)
     val summary = remember(pendingStoreState.entries, installedLabels, currentScopes) {
@@ -960,23 +1037,23 @@ private fun rememberPendingRestartUi(
     val latestInstalledKeys by rememberUpdatedState(installedLabels?.keys)
     val latestKillTargetProcesses by rememberUpdatedState(killTargetProcesses)
     val latestNoRootMessage by rememberUpdatedState(noRootMessage)
-    val refresh: (PendingRestartSummary) -> Unit = remember(coroutineScope, snackbarHostState) {
+    val refresh: (PendingRestartSummary) -> Unit = remember(context, coroutineScope, snackbarHostState) {
         { targetSummary ->
             val packages = targetSummary.refreshPackages
             if (!isRefreshing && packages.isNotEmpty()) {
                 isRefreshing = true
                 coroutineScope.launch {
                     val success = try {
-                        runCatching { latestKillTargetProcesses(packages) }.getOrDefault(false)
+                        restartAppProcesses(
+                            context = context,
+                            packages = packages,
+                            installedMusicPackages = { latestInstalledKeys },
+                            killProcesses = latestKillTargetProcesses,
+                        )
                     } finally {
                         isRefreshing = false
                     }
-                    if (success) {
-                        OfficialProviderPendingRestartStore.onProcessesRestarted(
-                            restartedPackages = packages,
-                            installedPackages = latestInstalledKeys,
-                        )
-                    } else {
+                    if (!success) {
                         snackbarHostState.showSnackbar(
                             message = latestNoRootMessage,
                             duration = SnackbarDuration.Custom(2000L),

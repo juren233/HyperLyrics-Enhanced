@@ -331,7 +331,8 @@
     <string name="provider_action_repair">修复插件</string>
     <string name="provider_remove">移除插件</string>
     <string name="provider_remove_failed">插件移除失败：%1$s</string>
-    <string name="provider_add_success">插件已添加，请重启%1$s与系统界面</string>
+    <string name="provider_add_success">插件已添加，请重启%1$s</string>
+    <string name="provider_add_success_auto_apply">插件已添加，已自动生效</string>
     <string name="provider_add_failed">插件添加失败：%1$s</string>
     <string name="provider_update_failed">插件更新失败：%1$s</string>
     <string name="provider_repair_failed">插件修复失败：%1$s</string>
@@ -395,13 +396,14 @@
     <string name="provider_download_hero_no_permission_summary">不授权不影响添加</string>
     <string name="provider_download_hero_device_done_title">推荐插件均已添加</string>
     <string name="provider_download_hero_device_done_summary">重启下方列出的进程后生效</string>
+    <string name="provider_download_hero_device_done_summary_applied">已全部生效</string>
     <string name="provider_download_hero_all_added_title">暂无更多可添加插件</string>
     <string name="provider_download_hero_all_added_summary">听得还挺多嘛 :3</string>
     <string name="provider_download_hero_retry_note">点击重试</string>
     <string name="provider_download_group_device_apps">推荐插件</string>
     <string name="provider_download_group_other">其他插件</string>
     <string name="provider_download_group_all">全部插件</string>
-    <string name="provider_download_hint_system_media">不用勾选作用域，重启系统界面即可</string>
+    <string name="provider_download_hint_system_media">不用勾选作用域，添加后自动生效</string>
     <string name="provider_download_hint_salt_player">椒盐音乐 12.2.0 起无需此插件</string>
     <string name="provider_download_action_add">添加</string>
     <string name="provider_download_action_adding">正在添加</string>
@@ -413,8 +415,13 @@
     </plurals>
     <string name="provider_download_pending_scope_missing">以下音乐 App 缺少 LSPosed 作用域：%1$s</string>
     <string name="provider_download_action_later">稍后</string>
+    <string name="provider_download_missing_card_title">列表没有你需要的插件？</string>
+    <string name="provider_download_missing_card_body">你可以选择使用第二页的独立 Provider 模块（部分音乐软件内置 Lyricon 接口，它们也在那一页），也可以选择「三方在线源」进行获取在线歌词，直接使用</string>
+    <string name="provider_download_action_go_enable">带我去启用</string>
     <string name="provider_download_all_added_card_title">想要更多音乐 App 获得适配？</string>
     <string name="provider_download_all_added_card_body">在 GitHub 上提 issue 或酷安 App 发帖 @juren233 告诉我，或许你的愿望真的会被实现呢？</string>
+    <string name="provider_download_all_added_card_online_body">你也可以选择「三方在线源」进行获取在线歌词，直接使用</string>
+    <string name="provider_download_action_online_sources">跳转「三方在线源配置」页面</string>
     <string name="provider_download_action_github">GitHub 提建议</string>
     <string name="provider_download_action_coolapk">酷安 @juren233</string>
     <string name="title_lyric_whitelist">歌词白名单</string>
@@ -907,7 +914,7 @@
     <string name="summary_help_supported_devices">仅支持已安装 LSPosed v2.0+ 的 HyperOS 3/4 设备</string>
     <string name="summary_help_prerequisites">① 在 LSPosed 中启用 HyperLyrics Enhanced，并勾选推荐作用域 App（其中的“设置”可按需勾选，只有要在设置中显示 HyperLyrics Enhanced 入口时才需要）\n② 在“歌词设置”中选择合适的歌词源，并在主页打开“米系超级岛歌词”\n③ 重启系统界面和对应的音乐App</string>
     <string name="title_help_lyric_sources">歌词源</string>
-    <string name="summary_help_source_lyricon">Lyricon 可为 Apple Music 及其他受支持的音乐 App 提供歌词。Apple Music Provider 已内置，只需在 LSPosed 中勾选推荐作用域即可使用。\n\n其他音乐 App 可前往“Lyricon配置”添加对应的官方 Provider。HyperLyrics Enhanced 已在系统界面内提供 Lyricon Central 兼容服务，无需额外安装词幕服务。添加或更新 Provider 后，请按页面提示重启相关音乐 App 与系统界面。</string>
+    <string name="summary_help_source_lyricon">Lyricon 可为 Apple Music 及其他受支持的音乐 App 提供歌词。Apple Music Provider 已内置，只需在 LSPosed 中勾选推荐作用域即可使用。\n\n其他音乐 App 可前往“Lyricon配置”添加对应的官方 Provider。HyperLyrics Enhanced 已在系统界面内提供 Lyricon Central 兼容服务，无需额外安装词幕服务。添加或更新 Provider 后，请按页面提示重启相关音乐 App。</string>
     <string name="summary_help_source_superlyric">重启手机</string>
     <string name="summary_help_source_lyricinfo">重启系统界面</string>
     <string name="tag_open_lyricon_configuration">打开 Lyricon配置</string>
@@ -1032,23 +1039,23 @@
 
     <string name="setup_select_lyric_source">选择歌词源</string>
     <string name="setup_apple_music_ready">HyperLyrics Enhanced 独家插件</string>
-    <string name="setup_apple_music_ready_summary">现在 HyperLyrics Enhanced 已将 Lyricon 的词幕服务模块与主流音乐平台的 Provider 模块整合在一起，作为插件功能，实现无需额外模块，还能满足各取所需的需求。\n\n进入主页并正式开始使用之前，可提前在下方添加你所使用的音乐 App 插件。（添加完插件后需要在 lsp 管理器的作用域勾选上对应的音乐 App （汽水音乐除外），并重启你的系统界面与对应的音乐 App 进程，否则无法正常生效！）\n\n如果以下列表未包含你使用的音乐 App 插件，你依旧可以使用经典的独立 Provider 模块，而且无需额外的词幕服务模块，即可使用。</string>
+    <string name="setup_apple_music_ready_summary">现在 HyperLyrics Enhanced 已将 Lyricon 的词幕服务模块与主流音乐平台的 Provider 模块整合在一起，作为插件功能，实现无需额外模块，还能满足各取所需的需求。\n\n进入主页并正式开始使用之前，可提前在下方添加你所使用的音乐 App 插件。（添加完插件后需要在 LSPosed 的作用域勾选对应的音乐 App（汽水音乐除外），并重启对应的音乐 App 进程即可生效；首次启用模块还需重启一次系统界面。）\n\n如果以下列表未包含你使用的音乐 App 插件，你依旧可以使用经典的独立 Provider 模块，而且无需额外的词幕服务模块，即可使用。</string>
     <string name="setup_available_provider_plugins">可添加的插件</string>
     <string name="setup_apple_music_plugin_summary">已预先内置，无需重复添加</string>
     <string name="setup_provider_added">已添加</string>
     <string name="setup_provider_retry">重试</string>
     <string name="setup_other_players">其他音乐 App（尚未测试）</string>
-    <string name="setup_other_players_summary">只需安装对应的 LyricProvider。Lyricon Central 已内置，安装 Provider 后重启系统界面和音乐 App。</string>
+    <string name="setup_other_players_summary">只需安装对应的 LyricProvider。Lyricon Central 已内置，安装 Provider 后重启音乐 App 即可。</string>
     <string name="setup_download_provider">其他 App：下载 LyricProvider</string>
     <string name="setup_download_provider_summary">仅供其他音乐 App 使用：安装对应版本的 LyricProvider</string>
     <string name="setup_download_superlyric">下载 SuperLyric</string>
     <string name="setup_download_superlyric_summary">请前往 Github 下载安装并启用模块</string>
     <string name="setup_no_dependency">无需额外依赖（实验性歌词源）</string>
     <string name="setup_no_dependency_summary">无需下载额外组件，功能受限，不接受bug反馈</string>
-    <string name="setup_completion_lyricon">Apple Music 可直接使用内置 Provider；其他音乐 App 只需安装对应的 LyricProvider。无需额外安装 Lyricon Central。完成后请重启系统界面和音乐 App。</string>
+    <string name="setup_completion_lyricon">Apple Music 可直接使用内置 Provider；其他音乐 App 只需安装对应的 LyricProvider。无需额外安装 Lyricon Central。完成后请重启音乐 App。</string>
     <string name="setup_completion_superlyric">请前往 LSPosed 启用 SuperLyric 模块，重启手机后即可使用</string>
     <string name="setup_completion_lyricinfo">安装歌词获取模块后，在 LSPosed 中启用并勾选音乐软件，重启系统界面即可使用</string>
-    <string name="setup_completion_restart_hint">添加完插件请重启系统界面与对应的音乐 App 进程，你可以在主页右上角点击“一键刷新”按钮进行重启。</string>
+    <string name="setup_completion_restart_hint">添加完插件或独立 Provider 后请重启对应的音乐 App（首次启用模块还需重启一次系统界面），你可以在主页右上角点击“一键刷新”按钮进行重启。</string>
     <string name="setup_completion_apple_music_only">Apple Music用户可直接使用，无需额外模块设置。</string>
     <string name="no_lyric_data">歌词源无数据</string>
     <string name="title_apple_music_force_cellular_data_entry">强制平板显示蜂窝数据入口</string>
@@ -1183,6 +1190,9 @@
     <plurals name="media_session_fallback_players_count">
         <item quantity="other">已添加 %1$d 个应用</item>
     </plurals>
+    <string name="media_session_fallback_guide_title">在这里找到你的音乐 App</string>
+    <string name="media_session_fallback_guide_body">开启 App 后可立即生效，无需重启系统界面</string>
+    <string name="media_session_fallback_guide_action_acknowledge">我知道了</string>
     <!-- 日志分析卡片 -->
     <string name="log_analysis_title">日志分析</string>
     <string name="log_analysis_check_module">模块激活</string>

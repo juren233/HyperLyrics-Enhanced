@@ -32,11 +32,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -167,6 +169,81 @@ object StatusGlyphs {
             moveTo(12f, 7.3f)
             lineTo(12f, 12.6f)
         }, dotY = 16.2f)
+    }
+}
+
+/** 24dp 圆形状态/提示图标与日志分析页 `StatusGlyph` 共用的比例参数。 */
+internal object StatusGlyphDefaults {
+    val DefaultSize = 24.dp
+    val TitleSpacing = 10.dp
+    const val SoftFillAlpha = 0.16f
+    const val StrokeRatio = 0.2f
+    const val FilledStrokeRatio = 0.17f
+    const val DotRadiusRatio = 0.62f
+}
+
+/**
+ * 圆形/自定义底形的状态小图标画布：统一计算浅底填充、符号着墨与线宽比例。
+ */
+@Composable
+internal fun StatusGlyphCanvas(
+    tone: Color,
+    ink: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = StatusGlyphDefaults.DefaultSize,
+    filled: Boolean = false,
+    drawBackground: DrawScope.(radius: Float, fill: Color) -> Unit = { radius, fill ->
+        drawCircle(color = fill, radius = radius)
+    },
+    drawSymbol: DrawScope.(radius: Float, ink: Color, stroke: Float) -> Unit,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val r = this.size.minDimension / 2f
+        val fill = if (filled) tone else tone.copy(alpha = StatusGlyphDefaults.SoftFillAlpha)
+        val symbolInk = if (filled) Color.White else ink
+        val stroke = r * if (filled) StatusGlyphDefaults.FilledStrokeRatio else StatusGlyphDefaults.StrokeRatio
+        drawBackground(r, fill)
+        drawSymbol(r, symbolInk, stroke)
+    }
+}
+
+/** 与日志分析页 `StatusGlyph` 同款圆形底色与比例的问号图标。 */
+@Composable
+internal fun CircularQuestionGlyph(
+    modifier: Modifier = Modifier,
+    tone: HeroTone = HeroTone.Accent,
+    size: Dp = StatusGlyphDefaults.DefaultSize,
+) {
+    val palette = heroPalette(tone)
+    StatusGlyphCanvas(
+        tone = palette.content,
+        ink = palette.glyphInk,
+        size = size,
+        modifier = modifier,
+    ) { r, ink, stroke ->
+        val hook = Path().apply {
+            moveTo(r * 0.70f, r * 0.78f)
+            cubicTo(
+                r * 0.70f, r * 0.45f,
+                r * 1.30f, r * 0.45f,
+                r * 1.30f, r * 0.78f,
+            )
+            cubicTo(
+                r * 1.30f, r * 0.99f,
+                r, r * 0.98f,
+                r, r * 1.13f,
+            )
+        }
+        drawPath(
+            path = hook,
+            color = ink,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawCircle(
+            color = ink,
+            radius = stroke * StatusGlyphDefaults.DotRadiusRatio,
+            center = Offset(r, r * 1.46f),
+        )
     }
 }
 

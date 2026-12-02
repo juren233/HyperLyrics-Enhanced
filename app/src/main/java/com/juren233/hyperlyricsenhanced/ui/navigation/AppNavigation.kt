@@ -195,7 +195,9 @@ fun AppNavigation(startRoute: Route) {
             appEntry<Route.HyperIslandAlbumCoverWhitelist>(swipeDismiss = swipeDismiss) { HyperIslandAlbumCoverWhitelistPage() }
             appEntry<Route.HyperIslandPureMusicKeywords>(swipeDismiss = swipeDismiss) { HyperIslandPureMusicKeywordsPage() }
             appEntry<Route.HyperIslandRealRhythmCustom>(swipeDismiss = swipeDismiss) { HyperIslandRealRhythmCustomPage() }
-            appEntry<Route.MediaSessionOnlineFallbackPlayers>(swipeDismiss = swipeDismiss) { MediaSessionOnlineFallbackPlayersPage() }
+            appEntry<Route.MediaSessionOnlineFallbackPlayers>(swipeDismiss = swipeDismiss) { route ->
+                MediaSessionOnlineFallbackPlayersPage(showGuide = route.showGuide)
+            }
             appEntry<Route.MediaCardSettings>(swipeDismiss = swipeDismiss) { MediaCardSettingsPage() }
             appEntry<Route.LockScreenAodSettings>(swipeDismiss = swipeDismiss) { LockScreenAodSettingsPage() }
             appEntry<Route.ClassicAodSettings>(swipeDismiss = swipeDismiss) { ClassicAodSettingsPage() }

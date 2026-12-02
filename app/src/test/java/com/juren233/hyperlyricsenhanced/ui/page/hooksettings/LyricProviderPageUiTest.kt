@@ -13,15 +13,26 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
@@ -35,13 +46,13 @@ import com.juren233.hyperlyricsenhanced.provider.ProviderPackManifest
 import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Navigator
-import com.juren233.hyperlyricsenhanced.ui.page.main.OneTapRefreshSelectionPolicy
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -210,18 +221,18 @@ class LyricProviderPageUiTest {
         compose.waitForIdle()
 
         compose.onNodeWithText("有 1 个插件改动，重启后生效").assertExists()
-        compose.onNodeWithText("系统界面").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("系统界面").fetchSemanticsNodes().size)
         assertEquals(2, compose.onAllNodesWithText("网易云音乐").fetchSemanticsNodes().size)
         compose.onNodeWithText("以下音乐 App 缺少 LSPosed 作用域：网易云音乐").assertExists()
 
-        // 点击「一键刷新」不再弹出二级勾选弹窗，直接强停目标进程并清空待重启卡。
+        // 点击「一键刷新」不再弹出二级勾选弹窗，直接强停音乐 App 进程并清空待重启卡（不含系统界面）。
         compose.onNodeWithText("一键刷新").performClick()
         compose.waitForIdle()
 
         assertEquals(0, compose.onAllNodesWithText("取消").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("所有音乐App").fetchSemanticsNodes().size)
         assertEquals(
-            listOf(listOf(OneTapRefreshSelectionPolicy.SYSTEM_UI_PACKAGE, "com.netease.cloudmusic")),
+            listOf(listOf("com.netease.cloudmusic")),
             killedBatches,
         )
         assertEquals(0, compose.onAllNodesWithText("有 1 个插件改动，重启后生效").fetchSemanticsNodes().size)
@@ -278,48 +289,64 @@ class LyricProviderPageUiTest {
     }
 
     @Test
-    fun `disabling and removing plugin shows pending card without scope warning or old snackbar`() {
+    fun `disabling and removing plugin does not record pending card and clears existing entry`() {
         launchPage(
-            items = listOf(providerItem("netease", enabled = true)),
-            installedApps = mapOf("com.netease.cloudmusic" to "网易云音乐"),
+            items = listOf(
+                providerItem("netease", enabled = true),
+                providerItem("qishui", enabled = false),
+            ),
+            installedApps = mapOf(
+                "com.netease.cloudmusic" to "网易云音乐",
+                "com.luna.music" to "汽水音乐",
+            ),
             scopes = emptySet(),
         )
         compose.waitForIdle()
 
-        // 停用插件：弹出待重启浮动卡，绝不报缺少 LSPosed 作用域，也不弹旧 snackbar。
+        // 停用插件：不进待生效卡片，也不弹旧 snackbar。
         compose.onAllNodes(isSwitchMatcher()).onFirst().performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithText("有 1 个插件改动，重启后生效").assertExists()
-        compose.onNodeWithText("系统界面").assertExists()
-        assertEquals(0, compose.onAllNodesWithText("缺少 LSPosed 作用域", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("有 1 个插件改动，重启后生效").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("更改已生效", substring = true).fetchSemanticsNodes().size)
 
-        // 点「稍后」收起，再打开开关后重新唤出且正常提示缺失作用域。
-        compose.onNodeWithText("稍后").performClick()
-        compose.waitForIdle()
-        assertEquals(0, compose.onAllNodesWithText("有 1 个插件改动，重启后生效").fetchSemanticsNodes().size)
-
+        // 启用普通插件：弹出待生效卡（不含系统界面）并正常提示缺失作用域。
         compose.onAllNodes(isSwitchMatcher()).onFirst().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("有 1 个插件改动，重启后生效").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("系统界面").fetchSemanticsNodes().size)
         compose.onNodeWithText("以下音乐 App 缺少 LSPosed 作用域：网易云音乐").assertExists()
 
-        // 移除插件：弹出待重启卡（requiresScope = false），不报缺失作用域，也不弹「插件已移除」snackbar。
-        compose.onNodeWithText("稍后").performClick()
+        // 已有待生效条目时停用该插件：同步删掉待生效条目，卡片消失。
+        compose.onAllNodes(isSwitchMatcher()).onFirst().performClick()
         compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("有 1 个插件改动，重启后生效").fetchSemanticsNodes().size)
+        assertTrue(OfficialProviderPendingRestartStore.state.value.entries.isEmpty())
+
+        // 启用 systemMediaRuntime（汽水音乐）：自动生效，不进待生效卡片。
+        compose.onAllNodes(isSwitchMatcher())[1].performClick()
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("有 1 个插件改动，重启后生效").fetchSemanticsNodes().size)
+        assertTrue(OfficialProviderPendingRestartStore.state.value.entries.isEmpty())
+
+        // 再次启用网易云使其进入待生效卡片，然后移除该插件：同步删掉待生效条目，且不弹「插件已移除」snackbar。
+        compose.onAllNodes(isSwitchMatcher()).onFirst().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("有 1 个插件改动，重启后生效").assertExists()
+
         compose.onAllNodesWithText("网易云音乐").onFirst().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("移除插件").performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithText("有 1 个插件改动，重启后生效").assertExists()
-        assertEquals(0, compose.onAllNodesWithText("缺少 LSPosed 作用域", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("有 1 个插件改动，重启后生效").fetchSemanticsNodes().size)
+        assertTrue(OfficialProviderPendingRestartStore.state.value.entries.isEmpty())
         assertEquals(0, compose.onAllNodesWithText("插件已移除").fetchSemanticsNodes().size)
     }
 
     @Test
     fun `update repair and applyNow synchronize pending restart store without old success snackbars`() {
+        val killedBatches = mutableListOf<List<String>>()
         launchPage(
             items = listOf(
                 providerItem("netease", installedVersionCode = 10, updateVersionCode = 11),
@@ -330,7 +357,10 @@ class LyricProviderPageUiTest {
                 "com.tencent.qqmusic" to "QQ音乐",
             ),
             scopes = setOf("com.android.systemui"),
-            killTargetProcesses = { true },
+            killTargetProcesses = { packages ->
+                killedBatches += packages.toList()
+                true
+            },
         )
         compose.waitForIdle()
 
@@ -353,10 +383,15 @@ class LyricProviderPageUiTest {
         compose.onNodeWithText("有 2 个插件改动，重启后生效").assertExists()
         assertEquals(0, compose.onAllNodesWithText("插件已修复", substring = true).fetchSemanticsNodes().size)
 
-        // 3. 立即生效强停成功：将 qqmusic 移出待重启 store，并保留「立即生效」snackbar。
+        // 3. 立即生效强停成功：走 AppProcessRestarter.restartAppProcesses 统一清掉 qqmusic，保留 netease 与「立即生效」snackbar。
         compose.onNodeWithText("立即生效（强行停止音乐 App）").performClick()
         compose.waitForIdle()
 
+        assertEquals(
+            listOf(OfficialProviderCatalog.definitionForId("qqmusic")!!.targetPackages.toList()),
+            killedBatches,
+        )
+        assertEquals(listOf("netease"), OfficialProviderPendingRestartStore.state.value.entries.map { it.pluginId })
         compose.onNodeWithText("已停止音乐 App，重新打开后生效").assertExists()
         compose.onNodeWithText("有 1 个插件改动，重启后生效").assertExists()
     }
@@ -459,7 +494,8 @@ class LyricProviderPageUiTest {
         compose.mainClock.advanceTimeBy(50)
 
         compose.onNodeWithText("有 1 个插件改动，重启后生效").assertExists()
-        compose.onNodeWithText("系统界面").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("系统界面").fetchSemanticsNodes().size)
+        assertTrue(compose.onAllNodesWithText("网易云音乐").fetchSemanticsNodes().size >= 2)
         compose.onNodeWithText("稍后").performClick()
         assertFalse(OfficialProviderPendingRestartStore.state.value.dismissed)
 
@@ -468,5 +504,142 @@ class LyricProviderPageUiTest {
         compose.waitForIdle()
 
         assertEquals(0, compose.onAllNodesWithText("有 1 个插件改动，重启后生效").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `applyNow uses restartAppProcesses and removes sole pending card without system ui`() {
+        val killedBatches = mutableListOf<List<String>>()
+        val qq = providerItem("qqmusic", installedVersionCode = 10, restartPending = true)
+        OfficialProviderPendingRestartStore.record(qq, requiresScope = true)
+
+        launchPage(
+            items = listOf(qq),
+            installedApps = mapOf("com.tencent.qqmusic" to "QQ音乐"),
+            scopes = setOf("com.android.systemui"),
+            killTargetProcesses = { packages ->
+                killedBatches += packages.toList()
+                true
+            },
+        )
+        compose.waitForIdle()
+
+        compose.onNodeWithText("有 1 个插件改动，重启后生效").assertExists()
+        compose.onNode(hasText("QQ音乐 & 小米音乐") and hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("立即生效（强行停止音乐 App）").performClick()
+        compose.waitForIdle()
+
+        assertEquals(
+            listOf(OfficialProviderCatalog.definitionForId("qqmusic")!!.targetPackages.toList()),
+            killedBatches,
+        )
+        assertTrue(OfficialProviderPendingRestartStore.state.value.entries.isEmpty())
+        assertEquals(0, compose.onAllNodesWithText("有 1 个插件改动，重启后生效").fetchSemanticsNodes().size)
+        compose.onNodeWithText("已停止音乐 App，重新打开后生效").assertExists()
+    }
+
+    @Test
+    fun `plugins and legacy tabs scroll independently without dragging plugins back to top`() {
+        val allOfficialItems = OfficialProviderCatalog.definitions.map { providerItem(it.id) }
+        val firstPluginName = allOfficialItems.first().catalog.displayName
+        val lastPluginName = allOfficialItems.last().catalog.displayName
+        launchPage(items = allOfficialItems)
+        compose.waitForIdle()
+
+        // 1. 两页对应两个独立的 LazyColumn 节点，且 LyriconHeroCard 仅位于「插件」页内。
+        compose.onNodeWithTag(LYRICON_PLUGINS_LIST_TEST_TAG).assertExists()
+        compose.onNodeWithTag(LYRICON_LEGACY_LIST_TEST_TAG).assertExists()
+        compose.onNode(
+            hasTestTag(LYRICON_PLUGINS_LIST_TEST_TAG) and hasAnyDescendant(hasTestTag(LYRICON_HERO_CARD_TEST_TAG)),
+        ).assertExists()
+        compose.onNode(
+            hasTestTag(LYRICON_LEGACY_LIST_TEST_TAG) and hasAnyDescendant(hasTestTag(LYRICON_HERO_CARD_TEST_TAG)),
+        ).assertDoesNotExist()
+        compose.onNodeWithTag(LYRICON_HERO_CARD_TEST_TAG).assertIsDisplayed()
+        compose.onNodeWithText(firstPluginName).assertIsDisplayed()
+        val tabsTopExpanded = compose.onNodeWithText("插件").getUnclippedBoundsInRoot().top
+
+        // 2. 在「插件」页触控上划，验证可顺畅折叠顶栏大标题，再大幅滚到底部使顶部头卡/首项滚出视口。
+        compose.onNodeWithTag(LYRICON_PLUGINS_LIST_TEST_TAG).performTouchInput {
+            swipeUp()
+        }
+        compose.waitForIdle()
+        val tabsTopCollapsed = compose.onNodeWithText("插件").getUnclippedBoundsInRoot().top
+        assertTrue(
+            "插件页上划应通过 PullToRefresh 折叠顶栏大标题：expanded=$tabsTopExpanded collapsed=$tabsTopCollapsed",
+            tabsTopCollapsed < tabsTopExpanded - 5.dp,
+        )
+
+        compose.onNodeWithText(lastPluginName).performScrollTo()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag(LYRICON_HERO_CARD_TEST_TAG).assertIsNotDisplayed()
+        compose.onNodeWithText(firstPluginName).assertIsNotDisplayed()
+        compose.onNodeWithText(lastPluginName).assertIsDisplayed()
+        val scrolledLastBounds = compose.onNodeWithText(lastPluginName).getUnclippedBoundsInRoot()
+        val scrolledPluginsAxis = compose.onNodeWithTag(LYRICON_PLUGINS_LIST_TEST_TAG)
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+            .value()
+        assertTrue("向下滚动后插件列表滚动位置应大于 0，实际 $scrolledPluginsAxis", scrolledPluginsAxis > 0f)
+
+        // 3. 切到「独立 Provider (APP)」页：从顶部干净显示，且不能继续向下滚出大片空白，同时可顺畅展开顶栏。
+        compose.onNodeWithText("独立 Provider (APP)").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag(LYRICON_HERO_CARD_TEST_TAG).assertIsNotDisplayed()
+        val legacyEmptyCard = compose.onNodeWithText("未发现独立 Provider 模块")
+        legacyEmptyCard.assertIsDisplayed()
+        val legacyAxis = compose.onNodeWithTag(LYRICON_LEGACY_LIST_TEST_TAG)
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+        assertEquals(
+            "独立 Provider 页在空状态下不应存在可向下滚出的长空白区域",
+            0f,
+            legacyAxis.maxValue(),
+            1f,
+        )
+        // 在短页先下划展开顶栏大标题，再上划验证列表不会滚出大片空白。
+        compose.onNodeWithTag(LYRICON_LEGACY_LIST_TEST_TAG).performTouchInput {
+            swipeDown(startY = centerY - 60f, endY = centerY + 120f)
+        }
+        compose.waitForIdle()
+        val tabsTopReExpanded = compose.onNodeWithText("插件").getUnclippedBoundsInRoot().top
+        assertTrue(
+            "切到独立 Provider 页后下划应能重新展开顶栏：collapsed=$tabsTopCollapsed reExpanded=$tabsTopReExpanded",
+            tabsTopReExpanded > tabsTopCollapsed + 5.dp,
+        )
+        val legacyTopBeforeSwipe = legacyEmptyCard.getUnclippedBoundsInRoot().top
+        compose.onNodeWithTag(LYRICON_LEGACY_LIST_TEST_TAG).performTouchInput {
+            swipeUp()
+        }
+        compose.waitForIdle()
+        legacyEmptyCard.assertIsDisplayed()
+        val legacyTopAfterSwipe = legacyEmptyCard.getUnclippedBoundsInRoot().top
+        assertTrue(
+            "独立 Provider 页上划后应停留在顶部（仅允许顶栏折叠差值）：before=$legacyTopBeforeSwipe after=$legacyTopAfterSwipe",
+            legacyTopAfterSwipe >= legacyTopBeforeSwipe - (tabsTopExpanded - tabsTopCollapsed) - 2.dp,
+        )
+
+        // 4. 再切回「插件」页：保持先前滚动位置不回顶。
+        compose.onNodeWithText("插件").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag(LYRICON_HERO_CARD_TEST_TAG).assertIsNotDisplayed()
+        compose.onNodeWithText(firstPluginName).assertIsNotDisplayed()
+        compose.onNodeWithText(lastPluginName).assertIsDisplayed()
+        val restoredPluginsAxis = compose.onNodeWithTag(LYRICON_PLUGINS_LIST_TEST_TAG)
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+            .value()
+        assertTrue(
+            "切回插件页应保持先前的滚动位置：before=$scrolledPluginsAxis restored=$restoredPluginsAxis",
+            kotlin.math.abs(scrolledPluginsAxis - restoredPluginsAxis) <= 2f,
+        )
+        val restoredLastBounds = compose.onNodeWithText(lastPluginName).getUnclippedBoundsInRoot()
+        assertTrue(
+            "切回插件页末项位置应保持不变：before=$scrolledLastBounds restored=$restoredLastBounds",
+            kotlin.math.abs(scrolledLastBounds.top.value - restoredLastBounds.top.value) <= 2f,
+        )
     }
 }
