@@ -217,6 +217,12 @@ internal object KuwoLyricsParser {
                         if (lines.last().translation == null) lines.last().translation = line.text
                     } else if (line.text.isNotBlank()) {
                         lines += MutableLine(line.begin, line.text, line.words)
+                    } else {
+                        lines.lastOrNull()?.let { previous ->
+                            if (previous.explicitEnd == null && line.begin > previous.begin) {
+                                previous.explicitEnd = line.begin
+                            }
+                        }
                     }
                 }
                 LineKind.TIMED -> if (line.text.isNotBlank()) {
@@ -228,6 +234,7 @@ internal object KuwoLyricsParser {
             val end = maxOf(
                 line.begin + 1L,
                 line.words.maxOfOrNull(LyricsWord::end)
+                    ?: line.explicitEnd
                     ?: lines.getOrNull(index + 1)?.begin
                     ?: line.begin + 5_000L,
             )
@@ -313,6 +320,7 @@ internal object KuwoLyricsParser {
         val words: List<LyricsWord>,
         var translation: String? = null,
         var roma: String? = null,
+        var explicitEnd: Long? = null,
     )
 
     private enum class LineKind { TIMED, AUXILIARY, PLAIN }

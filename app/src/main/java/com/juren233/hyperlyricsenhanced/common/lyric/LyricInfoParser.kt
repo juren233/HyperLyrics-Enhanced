@@ -55,6 +55,14 @@ object LyricInfoParser {
                         i += 1
                     }
                 } else {
+                    if (current.timeMs >= 0) {
+                        resultLines.lastOrNull()?.let { previous ->
+                            if (previous.end <= previous.begin && current.timeMs > previous.begin) {
+                                previous.end = current.timeMs
+                                previous.duration = previous.end - previous.begin
+                            }
+                        }
+                    }
                     i += 1
                 }
             }
@@ -138,12 +146,19 @@ object LyricInfoParser {
 
         val wm = wordRe.matcher(wordPart)
         val words = mutableListOf<LyricWord>()
+        var trailingEndMs: Long? = null
         while (wm.find()) {
             val wordBegin = wm.group(1)!!.toLong() * 60000 +
                     wm.group(2)!!.toLong() * 1000 +
                     (if (wm.group(3)!!.length == 2) wm.group(3)!!.toLong() * 10 else wm.group(3)!!.toLong())
             val wordText = wm.group(4) ?: ""
-            if (wordText.isBlank()) continue
+            if (wordText.isBlank()) {
+                if (words.isNotEmpty() && wordBegin > words.last().begin) {
+                    trailingEndMs = wordBegin
+                }
+                continue
+            }
+            trailingEndMs = null
             words.add(LyricWord(begin = wordBegin, end = wordBegin + 500, duration = 500, text = wordText))
         }
 
@@ -154,8 +169,9 @@ object LyricInfoParser {
             words[i].end = words[i + 1].begin
             words[i].duration = words[i].end - words[i].begin
         }
-        words.last().end = words.last().begin + 500
-        words.last().duration = 500
+        val lastWordEnd = trailingEndMs?.takeIf { it > words.last().begin } ?: (words.last().begin + 500)
+        words.last().end = lastWordEnd
+        words.last().duration = lastWordEnd - words.last().begin
 
         // 行级时间以第一个词的 begin 为准（行首时间戳可能与词级时间不一致）
         val lineBegin = words.first().begin

@@ -26,11 +26,12 @@ internal class SongPreprocessor(
 
     fun prepare(song: Song): List<TimedLine> {
         val filled = fillGap(song)
-        val preparedLyrics = if (mergeOverlappingLyrics) {
+        val grouped = if (mergeOverlappingLyrics) {
             groupOverlappingLyrics(filled.lyrics.orEmpty())
         } else {
             filled.lyrics.orEmpty()
         }
+        val preparedLyrics = normalizeStretchedWordTimedEnds(grouped)
         val lines = mutableListOf<TimedLine>()
         var prev: TimedLine? = null
         preparedLyrics.forEach { lyric ->
@@ -42,6 +43,85 @@ internal class SongPreprocessor(
             prev = tl
         }
         return lines
+    }
+
+    /**
+     * 部分第三方/自定义歌词源会把行尾时间拉长到下一句起点（或未填 end），即使逐字时间轴
+     * 早已结束，从而遮蔽 7s 以上间奏。仅在 end 缺失或贴近下一句起点且逐字结束后存在有效
+     * 间奏空档时按逐字实际尾时收口，避免影响普通连续歌词与重叠对唱分组。
+     */
+    private fun normalizeStretchedWordTimedEnds(
+        lyrics: List<IRichLyricLine>,
+    ): List<IRichLyricLine> {
+        if (lyrics.isEmpty()) return lyrics
+        return lyrics.mapIndexed { index, line ->
+            if (line.isTitleLine() ||
+                line.metadata?.getBoolean(LyricMetadataKeys.OVERLAPPING_LYRICS_GROUP) == true
+            ) {
+                return@mapIndexed line
+            }
+            val vocalEnd = resolveVocalEndMs(line) ?: return@mapIndexed line
+            val nextLyricBegin = nextLyricBegin(lyrics, index)
+            val missingEnd = line.end <= line.begin
+            val stretchedAcrossInterlude = nextLyricBegin != null &&
+                line.end >= nextLyricBegin - 1L &&
+                nextLyricBegin - vocalEnd >= InterludeTracker.DEFAULT_MIN_GAP_MS
+            if (!missingEnd && !stretchedAcrossInterlude) return@mapIndexed line
+            val adjustedEnd = if (nextLyricBegin != null) {
+                vocalEnd.coerceAtMost(nextLyricBegin)
+            } else {
+                vocalEnd
+            }
+            if (adjustedEnd <= line.begin || adjustedEnd == line.end) return@mapIndexed line
+            RichLyricLine(
+                begin = line.begin,
+                end = adjustedEnd,
+                duration = adjustedEnd - line.begin,
+                isAlignedRight = line.isAlignedRight,
+                metadata = line.metadata,
+                text = line.text,
+                words = line.words,
+                secondary = line.secondary,
+                secondaryWords = line.secondaryWords,
+                translation = line.translation,
+                translationWords = line.translationWords,
+                roma = line.roma,
+            )
+        }
+    }
+
+    private fun resolveVocalEndMs(line: IRichLyricLine): Long? {
+        if (!line.secondary.isNullOrBlank() && line.secondaryWords.isNullOrEmpty()) return null
+        val words = line.words.orEmpty()
+        val secondaryWords = line.secondaryWords.orEmpty()
+        if (words.isEmpty() && secondaryWords.isEmpty()) return null
+        var maxEnd = Long.MIN_VALUE
+        for (word in words) {
+            val end = effectiveWordEnd(word)
+            if (end > word.begin && end > maxEnd) maxEnd = end
+        }
+        for (word in secondaryWords) {
+            val end = effectiveWordEnd(word)
+            if (end > word.begin && end > maxEnd) maxEnd = end
+        }
+        return maxEnd.takeIf { it > line.begin }
+    }
+
+    private fun effectiveWordEnd(word: LyricWord): Long = when {
+        word.end > word.begin -> word.end
+        word.duration > 0L -> word.begin + word.duration
+        else -> word.end
+    }
+
+    private fun nextLyricBegin(lyrics: List<IRichLyricLine>, index: Int): Long? {
+        val currentBegin = lyrics[index].begin
+        for (i in index + 1 until lyrics.size) {
+            val candidate = lyrics[i]
+            if (candidate.isTitleLine()) continue
+            if (candidate.text.isNullOrBlank() && candidate.secondary.isNullOrBlank()) continue
+            return candidate.begin.takeIf { it > currentBegin }
+        }
+        return null
     }
 
     private fun groupOverlappingLyrics(

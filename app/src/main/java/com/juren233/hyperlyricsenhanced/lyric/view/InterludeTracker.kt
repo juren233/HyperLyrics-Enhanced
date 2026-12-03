@@ -8,10 +8,14 @@ package com.juren233.hyperlyricsenhanced.lyric.view
 
 internal class InterludeTracker(
     lines: List<TimedLine> = emptyList(),
-    private val minGapMs: Long = 7_000L
+    private val minGapMs: Long = DEFAULT_MIN_GAP_MS
 ) {
 
-    private val firstLyric = lines.firstOrNull { !it.isTitleLine() }
+    companion object {
+        internal const val DEFAULT_MIN_GAP_MS = 7_000L
+    }
+
+    private val firstLyric = lines.firstOrNull { !it.isNonLyricLine() }
 
     /**
      * [advanceMs] 是"提前预览下一句"的提前量：开启后间奏指示器接管预览原本
@@ -27,18 +31,20 @@ internal class InterludeTracker(
     ): Interlude? {
         current?.let { if (posMs in it.start until it.end) return it }
 
-        val previous = lineAtOrBefore?.takeUnless { it.isTitleLine() }
+        val previous = lineAtOrBefore?.previousLyricOrSelf()
+        val previousEnd = previous?.resolveEndMs()
+        if (previous != null && previousEnd == null) return null
         val advance = if (previous != null) advanceMs else null
         val start = when {
             previous == null -> 0L
-            advance == null -> previous.end + 1L
-            else -> previous.end - advance
+            advance == null -> previousEnd!! + 1L
+            else -> previousEnd!! - advance
         }
         if (previous != null && posMs < start) return null
 
         val next = lineAtOrBefore?.nextLyric() ?: firstLyric ?: return null
 
-        val gap = next.begin - (previous?.end ?: 0L)
+        val gap = next.begin - (previousEnd ?: 0L)
         if (gap < minGapMs) return null
         val end = if (advance == null) next.begin else next.begin - advance
         if (posMs !in start until end) return null
@@ -51,11 +57,28 @@ internal class InterludeTracker(
         )
     }
 
-    private fun TimedLine.nextLyric(): TimedLine? {
-        var candidate = next
-        while (candidate?.isTitleLine() == true) candidate = candidate.next
+    private fun TimedLine.resolveEndMs(): Long? {
+        if (end > begin) return end
+        return next?.takeIf { it.isBlankSpacerLine() && it.begin > begin }?.begin
+    }
+
+    private fun TimedLine.previousLyricOrSelf(): TimedLine? {
+        var candidate: TimedLine? = this
+        while (candidate?.isNonLyricLine() == true) candidate = candidate.previous
         return candidate
     }
+
+    private fun TimedLine.nextLyric(): TimedLine? {
+        var candidate = next
+        while (candidate?.isNonLyricLine() == true) candidate = candidate.next
+        return candidate
+    }
+
+    private fun TimedLine.isNonLyricLine(): Boolean =
+        isTitleLine() || isBlankSpacerLine()
+
+    private fun TimedLine.isBlankSpacerLine(): Boolean =
+        !isTitleLine() && text.isNullOrBlank() && secondary.isNullOrBlank()
 
     private fun TimedLine.isTitleLine(): Boolean =
         metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true

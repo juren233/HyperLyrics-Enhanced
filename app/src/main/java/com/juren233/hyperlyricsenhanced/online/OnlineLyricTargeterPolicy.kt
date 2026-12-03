@@ -319,6 +319,7 @@ internal fun OnlineLyricTargeter.toLrcLines(lyricsResult: LyricsResult): List<Lr
                 originalText = content,
                 pronunciation = romanizationsByStart[line.start],
             ),
+            endTimeMs = line.end.takeIf { it > line.start },
         )
     }
 }
