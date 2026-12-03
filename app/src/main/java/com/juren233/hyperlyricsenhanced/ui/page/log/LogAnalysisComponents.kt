@@ -17,6 +17,8 @@ import com.juren233.hyperlyricsenhanced.common.ProjectLinks
 import com.juren233.hyperlyricsenhanced.ui.component.DebugPackageSwitchHost
 import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphCanvas
 import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphDefaults
+import com.juren233.hyperlyricsenhanced.ui.component.WarningStatusGlyph
+import com.juren233.hyperlyricsenhanced.ui.component.roundedTrianglePath as sharedRoundedTrianglePath
 import com.juren233.hyperlyricsenhanced.ui.component.rememberDebugPackageSwitch
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalysisReport
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheck
@@ -186,50 +188,24 @@ internal fun statusGlyphShape(status: LogCheckStatus): StatusGlyphShape =
     if (status == LogCheckStatus.WARNING) StatusGlyphShape.ROUNDED_TRIANGLE else StatusGlyphShape.CIRCLE
 
 /**
- * 圆润三角形底形，坐标按 24×24 的格子给出再缩放到 [side]：顶点 (12,-2.6)、(26.4,22.6)、(-2.4,22.6)，
- * 三个角都用二次曲线圆过去（每个角从顶点沿两条边各退 [WARNING_CORNER] 个单位）。
- * 三角形比同格子的圆显小，所以三个尖角伸出格子一点（圆角后实际范围约 x -0.6..24.6、y -0.2..22.6），
- * 墨迹面积约为圆的 78%，重心比圆心略低，与旁边的圆形图标看起来一样大、一样高；画布不裁剪，伸出部分照常画出。
+ * 圆润三角形底形，单一来源定义在 `SettingsLayout.kt`，此处保留同包委托供既有测试调用。
  */
-internal fun roundedTrianglePath(side: Float): Path {
-    val u = side / 24f
-    val pts = listOf(Offset(12f, -2.6f), Offset(26.4f, 22.6f), Offset(-2.4f, 22.6f))
-    fun toward(from: Offset, to: Offset, d: Float): Offset {
-        val v = to - from
-        return from + v * (d / v.getDistance())
-    }
-    return Path().apply {
-        pts.indices.forEach { i ->
-            val prev = pts[(i + 2) % 3]
-            val cur = pts[i]
-            val next = pts[(i + 1) % 3]
-            val a = toward(cur, prev, WARNING_CORNER)
-            val b = toward(cur, next, WARNING_CORNER)
-            if (i == 0) moveTo(a.x * u, a.y * u) else lineTo(a.x * u, a.y * u)
-            quadraticTo(cur.x * u, cur.y * u, b.x * u, b.y * u)
-        }
-        close()
-    }
-}
-
-private const val WARNING_CORNER = 5.5f
+internal fun roundedTrianglePath(side: Float): Path = sharedRoundedTrianglePath(side)
 
 /** 状态图标：通过画勾，问题画感叹号，未检查画横线；警告的底形是圆润三角形，其余是圆形。[filled] 为实心底色 + 白色符号。 */
 @Composable
 internal fun StatusGlyph(status: LogCheckStatus, size: Dp, filled: Boolean = false) {
     val tone = toneOf(status)
     val symbol = glyphInkOf(status)
+    if (status == LogCheckStatus.WARNING) {
+        WarningStatusGlyph(size = size, filled = filled, tone = tone, ink = symbol)
+        return
+    }
     StatusGlyphCanvas(
         tone = tone,
         ink = symbol,
         size = size,
         filled = filled,
-        drawBackground = { r, fill ->
-            when (statusGlyphShape(status)) {
-                StatusGlyphShape.CIRCLE -> drawCircle(color = fill, radius = r)
-                StatusGlyphShape.ROUNDED_TRIANGLE -> drawPath(roundedTrianglePath(r * 2f), fill)
-            }
-        },
     ) { r, ink, stroke ->
         val dotRadius = stroke * StatusGlyphDefaults.DotRadiusRatio
         when (status) {
@@ -245,11 +221,7 @@ internal fun StatusGlyph(status: LogCheckStatus, size: Dp, filled: Boolean = fal
                 drawLine(ink, Offset(r, r * 0.55f), Offset(r, r * 1.12f), strokeWidth = stroke, cap = StrokeCap.Round)
                 drawCircle(ink, radius = dotRadius, center = Offset(r, r * 1.45f))
             }
-            LogCheckStatus.WARNING -> {
-                // 感叹号在三角形里视觉居中：圆点底部到底边的距离，与竖线顶端到两条斜边的距离相等（都约 4.3 个单位）。
-                drawLine(ink, Offset(r, r * 0.62f), Offset(r, r * 1.09f), strokeWidth = stroke, cap = StrokeCap.Round)
-                drawCircle(ink, radius = dotRadius, center = Offset(r, r * 1.4f))
-            }
+            LogCheckStatus.WARNING -> Unit
             LogCheckStatus.SKIPPED -> drawLine(
                 ink,
                 Offset(r * 0.62f, r),

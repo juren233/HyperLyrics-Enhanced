@@ -640,6 +640,7 @@
     <string name="summary_not_configured">未配置</string>
     <string name="title_ai_translation">OpenAI 翻译</string>
     <string name="title_online_translation_sources">三方在线源配置</string>
+    <string name="summary_online_translation_sources">无插件支持的音乐 App 可通过此功能获取歌词</string>
     <string name="title_online_translation_platform_sources">平台来源</string>
     <string name="title_online_translation_enabled_apps">启用App</string>
     <string name="summary_online_translation_app_lyrics_translation">歌词、翻译</string>
@@ -1193,6 +1194,7 @@
     <string name="media_session_fallback_guide_title">在这里找到你的音乐 App</string>
     <string name="media_session_fallback_guide_body">开启 App 后可立即生效，无需重启系统界面</string>
     <string name="media_session_fallback_guide_action_acknowledge">我知道了</string>
+    <string name="notice_media_session_fallback_more_apps">无插件支持的音乐 App 可在更多 App 里启用以实现在线获取歌词</string>
     <!-- 日志分析卡片 -->
     <string name="log_analysis_title">日志分析</string>
     <string name="log_analysis_check_module">模块激活</string>

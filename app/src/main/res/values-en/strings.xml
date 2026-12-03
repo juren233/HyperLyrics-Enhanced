@@ -233,7 +233,7 @@
     <string name="label_lyric_mode_scope_landscape">Landscape Mode</string>
     <string name="format_lyric_mode_scope_summary">%1$s · %2$s</string>
     <string name="title_lyric_source">Lyrics Source</string>
-    <string name="summary_lyric_source_apple_music_builtin">Lyricon is recommended: built-in plugins, no extra module, easier to use.</string>
+    <string name="summary_lyric_source_apple_music_builtin">Lyricon is recommended: built-in plugins, no extra module, easier to use</string>
     <string name="lyric_source_lyricon">Lyricon</string>
     <string name="lyric_source_superlyric">SuperLyric</string>
     <string name="lyric_source_lyricinfo">LyricInfo</string>
@@ -646,6 +646,7 @@
     <string name="summary_not_configured">Not configured</string>
     <string name="title_ai_translation">OpenAI Translation</string>
     <string name="title_online_translation_sources">3rd-Party Online Sources</string>
+    <string name="summary_online_translation_sources">Music apps without plugin support can fetch lyrics here</string>
     <string name="title_online_translation_platform_sources">Platform Sources</string>
     <string name="title_online_translation_enabled_apps">Enabled Apps</string>
     <string name="summary_online_translation_app_lyrics_translation">Lyrics &amp; Translation</string>
@@ -1204,6 +1205,7 @@
     <string name="media_session_fallback_guide_title">Find your music app here</string>
     <string name="media_session_fallback_guide_body">Takes effect immediately once enabled; no SystemUI restart needed.</string>
     <string name="media_session_fallback_guide_action_acknowledge">Got it</string>
+    <string name="notice_media_session_fallback_more_apps">Music apps without plugin support can be enabled in More Apps to fetch lyrics online</string>
     <!-- Log analysis card -->
     <string name="log_analysis_title">Log analysis</string>
     <string name="log_analysis_check_module">Module</string>
