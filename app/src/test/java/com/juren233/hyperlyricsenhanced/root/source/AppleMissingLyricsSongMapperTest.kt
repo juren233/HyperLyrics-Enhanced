@@ -255,6 +255,22 @@ class AppleMissingLyricsSongMapperTest {
 
         assertEquals(13_500L, mapped.lyrics!![0].end)
         assertEquals(3_500L, mapped.lyrics!![0].duration)
+        assertEquals(28_000L, mapped.lyrics!![1].end)
+    }
+
+    @Test
+    fun `map uses base duration for last line of line timed custom sources`() {
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = Song(id = "123", name = "Song", duration = 40_000L),
+            wordLines = listOf(
+                LyricsLine(10_000L, 13_500L, listOf(word(10_000L, 13_500L, "First"))),
+                LyricsLine(25_000L, 28_000L, listOf(word(25_000L, 28_000L, "Last"))),
+            ),
+            lrcLines = null,
+            sourceInfo = AppleMissingLyricsSourceInfo("NE", emptyList()),
+        ) ?: error("expected mapped song")
+
+        assertEquals(13_500L, mapped.lyrics!![0].end)
         assertEquals(40_000L, mapped.lyrics!![1].end)
     }
 

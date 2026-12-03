@@ -32,6 +32,21 @@ class LrcParserUtilsTest {
     }
 
     @Test
+    fun `preserves empty break marker end and skips duplicate timestamps`() {
+        val parsed = LrcParserUtils.parseLrc(
+            "[00:10.00]First\n" +
+                "[00:10.00]Duplicate\n" +
+                "[00:14.00]\n" +
+                "[00:25.00]Next"
+        )
+
+        assertEquals(3, parsed.size)
+        assertEquals(14_000L, parsed[0].end)
+        assertEquals(14_000L, parsed[1].end)
+        assertEquals(25_000L, parsed[2].start)
+    }
+
+    @Test
     fun `matches translation to the nearest original timestamp instead of the next window entry`() {
         val original = listOf(
             line(47_780L, "Eating halal"),

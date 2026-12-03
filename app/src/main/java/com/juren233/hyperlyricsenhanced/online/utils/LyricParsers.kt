@@ -45,11 +45,11 @@ internal object LrcParserUtils {
 
             if (text.isEmpty()) continue
 
-            val endTime = if (i + 1 < timedLines.size) {
-                timedLines[i + 1].first
-            } else {
-                startTime + 3000
-            }
+            val endTime = timedLines
+                .drop(i + 1)
+                .firstOrNull { it.first > startTime }
+                ?.first
+                ?: (startTime + 3000)
 
             val word = LyricsWord(start = startTime, end = endTime, text = text)
             lines.add(LyricsLine(start = startTime, end = endTime, words = listOf(word)))

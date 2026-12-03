@@ -17,19 +17,22 @@ class CustomLyricsEndTimingTest {
         val parsed = LrcParser.parse(
             """
             [00:10.00]Before break
+            [00:10.00]Duplicate line
             [00:13.50]
             [00:25.00]After break
             [00:29.00]Continuous next
             """.trimIndent()
         )
 
-        assertEquals(3, parsed.size)
+        assertEquals(4, parsed.size)
         assertEquals(10_000L, parsed[0].startTimeMs)
         assertEquals(13_500L, parsed[0].endTimeMs)
-        assertEquals(25_000L, parsed[1].startTimeMs)
-        assertNull(parsed[1].endTimeMs)
-        assertEquals(29_000L, parsed[2].startTimeMs)
+        assertEquals(10_000L, parsed[1].startTimeMs)
+        assertEquals(13_500L, parsed[1].endTimeMs)
+        assertEquals(25_000L, parsed[2].startTimeMs)
         assertNull(parsed[2].endTimeMs)
+        assertEquals(29_000L, parsed[3].startTimeMs)
+        assertNull(parsed[3].endTimeMs)
     }
 
     @Test

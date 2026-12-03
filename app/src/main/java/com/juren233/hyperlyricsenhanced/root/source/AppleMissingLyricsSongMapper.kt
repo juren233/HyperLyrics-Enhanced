@@ -15,6 +15,7 @@ import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song
 import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
 import com.juren233.hyperlyricsenhanced.lyric.LrcLine
+import com.juren233.hyperlyricsenhanced.online.isWordTimedOnlineLyrics
 import com.juren233.hyperlyricsenhanced.online.model.LyricsLine
 import com.juren233.hyperlyricsenhanced.online.model.Source
 
@@ -57,6 +58,7 @@ internal object AppleMissingLyricsSongMapper {
             // Distinct TTML paragraphs may start together and carry different voices.
             .let { if (preserveSourceWhitespace) it else it.distinctBy(LyricsLine::start) }
             .toList()
+        val wordTimed = isWordTimedOnlineLyrics(normalizedLines)
         val richLines = if (normalizedLines.isNotEmpty()) {
             normalizedLines.mapIndexed { index, line ->
                 val words = line.words.map { word ->
@@ -81,22 +83,20 @@ internal object AppleMissingLyricsSongMapper {
                     .getOrNull(index + 1)
                     ?.start
                     ?.takeIf { it > line.start }
-                val end = if (preserveSourceWhitespace) {
-                    line.end.takeIf { it > line.start }
-                        ?: nextStart
-                        ?: baseSong.duration.takeIf { it > line.start }
-                        ?: (line.start + DEFAULT_LAST_LINE_DURATION_MS)
-                } else {
-                    val sourceEnd = line.end.takeIf { it > line.start }
-                        ?: words.maxOfOrNull { it.end }?.takeIf { it > line.start }
-                    if (nextStart != null) {
-                        sourceEnd?.coerceAtMost(nextStart) ?: nextStart
-                    } else {
-                        baseSong.duration.takeIf { it > line.start }
-                            ?: sourceEnd
-                            ?: (line.start + DEFAULT_LAST_LINE_DURATION_MS)
-                    }
-                }
+                val explicitEnd = listOfNotNull(
+                    line.end.takeIf { it > line.start },
+                    words.maxOfOrNull(LyricWord::end)?.takeIf { it > line.start },
+                    line.secondaryWords.maxOfOrNull { it.end }?.takeIf { it > line.start },
+                ).maxOrNull()
+                val end = when {
+                    preserveSourceWhitespace -> explicitEnd
+                    nextStart != null -> explicitEnd?.coerceAtMost(nextStart)
+                    wordTimed -> explicitEnd
+                    else -> null
+                } ?: nextStart
+                    ?: baseSong.duration.takeIf { it > line.start }
+                    ?: explicitEnd
+                    ?: (line.start + DEFAULT_LAST_LINE_DURATION_MS)
                 RichLyricLine(
                     begin = line.start,
                     end = end,
