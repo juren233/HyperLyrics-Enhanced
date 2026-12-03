@@ -118,6 +118,21 @@ class OnlineFallbackSongMapperTest {
     }
 
     @Test
+    fun `preserves explicit lrc endTimeMs before an instrumental gap`() {
+        val mapped = OnlineFallbackSongMapper.map(
+            Song(name = "Song", duration = 30_000L),
+            listOf(
+                LrcLine(1_000L, "First", endTimeMs = 3_500L),
+                LrcLine(15_000L, "Second"),
+            )
+        )
+
+        assertEquals(3_500L, mapped?.lyrics?.get(0)?.end)
+        assertEquals(2_500L, mapped?.lyrics?.get(0)?.duration)
+        assertEquals(30_000L, mapped?.lyrics?.get(1)?.end)
+    }
+
+    @Test
     fun `returns null when no usable lines exist`() {
         assertNull(
             OnlineFallbackSongMapper.map(

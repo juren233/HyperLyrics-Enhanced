@@ -23,9 +23,14 @@ internal object OnlineFallbackSongMapper {
                 .getOrNull(index + 1)
                 ?.startTimeMs
                 ?.takeIf { it > line.startTimeMs }
-            val end = nextStart
-                ?: baseSong.duration.takeIf { it > line.startTimeMs }
-                ?: (line.startTimeMs + DEFAULT_LAST_LINE_DURATION_MS)
+            val sourceEnd = line.endTimeMs?.takeIf { it > line.startTimeMs }
+            val end = if (nextStart != null) {
+                sourceEnd?.coerceAtMost(nextStart) ?: nextStart
+            } else {
+                baseSong.duration.takeIf { it > line.startTimeMs }
+                    ?: sourceEnd
+                    ?: (line.startTimeMs + DEFAULT_LAST_LINE_DURATION_MS)
+            }
             RichLyricLine(
                 begin = line.startTimeMs,
                 end = end,

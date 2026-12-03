@@ -63,4 +63,23 @@ class MediaSessionSearchSongMapperTest {
         assertTrue(song.lyrics!!.all { it.words.isNullOrEmpty() })
         assertNull(MediaSessionSearchSongMapper.map(base, null, OnlineLyricTargeter.FetchOutcome()))
     }
+
+    @Test fun `word timed search results preserve line end before an instrumental break`() {
+        val breakLines = listOf(
+            LrcLine(1_000, "Before break"),
+            LrcLine(15_000, "After break"),
+        )
+        val breakWords = listOf(
+            LyricsLine(1_000, 3_500, listOf(LyricsWord(1_000, 2_000, "Before "), LyricsWord(2_000, 3_500, "break"))),
+            LyricsLine(15_000, 18_000, listOf(LyricsWord(15_000, 16_500, "After "), LyricsWord(16_500, 18_000, "break"))),
+        )
+        val song = MediaSessionSearchSongMapper.map(
+            base.copy(duration = 25_000),
+            null,
+            OnlineLyricTargeter.FetchOutcome(lines = breakLines, wordLines = breakWords, selectedSource = Source.QM),
+        )!!
+        assertEquals(3_500L, song.lyrics!![0].end)
+        assertEquals(2_500L, song.lyrics!![0].duration)
+        assertEquals(25_000L, song.lyrics!![1].end)
+    }
 }

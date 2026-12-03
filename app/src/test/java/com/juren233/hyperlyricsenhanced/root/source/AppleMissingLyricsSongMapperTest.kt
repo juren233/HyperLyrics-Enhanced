@@ -230,4 +230,63 @@ class AppleMissingLyricsSongMapperTest {
         assertNull(mapped.metadata?.getString(LyricMetadataKeys.TTML_SOURCE_SHA256))
     }
 
+    @Test
+    fun `map preserves line end timing for non TTML custom sources so interludes appear`() {
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = Song(id = "123", name = "Song", duration = 40_000L),
+            wordLines = listOf(
+                LyricsLine(
+                    start = 10_000L,
+                    end = 13_500L,
+                    words = listOf(word(10_000L, 12_000L, "Hello "), word(12_000L, 13_500L, "world")),
+                ),
+                LyricsLine(
+                    start = 25_000L,
+                    end = 28_000L,
+                    words = listOf(word(25_000L, 28_000L, "After break")),
+                ),
+            ),
+            lrcLines = listOf(
+                LrcLine(10_000L, "Hello world", endTimeMs = 13_500L),
+                LrcLine(25_000L, "After break", endTimeMs = 28_000L),
+            ),
+            sourceInfo = AppleMissingLyricsSourceInfo("QM", emptyList()),
+        ) ?: error("expected mapped song")
+
+        assertEquals(13_500L, mapped.lyrics!![0].end)
+        assertEquals(3_500L, mapped.lyrics!![0].duration)
+        assertEquals(40_000L, mapped.lyrics!![1].end)
+    }
+
+    @Test
+    fun `map clamps non TTML overlapping line end to next line start`() {
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = Song(id = "123", name = "Song", duration = 30_000L),
+            wordLines = listOf(
+                LyricsLine(start = 10_000L, end = 16_000L, words = listOf(word(10_000L, 16_000L, "First"))),
+                LyricsLine(start = 15_000L, end = 18_000L, words = listOf(word(15_000L, 18_000L, "Second"))),
+            ),
+            lrcLines = null,
+            sourceInfo = AppleMissingLyricsSourceInfo("NE", emptyList()),
+        ) ?: error("expected mapped song")
+
+        assertEquals(15_000L, mapped.lyrics!![0].end)
+    }
+
+    @Test
+    fun `map preserves explicit lrc endTimeMs for line timed custom sources`() {
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = Song(id = "123", name = "Song", duration = 40_000L),
+            wordLines = null,
+            lrcLines = listOf(
+                LrcLine(10_000L, "Before break", endTimeMs = 13_000L),
+                LrcLine(25_000L, "After break"),
+            ),
+            sourceInfo = AppleMissingLyricsSourceInfo("NE", emptyList()),
+        ) ?: error("expected mapped song")
+
+        assertEquals(13_000L, mapped.lyrics!![0].end)
+        assertEquals(3_000L, mapped.lyrics!![0].duration)
+    }
+
 }

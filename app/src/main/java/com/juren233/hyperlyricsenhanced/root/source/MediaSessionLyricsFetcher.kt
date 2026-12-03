@@ -70,10 +70,19 @@ internal object MediaSessionSearchSongMapper {
             .filter { line -> line.start >= 0L && line.words.any { it.text.isNotBlank() } }
             .groupBy(LyricsLine::start)
             .mapValues { it.value.first() }
+        val lyrics = song.lyrics ?: return song
         return song.copy(
-            lyrics = song.lyrics?.map { line ->
-                val wordLine = wordLineAt[line.begin] ?: return@map line
+            lyrics = lyrics.mapIndexed { index, line ->
+                val wordLine = wordLineAt[line.begin] ?: return@mapIndexed line
+                val nextBegin = lyrics.getOrNull(index + 1)?.begin?.takeIf { it > line.begin }
+                val wordLineEnd = wordLine.end.takeIf { it > line.begin }
+                val end = when {
+                    nextBegin != null && wordLineEnd != null -> wordLineEnd.coerceAtMost(nextBegin)
+                    else -> line.end
+                }
                 line.copy(
+                    end = end,
+                    duration = end - line.begin,
                     words = wordLine.words.map { LyricWord(begin = it.start, end = it.end, text = it.text) },
                     secondary = wordLine.secondaryWords.joinToString("") { it.text }.takeIf(String::isNotBlank),
                     secondaryWords = wordLine.secondaryWords.takeIf { it.isNotEmpty() }

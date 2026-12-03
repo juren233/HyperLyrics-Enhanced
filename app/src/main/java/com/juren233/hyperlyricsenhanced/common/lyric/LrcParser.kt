@@ -4,7 +4,7 @@ import com.juren233.hyperlyricsenhanced.lyric.LrcLine
 
 object LrcParser {
     fun parse(lrcText: String): List<LrcLine> {
-        val lines = mutableListOf<LrcLine>()
+        val timedLines = mutableListOf<Pair<Long, String>>()
         val timeRegex = Regex("\\[(\\d{2}):(\\d{2})\\.(\\d{2,3})]")
         lrcText.lines().forEach { line ->
             val trimmedLine = line.trim()
@@ -13,18 +13,25 @@ object LrcParser {
             val matches = timeRegex.findAll(trimmedLine).toList()
             if (matches.isNotEmpty()) {
                 val content = trimmedLine.replace(timeRegex, "").trim()
-                if (content.isNotEmpty()) {
-                    matches.forEach { match ->
-                        val min = match.groupValues[1].toLong()
-                        val sec = match.groupValues[2].toLong()
-                        val msRaw = match.groupValues[3]
-                        val ms = if (msRaw.length == 2) msRaw.toLong() * 10 else msRaw.toLong()
-                        val timeMs = min * 60000 + sec * 1000 + ms
-                        lines.add(LrcLine(timeMs, content))
-                    }
+                matches.forEach { match ->
+                    val min = match.groupValues[1].toLong()
+                    val sec = match.groupValues[2].toLong()
+                    val msRaw = match.groupValues[3]
+                    val ms = if (msRaw.length == 2) msRaw.toLong() * 10 else msRaw.toLong()
+                    val timeMs = min * 60000 + sec * 1000 + ms
+                    timedLines.add(timeMs to content)
                 }
             }
         }
-        return lines.sortedBy { it.startTimeMs }
+        timedLines.sortBy { it.first }
+        val lines = mutableListOf<LrcLine>()
+        for (i in timedLines.indices) {
+            val (timeMs, content) = timedLines[i]
+            if (content.isEmpty()) continue
+            val next = timedLines.getOrNull(i + 1)
+            val endTimeMs = next?.first?.takeIf { next.second.isEmpty() && it > timeMs }
+            lines.add(LrcLine(startTimeMs = timeMs, content = content, endTimeMs = endTimeMs))
+        }
+        return lines
     }
 }

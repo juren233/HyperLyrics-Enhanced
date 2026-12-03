@@ -767,6 +767,130 @@ class LyriconDataBridgeTest {
         assertEquals(699L, LyriconDataBridge.nextDisplayChangeMs(0))
     }
 
+    @Test
+    fun `replaceSameSongContent clears all interlude fields so replaced content re-evaluates cleanly`() {
+        val originalSong = Song(
+            id = "song-interlude",
+            name = "Song",
+            artist = "Artist",
+            lyrics = listOf(
+                RichLyricLine(begin = 1_000, end = 2_000, text = "Before"),
+                RichLyricLine(begin = 15_000, end = 17_000, text = "After"),
+            ),
+        )
+        LyriconDataBridge.updateSong(originalSong)
+        assertTrue(LyriconDataBridge.updatePosition(5_000))
+        assertEquals(InterludeTracker.Type.INTERLUDE, LyriconDataBridge.currentInterludeType)
+        assertEquals("•••", LyriconDataBridge.currentLyric)
+        assertEquals("After", LyriconDataBridge.currentNextLyricLine?.text)
+
+        val customSourceSongWithNewLine = originalSong.copy(
+            lyrics = listOf(
+                RichLyricLine(begin = 1_000, end = 3_000, text = "Before"),
+                RichLyricLine(begin = 4_000, end = 7_000, text = "Bridge vocal"),
+                RichLyricLine(begin = 15_000, end = 17_000, text = "After updated"),
+            ),
+        )
+        assertTrue(LyriconDataBridge.replaceSameSongContent(customSourceSongWithNewLine))
+        // Immediately cleared alongside currentInterlude before position is reapplied.
+        assertEquals(null, LyriconDataBridge.currentInterludeType)
+
+        assertTrue(LyriconDataBridge.updatePosition(5_000))
+        assertEquals(null, LyriconDataBridge.currentInterludeType)
+        assertEquals("Bridge vocal", LyriconDataBridge.currentLyric)
+
+        // Switching back to a custom source that DOES have a long interlude at 8s..16s must show dots.
+        val customSourceWithInterlude = originalSong.copy(
+            lyrics = listOf(
+                RichLyricLine(begin = 1_000, end = 3_000, text = "Before"),
+                RichLyricLine(begin = 4_000, end = 7_000, text = "Bridge vocal"),
+                RichLyricLine(begin = 16_000, end = 19_000, text = "After custom"),
+            ),
+        )
+        assertTrue(LyriconDataBridge.replaceSameSongContent(customSourceWithInterlude))
+        assertEquals(null, LyriconDataBridge.currentInterludeType)
+        assertTrue(LyriconDataBridge.updatePosition(8_000))
+        assertEquals(InterludeTracker.Type.INTERLUDE, LyriconDataBridge.currentInterludeType)
+        assertEquals("•••", LyriconDataBridge.currentLyric)
+        assertEquals("After custom", LyriconDataBridge.currentNextLyricLine?.text)
+    }
+
+    @Test
+    fun `custom word-timed source with stretched line end exposes interlude dots`() {
+        LyriconDataBridge.updateLyricPackage("com.netease.cloudmusic")
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "custom-word-stretched",
+                name = "Song",
+                lyrics = listOf(
+                    RichLyricLine(
+                        begin = 1_000,
+                        end = 15_000,
+                        text = "Hello world",
+                        words = listOf(
+                            com.juren233.hyperlyricsenhanced.lyric.model.LyricWord(1_000, 2_000, text = "Hello "),
+                            com.juren233.hyperlyricsenhanced.lyric.model.LyricWord(2_000, 3_000, text = "world"),
+                        ),
+                    ),
+                    RichLyricLine(
+                        begin = 15_000,
+                        end = 18_000,
+                        text = "Next verse",
+                        words = listOf(
+                            com.juren233.hyperlyricsenhanced.lyric.model.LyricWord(15_000, 16_500, text = "Next "),
+                            com.juren233.hyperlyricsenhanced.lyric.model.LyricWord(16_500, 18_000, text = "verse"),
+                        ),
+                    ),
+                ),
+            )
+        )
+
+        assertTrue(LyriconDataBridge.updatePosition(2_500))
+        assertEquals("Hello world", LyriconDataBridge.currentLyric)
+        assertEquals(3_000L, LyriconDataBridge.nextDisplayChangeMs(2_500))
+        assertEquals(3_001L, LyriconDataBridge.displayLeaveMs())
+
+        assertTrue(LyriconDataBridge.updatePosition(5_000))
+        assertEquals(InterludeTracker.Type.INTERLUDE, LyriconDataBridge.currentInterludeType)
+        assertEquals("•••", LyriconDataBridge.currentLyric)
+        assertTrue(
+            LyriconDataBridge.currentLyricLine?.metadata
+                ?.getBoolean(LyricMetadataKeys.INSTRUMENTAL) == true
+        )
+        assertEquals("Next verse", LyriconDataBridge.currentNextLyricLine?.text)
+    }
+
+    @Test
+    fun `custom source with blank spacer lines exposes intro and interlude dots`() {
+        LyriconDataBridge.updateLyricPackage("com.custom.player")
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "custom-blank-spacer",
+                name = "Song",
+                lyrics = listOf(
+                    RichLyricLine(begin = 0, end = 10_000, text = ""),
+                    RichLyricLine(begin = 10_000, end = 13_000, text = "First line"),
+                    RichLyricLine(begin = 13_000, end = 25_000, text = "   "),
+                    RichLyricLine(begin = 25_000, end = 28_000, text = "Second line"),
+                ),
+            )
+        )
+
+        assertTrue(LyriconDataBridge.updatePosition(4_000))
+        assertEquals(InterludeTracker.Type.INTRO, LyriconDataBridge.currentInterludeType)
+        assertEquals("•••", LyriconDataBridge.currentLyric)
+        assertEquals("First line", LyriconDataBridge.currentNextLyricLine?.text)
+
+        assertTrue(LyriconDataBridge.updatePosition(11_000))
+        assertEquals(null, LyriconDataBridge.currentInterludeType)
+        assertEquals("First line", LyriconDataBridge.currentLyric)
+
+        assertTrue(LyriconDataBridge.updatePosition(16_000))
+        assertEquals(InterludeTracker.Type.INTERLUDE, LyriconDataBridge.currentInterludeType)
+        assertEquals("•••", LyriconDataBridge.currentLyric)
+        assertEquals("Second line", LyriconDataBridge.currentNextLyricLine?.text)
+    }
+
     private fun useAppleMusic() {
         LyriconDataBridge.updateLyricPackage(
             OfficialProviderCatalog.APPLE_MUSIC_PACKAGE_NAME

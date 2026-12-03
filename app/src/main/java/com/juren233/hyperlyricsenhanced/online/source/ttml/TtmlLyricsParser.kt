@@ -137,6 +137,7 @@ internal object TtmlLyricsParser {
                     ?.takeIf(String::isNotBlank),
                 romanization = (transliterations[paragraph.key] ?: paragraph.vocals.romanization)
                     ?.takeIf(String::isNotBlank),
+                endTimeMs = paragraph.end,
             )
         }
         return TtmlParsedLyrics(
