@@ -28,8 +28,8 @@ object LrcParser {
         for (i in timedLines.indices) {
             val (timeMs, content) = timedLines[i]
             if (content.isEmpty()) continue
-            val next = timedLines.getOrNull(i + 1)
-            val endTimeMs = next?.first?.takeIf { next.second.isEmpty() && it > timeMs }
+            val next = timedLines.drop(i + 1).firstOrNull { it.first > timeMs }
+            val endTimeMs = next?.first?.takeIf { next.second.isEmpty() }
             lines.add(LrcLine(startTimeMs = timeMs, content = content, endTimeMs = endTimeMs))
         }
         return lines

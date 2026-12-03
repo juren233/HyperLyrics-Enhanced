@@ -64,25 +64,17 @@ internal object MediaSessionSearchSongMapper {
         val song = OnlineFallbackSongMapper.map(
             OnlineLyricCacheUsage.filedUnder(baseSong, tag = tag, source = outcome.selectedSource),
             lines,
+            sourceLines = outcome.wordLines,
         ) ?: return null
         val wordLines = outcome.wordLines?.takeIf(::isWordTimedOnlineLyrics) ?: return song
         val wordLineAt = wordLines
             .filter { line -> line.start >= 0L && line.words.any { it.text.isNotBlank() } }
             .groupBy(LyricsLine::start)
             .mapValues { it.value.first() }
-        val lyrics = song.lyrics ?: return song
         return song.copy(
-            lyrics = lyrics.mapIndexed { index, line ->
-                val wordLine = wordLineAt[line.begin] ?: return@mapIndexed line
-                val nextBegin = lyrics.getOrNull(index + 1)?.begin?.takeIf { it > line.begin }
-                val wordLineEnd = wordLine.end.takeIf { it > line.begin }
-                val end = when {
-                    nextBegin != null && wordLineEnd != null -> wordLineEnd.coerceAtMost(nextBegin)
-                    else -> line.end
-                }
+            lyrics = song.lyrics?.map { line ->
+                val wordLine = wordLineAt[line.begin] ?: return@map line
                 line.copy(
-                    end = end,
-                    duration = end - line.begin,
                     words = wordLine.words.map { LyricWord(begin = it.start, end = it.end, text = it.text) },
                     secondary = wordLine.secondaryWords.joinToString("") { it.text }.takeIf(String::isNotBlank),
                     secondaryWords = wordLine.secondaryWords.takeIf { it.isNotEmpty() }
