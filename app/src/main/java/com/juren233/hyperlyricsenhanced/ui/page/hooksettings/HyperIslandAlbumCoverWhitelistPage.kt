@@ -95,6 +95,7 @@ fun HyperIslandAlbumCoverWhitelistPage() {
         title = stringResource(R.string.title_island_album_cover_app_whitelist),
         enabledPackages = enabledPackages,
         onCheckedChange = ::updateAppEnabled,
+        notice = stringResource(R.string.notice_island_album_cover_whitelist),
     )
 }
 
@@ -109,6 +110,8 @@ internal fun InstalledAppSelectionPage(
     excludedPackages: Set<String> = emptySet(),
     bottomOverlayHeight: Dp = 0.dp,
     bottomOverlay: (@Composable BoxScope.() -> Unit)? = null,
+    /** 页面顶部的一句说明；为 null 时不显示。 */
+    notice: String? = null,
 ) {
     val context = LocalContext.current
     val installedAppsPermission = remember(context) {
@@ -169,6 +172,9 @@ internal fun InstalledAppSelectionPage(
         bottomOverlayHeight = bottomOverlayHeight,
         bottomOverlay = bottomOverlay,
     ) {
+        if (notice != null) {
+            item(key = "notice") { SmallTitle(text = notice) }
+        }
         item(key = "search") {
             AppSearchField(
                 query = searchQuery,

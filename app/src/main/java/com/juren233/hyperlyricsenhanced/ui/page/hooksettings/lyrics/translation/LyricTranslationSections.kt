@@ -21,7 +21,7 @@ import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 
 fun LazyListScope.translationSections(
-    /** 为 null 时不可用（置灰）；只对一个方向可用时副标题标出方向。 */
+    /** 为 null 时该项不可用（置灰）；只对一个方向可用时副标题标出方向。 */
     adjacentBackgroundTranslationScope: LyricModeUsage.Scope?,
     translationDisplayMode: Int,
     onTranslationDisplayModeChange: (Int) -> Unit,
@@ -35,11 +35,10 @@ fun LazyListScope.translationSections(
     onAdjacentBackgroundTranslationChange: (Boolean) -> Unit,
 ) {
     item(key = "translation") {
-        val translationControlsEnabled =
-            translationDisplayMode != RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_OFF
+        val translationOn = translationDisplayMode != RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_OFF
 
         Column {
-            SmallTitle(text = stringResource(R.string.title_translation))
+            SmallTitle(text = stringResource(R.string.title_translation_display_section))
             Card(
                 modifier = Modifier
                     .padding(horizontal = 12.dp)
@@ -57,11 +56,7 @@ fun LazyListScope.translationSections(
                         selectedIndex = translationDisplayMode,
                         onSelectedIndexChange = onTranslationDisplayModeChange,
                     )
-                    AnimatedVisibility(
-                        visible = translationDisplayMode != RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_OFF,
-                        enter = SectionEnter,
-                        exit = SectionExit,
-                    ) {
+                    AnimatedVisibility(visible = translationOn, enter = SectionEnter, exit = SectionExit) {
                         SwitchPreference(
                             title = stringResource(R.string.title_translation_pronunciation_fallback),
                             checked = translationFallback,
@@ -70,38 +65,38 @@ fun LazyListScope.translationSections(
                     }
                 }
             }
-            Card(
-                modifier = Modifier
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 12.dp)
-                    .fillMaxWidth()
-            ) {
+            AnimatedVisibility(visible = translationOn, enter = SectionEnter, exit = SectionExit) {
                 Column {
-                    SwitchPreference(
-                        title = stringResource(R.string.title_translation_only),
-                        checked = translationOnly,
-                        onCheckedChange = onTranslationOnlyChange,
-                        enabled = translationControlsEnabled,
-                    )
-                    SwitchPreference(
-                        title = stringResource(R.string.title_swap_translation),
-                        checked = swapTranslation,
-                        onCheckedChange = onSwapTranslationChange,
-                        enabled = translationControlsEnabled,
-                    )
-                    SwitchPreference(
-                        title = stringResource(
-                            R.string.title_adjacent_background_translation
-                        ),
-                        summary = lyricModeScopedSummary(
-                            adjacentBackgroundTranslationScope,
-                            stringResource(R.string.summary_adjacent_background_translation),
-                        ),
-                        checked = adjacentBackgroundTranslation,
-                        onCheckedChange = onAdjacentBackgroundTranslationChange,
-                        enabled = translationControlsEnabled &&
-                            adjacentBackgroundTranslationScope != null,
-                    )
+                    SmallTitle(text = stringResource(R.string.title_translation_layout_section))
+                    Card(
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 12.dp)
+                            .fillMaxWidth()
+                    ) {
+                        Column {
+                            SwitchPreference(
+                                title = stringResource(R.string.title_translation_only),
+                                checked = translationOnly,
+                                onCheckedChange = onTranslationOnlyChange,
+                            )
+                            SwitchPreference(
+                                title = stringResource(R.string.title_swap_translation),
+                                checked = swapTranslation,
+                                onCheckedChange = onSwapTranslationChange,
+                            )
+                            SwitchPreference(
+                                title = stringResource(R.string.title_adjacent_background_translation),
+                                summary = lyricModeScopedSummary(
+                                    adjacentBackgroundTranslationScope,
+                                    stringResource(R.string.summary_adjacent_background_translation),
+                                ),
+                                checked = adjacentBackgroundTranslation,
+                                onCheckedChange = onAdjacentBackgroundTranslationChange,
+                                enabled = adjacentBackgroundTranslationScope != null,
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -30,3 +30,13 @@ data class AnimConfig(
         interpolator: Interpolator
     ) : this(tech.getAnimator(), duration, interpolator)
 }
+
+/** 按动画速率缩放出场与入场时长；SystemUI 换句与设置页试播共用。 */
+internal fun Pair<AnimConfig, AnimConfig>.scaleDurations(factor: Float): Pair<AnimConfig, AnimConfig> {
+    fun scale(config: AnimConfig) = AnimConfig(
+        technique = config.technique,
+        duration = (config.duration * factor).toLong().coerceAtLeast(1L),
+        interpolator = config.interpolator
+    )
+    return scale(first) to scale(second)
+}

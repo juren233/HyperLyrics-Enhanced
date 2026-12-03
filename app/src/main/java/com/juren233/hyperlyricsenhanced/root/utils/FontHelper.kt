@@ -305,9 +305,10 @@ object FontHelper {
         val typeface: Typeface?
     )
 
-    private const val NARROW_FONT_ASSET_PATH = "fonts/MiSansCondensed2T_latin_only.ttf"
+    /** 模块打包的英数窄字体与它的宽度轴取值；设置页的字样预览引用同一份。 */
+    internal const val NARROW_FONT_ASSET_PATH = "fonts/MiSansCondensed2T_latin_only.ttf"
     private const val NARROW_FONT_PATH = "/product/fonts/MiSansCondensed2T.ttf"
-    private const val NARROW_FONT_WIDTH = 30
+    internal const val NARROW_FONT_WIDTH = 30
     private const val NARROW_FONT_WEIGHT_MIN = 100
     private const val NARROW_FONT_WEIGHT_MAX = 900
 }

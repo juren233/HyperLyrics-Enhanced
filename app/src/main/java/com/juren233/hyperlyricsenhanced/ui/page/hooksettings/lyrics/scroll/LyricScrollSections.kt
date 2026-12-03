@@ -2,15 +2,16 @@ package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.scroll
 
 import com.juren233.hyperlyricsenhanced.common.LyricModeUsage
 import com.juren233.hyperlyricsenhanced.ui.component.lyricModeScopedSummary
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.juren233.hyperlyricsenhanced.R
-import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
+import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
+import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -46,8 +47,8 @@ fun LazyListScope.lyricScrollSections(
 ) {
     item(key = "lyric_scroll") {
         Column {
-            SmallTitle(text = stringResource(id = R.string.title_marquee))
-            Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth()) {
+            SmallTitle(text = stringResource(id = R.string.title_scroll_untimed_lyrics))
+            Card(modifier = Modifier.settingsCard()) {
                 Column {
                     SwitchPreference(
                         title = stringResource(id = R.string.title_lyric_marquee),
@@ -55,58 +56,43 @@ fun LazyListScope.lyricScrollSections(
                         checked = marqueeMode,
                         onCheckedChange = onMarqueeModeChange
                     )
-                    ArrowPreference(
-                        title = stringResource(id = R.string.title_marquee_speed),
-                        endActions = {
-                            Text(
-                                "$marqueeSpeed",
-                                fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                color = if (marqueeMode) MiuixTheme.colorScheme.onSurfaceVariantActions else MiuixTheme.colorScheme.disabledOnSecondaryVariant
+                    AnimatedVisibility(visible = marqueeMode, enter = SectionEnter, exit = SectionExit) {
+                        Column {
+                            ArrowPreference(
+                                title = stringResource(id = R.string.title_marquee_speed),
+                                endActions = { ScrollValueText("$marqueeSpeed") },
+                                onClick = onMarqueeSpeedClick,
                             )
-                        },
-                        onClick = onMarqueeSpeedClick,
-                        enabled = marqueeMode
-                    )
-                    ArrowPreference(
-                        title = stringResource(id = R.string.title_marquee_delay),
-                        endActions = {
-                            Text(
-                                stringResource(id = R.string.format_ms, marqueeDelay),
-                                fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                color = if (marqueeMode) MiuixTheme.colorScheme.onSurfaceVariantActions else MiuixTheme.colorScheme.disabledOnSecondaryVariant
+                            ArrowPreference(
+                                title = stringResource(id = R.string.title_marquee_delay),
+                                endActions = { ScrollValueText(stringResource(id = R.string.format_ms, marqueeDelay)) },
+                                onClick = onMarqueeDelayClick,
                             )
-                        },
-                        onClick = onMarqueeDelayClick,
-                        enabled = marqueeMode
-                    )
-                    SwitchPreference(
-                        title = stringResource(id = R.string.title_infinite_loop),
-                        checked = marqueeInfinite,
-                        onCheckedChange = onMarqueeInfiniteChange,
-                        enabled = marqueeMode
-                    )
-                    ArrowPreference(
-                        title = stringResource(id = R.string.title_marquee_loop),
-                        endActions = {
-                            Text(
-                                stringResource(id = R.string.format_ms, marqueeLoop),
-                                fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                color = if (marqueeMode) MiuixTheme.colorScheme.onSurfaceVariantActions else MiuixTheme.colorScheme.disabledOnSecondaryVariant
+                            SwitchPreference(
+                                title = stringResource(id = R.string.title_infinite_loop),
+                                checked = marqueeInfinite,
+                                onCheckedChange = onMarqueeInfiniteChange,
                             )
-                        },
-                        onClick = onMarqueeLoopClick,
-                        enabled = marqueeMode
-                    )
-                    SwitchPreference(
-                        title = stringResource(id = R.string.title_stop_at_end),
-                        checked = marqueeStopEnd,
-                        onCheckedChange = onMarqueeStopEndChange,
-                        enabled = marqueeMode
-                    )
+                            // 不无限循环时只滚一遍，用不上循环间隔。
+                            AnimatedVisibility(visible = marqueeInfinite, enter = SectionEnter, exit = SectionExit) {
+                                ArrowPreference(
+                                    title = stringResource(id = R.string.title_marquee_loop),
+                                    endActions = { ScrollValueText(stringResource(id = R.string.format_ms, marqueeLoop)) },
+                                    onClick = onMarqueeLoopClick,
+                                )
+                            }
+                            SwitchPreference(
+                                title = stringResource(id = R.string.title_stop_at_end),
+                                checked = marqueeStopEnd,
+                                onCheckedChange = onMarqueeStopEndChange,
+                            )
+                        }
+                    }
                 }
             }
             if (marqueeMetadataScope != null) {
-                Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth()) {
+                SmallTitle(text = stringResource(id = R.string.title_scroll_single_side_song_info))
+                Card(modifier = Modifier.settingsCard()) {
                     Column {
                         SwitchPreference(
                             title = stringResource(id = R.string.title_marquee_metadata_mode),
@@ -117,51 +103,44 @@ fun LazyListScope.lyricScrollSections(
                             checked = marqueeMetadataMode,
                             onCheckedChange = onMarqueeMetadataModeChange
                         )
-                        ArrowPreference(
-                            title = stringResource(id = R.string.title_marquee_metadata_speed),
-                            onClick = onMarqueeMetadataSpeedClick,
-                            enabled = marqueeMetadataMode,
-                            endActions = {
-                                Text(
-                                    "$marqueeMetadataSpeed",
-                                    fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                    color = if (marqueeMetadataMode) MiuixTheme.colorScheme.onSurfaceVariantActions else MiuixTheme.colorScheme.disabledOnSecondaryVariant
+                        AnimatedVisibility(visible = marqueeMetadataMode, enter = SectionEnter, exit = SectionExit) {
+                            Column {
+                                ArrowPreference(
+                                    title = stringResource(id = R.string.title_marquee_metadata_speed),
+                                    endActions = { ScrollValueText("$marqueeMetadataSpeed") },
+                                    onClick = onMarqueeMetadataSpeedClick,
                                 )
-                            }
-                        )
-                        ArrowPreference(
-                            title = stringResource(id = R.string.title_marquee_metadata_delay),
-                            onClick = onMarqueeMetadataDelayClick,
-                            enabled = marqueeMetadataMode,
-                            endActions = {
-                                Text(
-                                    stringResource(id = R.string.format_ms, marqueeMetadataDelay),
-                                    fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                    color = if (marqueeMetadataMode) MiuixTheme.colorScheme.onSurfaceVariantActions else MiuixTheme.colorScheme.disabledOnSecondaryVariant
+                                ArrowPreference(
+                                    title = stringResource(id = R.string.title_marquee_metadata_delay),
+                                    endActions = { ScrollValueText(stringResource(id = R.string.format_ms, marqueeMetadataDelay)) },
+                                    onClick = onMarqueeMetadataDelayClick,
                                 )
-                            }
-                        )
-                        SwitchPreference(
-                            title = stringResource(id = R.string.title_marquee_metadata_infinite),
-                            checked = marqueeMetadataInfinite,
-                            onCheckedChange = onMarqueeMetadataInfiniteChange,
-                            enabled = marqueeMetadataMode
-                        )
-                        ArrowPreference(
-                            title = stringResource(id = R.string.title_marquee_metadata_loop),
-                            onClick = onMarqueeMetadataLoopClick,
-                            enabled = marqueeMetadataMode,
-                            endActions = {
-                                Text(
-                                    stringResource(id = R.string.format_ms, marqueeMetadataLoopDelay),
-                                    fontSize = MiuixTheme.textStyles.body2.fontSize,
-                                    color = if (marqueeMetadataMode) MiuixTheme.colorScheme.onSurfaceVariantActions else MiuixTheme.colorScheme.disabledOnSecondaryVariant
+                                SwitchPreference(
+                                    title = stringResource(id = R.string.title_marquee_metadata_infinite),
+                                    checked = marqueeMetadataInfinite,
+                                    onCheckedChange = onMarqueeMetadataInfiniteChange,
                                 )
+                                AnimatedVisibility(visible = marqueeMetadataInfinite, enter = SectionEnter, exit = SectionExit) {
+                                    ArrowPreference(
+                                        title = stringResource(id = R.string.title_marquee_metadata_loop),
+                                        endActions = { ScrollValueText(stringResource(id = R.string.format_ms, marqueeMetadataLoopDelay)) },
+                                        onClick = onMarqueeMetadataLoopClick,
+                                    )
+                                }
                             }
-                        )
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ScrollValueText(text: String) {
+    Text(
+        text = text,
+        fontSize = MiuixTheme.textStyles.body2.fontSize,
+        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+    )
 }

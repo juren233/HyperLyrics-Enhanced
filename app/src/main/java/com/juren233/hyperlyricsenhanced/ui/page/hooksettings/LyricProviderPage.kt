@@ -60,7 +60,8 @@ import com.juren233.hyperlyricsenhanced.provider.ProviderPackManifest
 import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
-import com.juren233.hyperlyricsenhanced.ui.component.SwipeableSegmentedTabs
+import com.juren233.hyperlyricsenhanced.ui.component.TopBarSegmentedTabs
+import com.juren233.hyperlyricsenhanced.ui.component.TopBarTabsContentSpacing
 import com.juren233.hyperlyricsenhanced.ui.component.stateChangeTween
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
@@ -438,13 +439,9 @@ internal fun LyricProviderScreen(
                         }
                     },
                     bottomContent = {
-                        SwipeableSegmentedTabs(
+                        TopBarSegmentedTabs(
                             labels = LyriconTab.entries.map { stringResource(it.label) },
                             pagerState = pagerState,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .padding(bottom = 8.dp),
                         )
                     },
                 )
@@ -457,7 +454,7 @@ internal fun LyricProviderScreen(
         val refreshContentPadding = remember(top) { PaddingValues(top = top) }
         val listContentPadding = remember(top, bottom) {
             PaddingValues(
-                top = top + LYRICON_TAB_TOP_SPACING,
+                top = top + TopBarTabsContentSpacing,
                 start = 0.dp,
                 end = 0.dp,
                 bottom = bottom,
@@ -536,9 +533,6 @@ internal fun LyricProviderScreen(
         }
     }
 }
-
-// TopAppBar 的 bottomContent 底部已有 8.dp 留白，各标签页顶部再补 4.dp，与卡片间 12.dp 垂直节奏统一。
-private val LYRICON_TAB_TOP_SPACING = 4.dp
 
 @Composable
 private fun LyriconTabRefreshList(

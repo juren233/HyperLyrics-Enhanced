@@ -59,7 +59,7 @@ fun LazyListScope.lyricDisplaySections(
 ) {
     item(key = "lyric_display") {
         Column {
-            SmallTitle(text = stringResource(id = R.string.title_text))
+            SmallTitle(text = stringResource(id = R.string.title_lyric_display_size_align))
             Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth()) {
                 Column {
                     ArrowPreference(
@@ -138,6 +138,7 @@ fun LazyListScope.lyricDisplaySections(
                     }
                 }
             }
+            SmallTitle(text = stringResource(id = R.string.title_lyric_display_color))
             Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth()) {
                 Column {
                     val fontColorOptions = listOf(
@@ -169,6 +170,7 @@ fun LazyListScope.lyricDisplaySections(
                     }
                 }
             }
+            SmallTitle(text = stringResource(id = R.string.title_lyric_display_font_style))
             Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth()) {
                 Column {
                     SwitchPreference(

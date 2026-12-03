@@ -32,7 +32,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.line.MixedTypefaceText
 import com.juren233.hyperlyricsenhanced.root.island.view.MaxWidthFrameLayout
 import com.juren233.hyperlyricsenhanced.lyric.view.LyricViewStyle
 import com.juren233.hyperlyricsenhanced.lyric.view.isTitleLine
-import com.juren233.hyperlyricsenhanced.lyric.view.yoyo.AnimConfig
+import com.juren233.hyperlyricsenhanced.lyric.view.yoyo.scaleDurations
 import com.juren233.hyperlyricsenhanced.lyric.view.yoyo.YoYoPresets
 import com.juren233.hyperlyricsenhanced.lyric.view.yoyo.animateEntrance
 import com.juren233.hyperlyricsenhanced.lyric.view.yoyo.animateUpdate
@@ -1526,15 +1526,6 @@ internal object IslandSlotContentAssembler {
      * 样式出/入两段时长等比缩放到速率倍率（各样式内置时长为 1x）；
      * 下限 1ms，防止极小倍率时零时长动画回调路径异常。
      */
-    private fun Pair<AnimConfig, AnimConfig>.scaleDurations(factor: Float): Pair<AnimConfig, AnimConfig> {
-        fun scale(config: AnimConfig) = AnimConfig(
-            technique = config.technique,
-            duration = (config.duration * factor).toLong().coerceAtLeast(1L),
-            interpolator = config.interpolator
-        )
-        return scale(first) to scale(second)
-    }
-
     /**
      * 动态长度：延迟落地（换句动画回调、预览提升动画结束）后的第二次岛宽重算。
      * 同步内容路径不经过这里，由调用方在内容应用后自行重算一次。

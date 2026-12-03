@@ -56,6 +56,7 @@
     <string name="notice_special_features_conflict">不要和其他模块的相同功能冲突使用</string>
     <string name="title_remove_island_whitelist">移除下拉小窗白名单</string>
     <string name="title_apple_music_optimization_page">Apple Music体验优化</string>
+    <string name="title_apple_music_collapsed">Apple Music体验优化</string>
     <string name="summary_apple_music_optimization_page">可能存在未知bug/性能缺陷/版本不适配等问题</string>
     <string name="apple_music_optimization_notice_lyric_source">需要先在歌词设置页选择 Lyricon 歌词源，并在 Lyricon 配置页添加 Apple Music 插件，方可使用体验优化功能，点击此处去切换</string>
     <string name="apple_music_optimization_notice_add_provider">需要先在 Lyricon 配置页添加 Apple Music 插件，方可使用体验优化功能，点击此处去添加</string>
@@ -254,8 +255,6 @@
     <string name="title_remove_cjk_lyric_spaces">移除中日韩歌词中的空格</string>
     <string name="summary_remove_cjk_lyric_spaces">仅在超级岛、实时动态通知以及AOD中生效</string>
     <string name="title_custom_config">自定义配置</string>
-    <string name="title_hyper_island">超级岛</string>
-    <string name="subtitle_hyper_island">暂停或切换音乐后生效</string>
     <string name="title_media_cards">媒体通知卡片</string>
     <string name="summary_media_cards">设置实时生效；更新模块后请手动重启系统界面</string>
     <string name="title_notification_center_media_card">通知中心媒体卡片</string>
@@ -577,7 +576,6 @@
     <string name="title_translation_only">仅显示翻译</string>
     <string name="title_swap_translation">原词翻译对调位置</string>
     <string name="title_next_lyric_line">显示下一句歌词</string>
-    <string name="title_island_full_next_line_position">全岛滚动时下一句歌词</string>
     <string name="island_next_line_second_line">第二行</string>
     <string name="island_next_line_right">右侧</string>
     <string name="summary_next_lyric_line">显示翻译与开启极简显示时不显示</string>
@@ -634,7 +632,7 @@
     <string name="title_word_motion_latin_lift">拉丁文字上浮系数</string>
     <string name="title_word_motion_latin_wave">拉丁文字波长系数</string>
     <string name="label_word_motion_lift_range">范围：0 ~ 0.2</string>
-    <string name="label_word_motion_wave_range">范围：0 ~ 8</string>
+    <string name="label_word_motion_wave_range">范围：0 ~ 10</string>
     <string name="title_custom_font">字体</string>
     <string name="summary_default_font">默认</string>
     <string name="summary_not_configured">未配置</string>
@@ -747,10 +745,6 @@
     <string name="module_tag_bluetooth">车载蓝牙歌词</string>
 
     <!-- ———————————————————————— HyperIslandSettingsPage ———————————————————————— -->
-    <string name="title_layout">布局</string>
-    <string name="title_content">内容</string>
-    <string name="title_island_dynamic_limit">动态上限调节</string>
-    <string name="summary_island_dynamic_limit">根据状态栏时间的位置，自动调节两侧长度上限；启用时停用自定义长度</string>
     <string name="title_island_dynamic_width">动态长度</string>
     <string name="summary_island_dynamic_width">自动跟随较长一侧收缩，长度上限受下方设定影响</string>
     <string name="title_island_duet_fixed_length">对唱歌词固定长度</string>
@@ -780,7 +774,6 @@
     <string name="option_audio_cover_style_circle">圆形封面</string>
     <string name="option_audio_cover_style_rotating_circle">旋转圆形封面</string>
     <string name="option_audio_cover_style_app_icon">应用图标</string>
-    <string name="option_audio_cover_style_gradient">渐变封面</string>
     <string name="title_island_album_cover_whitelist_enabled">已启用</string>
     <string name="title_island_album_cover_whitelist_disabled">未启用</string>
     <string name="hint_island_album_cover_whitelist_search">搜索应用</string>
@@ -817,8 +810,6 @@
     <string name="real_rhythm_help_speed_body">条每帧向目标长度靠近多少。越大越跟手，越小越柔和；上升和回落可以分开设置，例如上升快、回落慢。</string>
     <string name="real_rhythm_help_weak_band_body">开启时，某个频段偶尔没有声音，对应的条按很轻处理、慢慢变短；关闭时会立刻落到最短。所有频段都没有声音时，五根条都会落到最短。</string>
     <string name="title_audio_rhythm_cover_color">音频律动封面色</string>
-    <string name="title_island_pure_music_state">无歌词音乐期间音乐岛状态</string>
-    <string name="summary_island_pure_music_state">同时作用在无歌词与纯音乐</string>
     <string name="option_island_pure_music_keep">保持现状</string>
     <string name="option_island_pure_music_system_compact">系统短岛</string>
     <string name="option_island_pure_music_song_info">歌曲信息</string>
@@ -839,8 +830,6 @@
     <string name="option_music_wave_color_mode_off">不开启</string>
     <string name="option_music_wave_color_mode_cover">封面色</string>
     <string name="option_music_wave_color_mode_cover_gradient">封面渐变色</string>
-    <string name="title_hyper_island_left">超级岛左侧</string>
-    <string name="title_hyper_island_right">超级岛右侧</string>
     <string name="option_content_none">无内容</string>
     <string name="option_content_title">标题</string>
     <string name="option_content_artist">艺术家</string>
@@ -861,7 +850,6 @@
     <string name="title_island_next_song_preview_weight">预览信息权重</string>
     <string name="option_island_next_song_preview_weight_top">上方（主句）</string>
     <string name="option_island_next_song_preview_weight_bottom">下方（第二行）</string>
-    <string name="title_next_song_at_end">在切歌前短暂显示下首歌的信息</string>
     <string name="summary_next_song_at_end">当最后一句歌词距离结束不足设定值时不会显示</string>
     <string name="option_next_song_duration_1">1秒</string>
     <string name="option_next_song_duration_2">2秒</string>
@@ -870,7 +858,6 @@
     <string name="option_next_song_duration_5">5秒</string>
     <string name="title_force_next_song_at_end">强制显示下首歌曲信息</string>
     <string name="summary_force_next_song_at_end">部分歌曲会出现抢占设定值范围内的歌词显示</string>
-    <string name="format_padding_pair">%1$d,%2$d</string>
     <string name="title_behavior_after_pause">暂停音乐后行为</string>
     <string name="option_after_pause_default">恢复默认</string>
     <string name="option_after_pause_keep">保持不变</string>
@@ -879,7 +866,6 @@
     <string name="title_island_progress_style">进度轨道样式</string>
     <string name="title_island_progress_gradient">边缘光效进度条封面渐变色</string>
     <string name="option_island_progress_disabled">不开启</string>
-    <string name="option_island_progress_system_blue">系统蓝色</string>
     <string name="option_island_progress_monet">莫奈取色</string>
     <string name="option_island_progress_cover">封面色</string>
     <string name="option_island_progress_cover_gradient">封面渐变色</string>
@@ -891,6 +877,103 @@
     <string name="option_island_progress_left_bidirectional">左侧起点（上下双向）</string>
     <string name="option_island_progress_top_bidirectional">上方起点（左右双向）</string>
     <string name="option_island_progress_bottom_bidirectional">下方起点（左右双向）</string>
+    <string name="option_island_progress_right_bidirectional">右侧起点（上下双向）</string>
+
+    <!-- ———————————————————————— HyperIsland Redesign (4-Tab Workspace & Subpages) ———————————————————————— -->
+    <string name="option_lyric_mode_short_separated">对半分离</string>
+    <string name="title_hyper_island_left_content">左侧内容</string>
+    <string name="title_hyper_island_right_content">右侧内容</string>
+    <string name="summary_lyrics_display_size">%1$dsp</string>
+    <string name="summary_lyrics_font_weight_system">系统字重</string>
+    <string name="summary_lyrics_font_weight_custom">字重 %1$d</string>
+    <string name="sample_island_song_title">晴天</string>
+    <string name="sample_island_song_artist">周杰伦</string>
+    <string name="sample_island_lyric">故事的小黄花</string>
+    <string name="sample_island_lyric_start">故事的</string>
+    <string name="sample_island_next_line_second_upper_left">故事里的</string>
+    <string name="sample_island_next_line_second_upper_right">小黄花还在开</string>
+    <string name="sample_island_next_line_second_lower_left">从那年起</string>
+    <string name="sample_island_next_line_second_lower_right">微风一直在吹着</string>
+    <string name="sample_island_next_line_right_cur">刮风这天</string>
+    <string name="sample_island_next_line_right_next">从出生那年起</string>
+    <string name="sample_island_long_lyric">月光如水洒在了你的肩上</string>
+    <string name="sample_island_split_left">月光如水洒在</string>
+    <string name="sample_island_split_right">了你的肩上轻轻摇晃</string>
+    <string name="sample_island_pure_music">纯音乐，请欣赏</string>
+    <string name="sample_island_next_song_label">下一首</string>
+    <string name="sample_island_next_song_title">爱在西元前</string>
+    <string name="sample_island_next_song_artist">周杰伦</string>
+    <string name="tab_island_layout">布局</string>
+    <string name="tab_island_components">组件</string>
+    <string name="tab_island_scenes">场景</string>
+    <string name="tab_island_lyrics">歌词</string>
+    <string name="title_island_display_mode">显示模式</string>
+    <string name="title_island_width_and_padding">长度与留白</string>
+    <string name="title_island_side_length_limit">单侧长度上限</string>
+    <string name="option_island_side_length_limit_auto">跟随时间位置</string>
+    <string name="option_island_side_length_limit_manual">自定义</string>
+    <string name="title_island_content_padding">内容内边距</string>
+    <string name="label_island_left_content">左侧内容</string>
+    <string name="label_island_right_content">右侧内容</string>
+    <string name="format_padding_labeled">左 %1$d · 右 %2$d</string>
+    <string name="option_audio_cover_style_short_circle">圆形</string>
+    <string name="option_audio_cover_style_short_rotating">旋转圆形</string>
+    <string name="option_audio_cover_style_gradient">渐变封面</string>
+    <string name="title_island_progress_color">进度条颜色</string>
+    <string name="option_island_progress_short_blue">系统蓝</string>
+    <string name="option_island_progress_track_top_cw">上·顺时针</string>
+    <string name="option_island_progress_track_right_cw">右·顺时针</string>
+    <string name="option_island_progress_track_bottom_cw">下·顺时针</string>
+    <string name="option_island_progress_track_left_cw">左·顺时针</string>
+    <string name="option_island_progress_track_left_bi">左·双向</string>
+    <string name="option_island_progress_track_top_bi">上·双向</string>
+    <string name="option_island_progress_track_bottom_bi">下·双向</string>
+    <string name="option_island_progress_track_right_bi">右·双向</string>
+    <string name="title_island_scene_lyric_supplement">歌词预览</string>
+    <string name="title_island_next_line_position_short">下一句位置</string>
+    <string name="title_island_scene_interlude">前奏与间奏</string>
+    <string name="title_island_scene_pure_music">无歌词与纯音乐</string>
+    <string name="title_island_pure_music_state_short">无词状态</string>
+    <string name="title_island_scene_track_and_pause">切歌与暂停</string>
+    <string name="title_next_song_duration_short">切歌前显示时长</string>
+    <string name="title_island_lyrics_typography_language">排版与语言</string>
+    <string name="title_island_lyrics_motion_scroll">动效与滚动</string>
+    <string name="title_translation_and_pronunciation">翻译与发音</string>
+    <string name="summary_lyrics_display_fading">渐隐 %1$ddp</string>
+    <string name="summary_lyrics_translation_fallback_on">无时自动回退</string>
+    <string name="summary_lyrics_verbatim_gradient">羽化进度</string>
+    <string name="summary_lyrics_verbatim_crisp">锐利进度</string>
+    <string name="summary_lyrics_verbatim_word_motion_on">逐字上浮已开启</string>
+    <string name="summary_lyrics_scroll_enabled">无时间轴歌词滚动 · 速度 %1$d</string>
+    <string name="summary_lyrics_scroll_disabled">无时间轴歌词滚动未开启</string>
+    <string name="summary_lyrics_scroll_metadata_on">歌曲信息滚动</string>
+    <string name="summary_lyrics_anim_custom_rate">%1$.1fx 速率</string>
+    <string name="sample_lyric_display_primary">星海落进你眼底的一瞬</string>
+    <string name="sample_lyric_display_secondary">When starlight falls into your eyes</string>
+    <string name="title_lyric_display_size_align">字号与对齐</string>
+    <string name="title_lyric_display_color">文字颜色</string>
+    <string name="title_lyric_display_font_style">字体与字形</string>
+    <string name="hint_anim_tap_to_preview">点击试看</string>
+    <string name="title_anim_pick_by_style">按风格挑选</string>
+    <string name="anim_category_all">全部</string>
+    <string name="anim_category_fade">淡入淡出</string>
+    <string name="anim_category_slide">滑动位移</string>
+    <string name="anim_category_zoom">缩放弹入</string>
+    <string name="anim_category_flip">翻转旋转</string>
+    <string name="sample_anim_line_1">风吹过盛夏的晚霞</string>
+    <string name="sample_anim_line_2">星光漫过整片海岸</string>
+    <string name="sample_anim_line_3">把心事写进旋律里</string>
+    <string name="title_translation_display_section">显示模式</string>
+    <string name="title_translation_layout_section">排版行为</string>
+    <string name="title_scroll_untimed_lyrics">无时间轴歌词</string>
+    <string name="title_scroll_single_side_song_info">单侧歌曲信息</string>
+    <string name="title_verbatim_progress_style">进度样式</string>
+    <string name="title_verbatim_word_motion_section">逐字上浮微动效</string>
+    <string name="notice_island_album_cover_whitelist">仅对已启用的音乐应用套用非默认封面样式</string>
+    <string name="title_real_rhythm_group_response">响应灵敏度</string>
+    <string name="title_real_rhythm_group_range">动态范围与静音</string>
+    <string name="action_real_rhythm_reset">恢复默认</string>
+    <string name="summary_real_rhythm_reset">将全部 7 项自定义律动参数恢复为默认值，此操作不可撤销。</string>
 
     <!-- ———————————————————————— Shared ———————————————————————— -->
     <string name="filter">筛选</string>
@@ -1063,6 +1146,7 @@
 
     <!-- HyperIsland touch controls -->
     <string name="title_island_touch_config">超级岛触控配置</string>
+    <string name="title_island_touch_collapsed">超级岛触控配置</string>
     <string name="island_touch_enable">启用自定义触控</string>
     <string name="island_touch_description">仅作用于音乐岛</string>
     <string name="island_touch_double_disabled">不启用</string>
@@ -1319,7 +1403,7 @@
     <string name="log_analysis_action_ai_settings">去改翻译设置</string>
     <string name="log_analysis_font_title">自定义字体读不到</string>
     <string name="log_analysis_font_body">系统界面读不到「字体」里填的文件：%1$s。可能是路径写错、文件已删除，或放在了系统界面没权限读取的位置，现在显示的是默认字体。</string>
-    <string name="log_analysis_font_steps">位置：首页 超级岛歌词配置 → 文字样式 → 字体</string>
+    <string name="log_analysis_font_steps">位置：首页 超级岛歌词配置 →「歌词」→ 文字样式 → 字体</string>
     <string name="log_analysis_action_font_settings">去改字体</string>
     <string name="log_analysis_action_clear_font">恢复默认字体</string>
     <string name="log_analysis_font_cleared">已恢复默认字体</string>
@@ -1337,10 +1421,10 @@
     <string name="log_analysis_feature_music_wave_color">音频律动封面色</string>
     <string name="log_analysis_feature_notification_media_cover">通知中心媒体卡片的音频封面样式</string>
     <string name="log_analysis_feature_narrow_font">英数窄字体</string>
-    <string name="log_analysis_feature_steps_island_cover_style">位置：首页 超级岛歌词配置 → 超级岛 →「内容」一栏的 音频封面样式</string>
-    <string name="log_analysis_feature_steps_music_wave_color">位置：首页 超级岛歌词配置 → 超级岛 →「内容」一栏的 音频律动封面色</string>
+    <string name="log_analysis_feature_steps_island_cover_style">位置：首页 超级岛歌词配置 →「组件」一栏的 音频封面样式</string>
+    <string name="log_analysis_feature_steps_music_wave_color">位置：首页 超级岛歌词配置 →「组件」一栏的 音频律动封面色</string>
     <string name="log_analysis_feature_steps_notification_media_cover">位置：首页 媒体通知卡片 →「通知中心媒体卡片」一栏的 音频封面样式</string>
-    <string name="log_analysis_feature_steps_narrow_font">位置：首页 超级岛歌词配置 → 文字样式 → 英数窄字体</string>
+    <string name="log_analysis_feature_steps_narrow_font">位置：首页 超级岛歌词配置 →「歌词」→ 文字样式 → 英数窄字体</string>
     <string name="log_analysis_action_turn_off">关掉这个功能</string>
     <string name="log_analysis_action_report_issue">去 GitHub 反馈</string>
     <string name="log_analysis_open_link_failed">打开链接失败</string>
@@ -1376,11 +1460,11 @@
     <string name="log_analysis_feature_steps_island_expanded_flow">位置：首页 媒体通知卡片 →「超级岛展开态媒体卡片」一栏的 卡片动态流光</string>
     <string name="log_analysis_feature_steps_notification_media_card">位置：首页 媒体通知卡片 →「通知中心媒体卡片」一栏的 卡片动态流光、卡片背景样式</string>
     <string name="log_analysis_feature_steps_notification_media_background">位置：首页 媒体通知卡片 →「通知中心媒体卡片」一栏的 卡片背景样式</string>
-    <string name="log_analysis_feature_steps_island_glow">位置：首页 超级岛歌词配置 → 超级岛 →「内容」一栏的 边缘光效进度条</string>
+    <string name="log_analysis_feature_steps_island_glow">位置：首页 超级岛歌词配置 →「组件」一栏的 边缘光效进度条</string>
     <string name="log_analysis_real_rhythm_title">「跟随音乐真实律动」拿不到频谱</string>
     <string name="log_analysis_real_rhythm_body_start_failed">系统界面启动频谱采集失败，律动会静止。可以先自查音乐的输出模式：直通输出、USB 无损直出、AAudio 独占及低延迟播放都拿不到频谱，换回普通输出后重启系统界面再试；不想用就把它设为 不开启。</string>
     <string name="log_analysis_real_rhythm_body_no_spectrum">频谱采集已经启动，但拿不到正在播放的音频频谱，律动会静止。请自查音乐的输出模式：直通输出、USB 无损直出、AAudio 独占及低延迟播放都拿不到频谱，换回普通输出即可；不想用就把它设为 不开启。</string>
-    <string name="log_analysis_real_rhythm_steps">位置：首页 超级岛歌词配置 → 超级岛 →「内容」一栏的 跟随音乐真实律动</string>
+    <string name="log_analysis_real_rhythm_steps">位置：首页 超级岛歌词配置 →「组件」一栏的 跟随音乐真实律动</string>
     <string name="log_analysis_translation_cache_title">AI 翻译缓存读写失败</string>
     <string name="log_analysis_translation_cache_body_debug">疑似手机存储空间不足或存储读写出错。一直不消失的话，请在 GitHub 仓库发起 issue 反馈，附上 debug 包的完整调试日志。</string>
     <string name="log_analysis_translation_cache_body_release">疑似手机存储空间不足或存储读写出错。一直不消失的话，可以切换至 Debug 包后再次复现问题，并将完整调试日志导出，在 GitHub 仓库发起 issue 反馈。</string>

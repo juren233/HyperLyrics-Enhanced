@@ -112,7 +112,10 @@ fun HyperIslandTouchSettingsPage() {
     }
     }
 
-    XposedLyricSettingPage(title = stringResource(R.string.title_island_touch_config)) {
+    XposedLyricSettingPage(
+        title = stringResource(R.string.title_island_touch_config),
+        collapsedTitle = stringResource(R.string.title_island_touch_collapsed),
+    ) {
         item(key = "touch_enable") {
             Card(modifier = Modifier.padding(horizontal = 12.dp).fillMaxWidth()) {
                 Column {

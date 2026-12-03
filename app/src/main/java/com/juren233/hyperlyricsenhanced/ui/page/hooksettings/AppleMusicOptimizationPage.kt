@@ -551,9 +551,13 @@ fun AppleMusicOptimizationPage(
         showNavigationIcon = showNavigationIcon,
         listState = listState,
         pinnedHeader = tabsHeader,
-        // 仅当本页作为主页面首页（主页被隐藏）时，标题收回顶栏后只显示应用名；
-        // 主页仍在时保持原有的标题 + 副标题。
-        collapsedTitle = if (collapseTitleToAppName) stringResource(R.string.app_name) else null,
+        // 仅当本页作为主页面首页（主页被隐藏）时，标题收回顶栏后显示应用名；
+        // 其余情况收回顶栏后显示短标题。
+        collapsedTitle = if (collapseTitleToAppName) {
+            stringResource(R.string.app_name)
+        } else {
+            stringResource(R.string.title_apple_music_collapsed)
+        },
         // 内嵌在主页面且本页即首页（主页被隐藏）时，左上角提供应用设置入口；
         // 主页仍在时设置入口由主页提供，这里不重复显示。
         leadingContent = if (embeddedInMainPage) {
