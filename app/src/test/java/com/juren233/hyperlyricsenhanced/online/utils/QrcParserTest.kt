@@ -137,6 +137,24 @@ class QrcParserTest {
         assertEquals(listOf(7068L, 7448L, 8288L), words.map { it.end })
     }
 
+    @Test
+    fun `toLrcLines preserves line endTimeMs across instrumental breaks`() {
+        val result = QrcParser.parse(
+            LyricsData(
+                original = qrc(
+                    "[10000,3200]First(10000,1500) line(11500,1700)\n" +
+                        "[25000,3000]Second(25000,1500) line(26500,1500)"
+                ),
+                type = "qrc",
+            ),
+        )
+
+        val lrcLines = OnlineLyricTargeter.toLrcLines(result)
+        assertEquals(2, lrcLines.size)
+        assertEquals(13_200L, lrcLines[0].endTimeMs)
+        assertEquals(28_000L, lrcLines[1].endTimeMs)
+    }
+
     private fun qrc(content: String): String =
         """
         <?xml version="1.0" encoding="utf-8"?>

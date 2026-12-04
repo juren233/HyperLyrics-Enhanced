@@ -5,11 +5,18 @@ import com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationContentPol
 import com.juren233.hyperlyricsenhanced.lyric.LrcLine
 import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song
+import com.juren233.hyperlyricsenhanced.online.isWordTimedOnlineLyrics
+import com.juren233.hyperlyricsenhanced.online.model.LyricsLine
+import com.juren233.hyperlyricsenhanced.online.model.LyricsWord
 
 internal object OnlineFallbackSongMapper {
     private const val DEFAULT_LAST_LINE_DURATION_MS = 5_000L
 
-    fun map(baseSong: Song, lines: List<LrcLine>): Song? {
+    fun map(
+        baseSong: Song,
+        lines: List<LrcLine>,
+        sourceLines: List<LyricsLine>? = null,
+    ): Song? {
         val normalizedLines = lines
             .asSequence()
             .filter { it.startTimeMs >= 0L && it.content.isNotBlank() }
@@ -18,13 +25,32 @@ internal object OnlineFallbackSongMapper {
             .toList()
         if (normalizedLines.isEmpty()) return null
 
+        val normalizedSourceLines = sourceLines.orEmpty()
+            .filter { it.start >= 0L && it.words.any { word -> word.text.isNotBlank() } }
+        val wordTimed = isWordTimedOnlineLyrics(normalizedSourceLines)
+        val sourceLineAt = normalizedSourceLines
+            .groupBy(LyricsLine::start)
+            .mapValues { it.value.first() }
+
         val richLines = normalizedLines.mapIndexed { index, line ->
             val nextStart = normalizedLines
                 .getOrNull(index + 1)
                 ?.startTimeMs
                 ?.takeIf { it > line.startTimeMs }
-            val end = nextStart
+            val sourceLine = sourceLineAt[line.startTimeMs]
+            val explicitEnd = listOfNotNull(
+                line.endTimeMs?.takeIf { it > line.startTimeMs },
+                sourceLine?.end?.takeIf { it > line.startTimeMs },
+                sourceLine?.words?.maxOfOrNull(LyricsWord::end)?.takeIf { it > line.startTimeMs },
+                sourceLine?.secondaryWords?.maxOfOrNull(LyricsWord::end)?.takeIf { it > line.startTimeMs },
+            ).maxOrNull()
+            val end = when {
+                nextStart != null -> explicitEnd?.coerceAtMost(nextStart)
+                wordTimed -> explicitEnd
+                else -> null
+            } ?: nextStart
                 ?: baseSong.duration.takeIf { it > line.startTimeMs }
+                ?: explicitEnd
                 ?: (line.startTimeMs + DEFAULT_LAST_LINE_DURATION_MS)
             RichLyricLine(
                 begin = line.startTimeMs,

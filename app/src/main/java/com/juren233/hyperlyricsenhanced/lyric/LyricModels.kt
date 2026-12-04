@@ -5,6 +5,7 @@ data class LrcLine(
     val content: String,
     val translation: String? = null,
     val romanization: String? = null,
+    val endTimeMs: Long? = null,
 )
 
 data class LyricSearchParams(

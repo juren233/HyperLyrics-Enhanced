@@ -44,6 +44,21 @@ class KuwoSourceTest {
     }
 
     @Test
+    fun `preserves blank timestamp line as explicit end before instrumental break`() {
+        val raw = """
+            [00:01.00]Before break
+            [00:03.50]
+            [00:15.00]After break
+        """.trimIndent()
+
+        val result = KuwoLyricsParser.toLyricsResult(raw)
+
+        assertEquals(listOf("Before break", "After break"), result?.original?.map(::lineText))
+        assertEquals(3_500L, result?.original?.get(0)?.end)
+        assertEquals(15_000L, result?.original?.get(1)?.start)
+    }
+
+    @Test
     fun `rejects response decoder input without Kuwo content envelope`() {
         assertNull(KuwoResponseDecoder.decode("not-kuwo-content".toByteArray()))
         assertTrue(KuwoResponseDecoder.buildRequestQuery(123456L).isNotBlank())

@@ -118,6 +118,51 @@ class OnlineFallbackSongMapperTest {
     }
 
     @Test
+    fun `preserves explicit lrc endTimeMs before an instrumental gap`() {
+        val mapped = OnlineFallbackSongMapper.map(
+            Song(name = "Song", duration = 30_000L),
+            listOf(
+                LrcLine(1_000L, "First", endTimeMs = 3_500L),
+                LrcLine(15_000L, "Second"),
+            )
+        )
+
+        assertEquals(3_500L, mapped?.lyrics?.get(0)?.end)
+        assertEquals(2_500L, mapped?.lyrics?.get(0)?.duration)
+        assertEquals(30_000L, mapped?.lyrics?.get(1)?.end)
+    }
+
+    @Test
+    fun `preserves explicit sourceLines ends including word timed last line`() {
+        val mapped = OnlineFallbackSongMapper.map(
+            baseSong = Song(name = "Song", duration = 30_000L),
+            lines = listOf(LrcLine(1_000L, "First"), LrcLine(15_000L, "Second")),
+            sourceLines = listOf(
+                com.juren233.hyperlyricsenhanced.online.model.LyricsLine(
+                    start = 1_000L,
+                    end = 4_000L,
+                    words = listOf(
+                        com.juren233.hyperlyricsenhanced.online.model.LyricsWord(1_000L, 2_500L, "Fir"),
+                        com.juren233.hyperlyricsenhanced.online.model.LyricsWord(2_500L, 4_000L, "st"),
+                    ),
+                ),
+                com.juren233.hyperlyricsenhanced.online.model.LyricsLine(
+                    start = 15_000L,
+                    end = 18_000L,
+                    words = listOf(
+                        com.juren233.hyperlyricsenhanced.online.model.LyricsWord(15_000L, 16_500L, "Sec"),
+                        com.juren233.hyperlyricsenhanced.online.model.LyricsWord(16_500L, 18_000L, "ond"),
+                    ),
+                ),
+            ),
+        ) ?: error("expected mapped song")
+
+        assertEquals(4_000L, mapped.lyrics!![0].end)
+        assertEquals(3_000L, mapped.lyrics!![0].duration)
+        assertEquals(18_000L, mapped.lyrics!![1].end)
+    }
+
+    @Test
     fun `returns null when no usable lines exist`() {
         assertNull(
             OnlineFallbackSongMapper.map(
