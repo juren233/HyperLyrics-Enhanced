@@ -290,7 +290,8 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ needs.gate.outputs.channel }}-debug-v${{ needs.gate.outputs.full_name }}-${{ needs.gate.outputs.code }}
+          # 以 pr<编号>- 开头，增量包挑 canary 底包时不会选中 PR 构建的包。
+          name: pr${{ github.event.pull_request.number }}-${{ needs.gate.outputs.channel }}-debug-v${{ needs.gate.outputs.full_name }}-${{ needs.gate.outputs.code }}
           path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
 

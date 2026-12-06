@@ -191,6 +191,16 @@ class PrepareUpdateAssetsTest(unittest.TestCase):
         run_ids = [c[2] for c in calls if c[0] == "run"]
         self.assertEqual(run_ids, ["7"])
 
+    def test_pull_request_artifacts_are_never_used_as_bases(self):
+        newest_pr = dict(self.artifact(102, 9, "2026-12-01T09:00:00Z"),
+                         name="pr86-canary-debug-v8.5.0-canary.47-102")
+        artifacts = [newest_pr, self.artifact(102, 7, "2026-12-01T07:00:00Z")]
+        gh, calls = self.fake_gh(artifacts)
+        bases = self.pua.canary_artifact_bases(110, self.tmp / "work", gh=gh)
+        self.assertEqual([b["versionCode"] for b in bases], [102])
+        run_ids = [c[2] for c in calls if c[0] == "run"]
+        self.assertEqual(run_ids, ["7"])
+
     def test_manifest_still_written_when_every_old_artifact_is_gone(self):
         gh, _ = self.fake_gh([self.artifact(101, 1, "2026-11-01T00:00:00Z", expired=True)])
         self.assertEqual(self.pua.canary_artifact_bases(105, self.tmp / "work", gh=gh), [])
