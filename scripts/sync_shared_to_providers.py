@@ -50,6 +50,9 @@ SHARED_FILES = {
         "src/main/kotlin/com/juren233/hyperlyricsenhanced/contract/PlaybackStateActivityPolicy.kt",
     "app/src/main/java/com/juren233/hyperlyricsenhanced/lyric/LyricModels.kt":
         "src/main/kotlin/com/juren233/hyperlyricsenhanced/lyric/LyricModels.kt",
+    # AppleDirectBroadcastIdentity 发广播前要问 ModuleGeneration。
+    "app/src/main/java/com/juren233/hyperlyricsenhanced/root/reload/ModuleGeneration.kt":
+        "src/main/kotlin/com/juren233/hyperlyricsenhanced/root/reload/ModuleGeneration.kt",
     "app/src/main/java/com/juren233/hyperlyricsenhanced/online/OnlineTranslationSourcePreferences.kt":
         "src/main/kotlin/com/juren233/hyperlyricsenhanced/online/OnlineTranslationSourcePreferences.kt",
     "app/src/main/java/com/juren233/hyperlyricsenhanced/online/model/Source.kt":
@@ -76,6 +79,7 @@ SHARED_TREES = {
 POLICY_FILES = (
     "AppleLyricsBlurPolicy.kt",
     "AppleMissingLyricsSourceMetadata.kt",
+    "AppleNativeCompanionCodec.kt",
     "AppleOriginalMetadataPolicy.kt",
     "ApplePronunciationVisibilityPolicy.kt",
     "AppleSystemFontWeightPolicy.kt",

@@ -35,6 +35,7 @@ scripts/*
 !scripts/sync_shared_to_providers.py
 !scripts/pairing_notify.py
 !scripts/test_pairing_notify.py
+!scripts/test_sync_shared_to_providers.py
 .zcodeignore
 .tmp-hle-logs/
 .zcode/
