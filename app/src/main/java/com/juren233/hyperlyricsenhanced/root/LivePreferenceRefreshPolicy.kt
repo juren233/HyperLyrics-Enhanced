@@ -45,6 +45,8 @@ internal object LivePreferenceRefreshPolicy {
         RootConstants.KEY_HOOK_CUSTOM_TEXT_COLOR,
         RootConstants.KEY_HOOK_MONET_TEXT_COLOR,
         RootConstants.KEY_HOOK_STATUS_BAR_TEXT_COLOR,
+        RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE,
+        RootConstants.KEY_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR,
         RootConstants.KEY_HOOK_ISLAND_PROGRESS_COLOR_MODE,
         RootConstants.KEY_HOOK_ISLAND_PROGRESS_CUSTOM_COLOR,
         RootConstants.KEY_HOOK_ISLAND_MUSIC_WAVE_COLOR,

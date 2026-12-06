@@ -925,6 +925,10 @@
     <string name="option_audio_cover_style_short_rotating">Spin</string>
     <string name="option_audio_cover_style_gradient">Gradient cover</string>
     <string name="option_audio_cover_style_app_logo">App logo</string>
+    <string name="summary_audio_cover_style_app_logo">Falls back to icon if no logo</string>
+    <string name="title_app_logo_tint">Logo color</string>
+    <string name="option_app_logo_tint_follow_lyric">Follow lyrics</string>
+    <string name="option_app_logo_tint_white">Original white</string>
     <string name="title_island_progress_color">Progress Bar Color</string>
     <string name="option_island_progress_short_blue">Blue</string>
     <string name="option_island_progress_track_top_cw">Top CW</string>

@@ -219,8 +219,10 @@ class HyperIslandWorkspaceUiTest {
         show { HookSettingsPage() }
         assertTileHeights(listOf("单侧滚动", "全岛滚动", "对半分离"), 55f..95f)
         openTab("组件")
-        // 封面样式图形放大到 38dp，5 格仍等高。
-        assertTileHeights(listOf("默认", "圆形", "旋转圆形", "渐变封面", "应用图标"), 70f..110f)
+        // 封面样式两列横排：同一行的两格等高；「应用 logo」带两行副标题，它那一行整行跟着长高。
+        assertTileHeights(listOf("默认", "圆形"), 45f..62f)
+        assertTileHeights(listOf("旋转圆形", "渐变封面"), 45f..62f)
+        assertTileHeights(listOf("应用图标", "应用 logo"), 45f..90f)
     }
 
     private fun assertTileHeights(labels: List<String>, expected: ClosedFloatingPointRange<Float>) {
@@ -335,6 +337,55 @@ class HyperIslandWorkspaceUiTest {
             RootConstants.ISLAND_PROGRESS_COLOR_MODE_COVER_GRADIENT,
             prefs.getInt(RootConstants.KEY_HOOK_ISLAND_PROGRESS_COLOR_MODE, -1),
         )
+    }
+
+    @Test
+    fun coverStyles_areTwoColumns_andAppLogoRevealsItsTintSetting() {
+        prefs.edit(commit = true) {
+            putInt(RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE, RootConstants.ISLAND_APP_LOGO_TINT_CUSTOM)
+        }
+        show { HookSettingsPage() }
+        openTab("组件")
+        val labels = listOf("默认", "圆形", "旋转圆形", "渐变封面", "应用图标", "应用 logo")
+        val tiles = labels.map { label ->
+            compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton) and hasText(label))
+                .getUnclippedBoundsInRoot()
+        }
+        // 与「进度条颜色」一样两列三行：成对同行、同宽的横条。
+        tiles.chunked(2).forEach { (left, right) ->
+            assertEquals(left.top.value, right.top.value, 0.5f)
+            assertTrue(left.right < right.left)
+            assertEquals((left.right - left.left).value, (right.right - right.left).value, 1f)
+            assertTrue("两列的格子应是宽的横条：$left", (left.right - left.left).value > 140f)
+        }
+        assertEquals(3, tiles.map { it.top }.distinct().size)
+        // 名称在小图右侧，各格名称左对齐。
+        val textLefts = labels.map { label ->
+            compose.onNode(
+                hasText(label) and hasAnyAncestor(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)),
+                useUnmergedTree = true,
+            ).getUnclippedBoundsInRoot().left
+        }
+        labels.indices.forEach { i ->
+            assertTrue("${labels[i]} 的名称应在小图右侧", (textLefts[i] - tiles[i].left).value > 40f)
+            assertEquals(labels[i], (textLefts[i % 2] - tiles[i % 2].left).value, (textLefts[i] - tiles[i].left).value, 1f)
+        }
+        assertEquals(1, count("无可用 logo 时回退图标"))
+
+        assertEquals(0, count("logo 着色"))
+        pickOption("应用 logo")
+        assertEquals(RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO, prefs.getInt(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE, -1))
+        assertEquals(1, count("logo 着色"))
+        // 着色已是「自定义」，自定义颜色一并展开。
+        assertEquals(1, count("自定义颜色"))
+
+        click("logo 着色")
+        click("原始白色")
+        assertEquals(RootConstants.ISLAND_APP_LOGO_TINT_WHITE, prefs.getInt(RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE, -1))
+        assertEquals(0, count("自定义颜色"))
+
+        pickOption("圆形")
+        assertEquals(0, count("logo 着色"))
     }
 
     @Test

@@ -61,6 +61,30 @@ class IslandSlotRuntimeConfigTest {
     }
 
     @Test
+    fun `app logo tint reads stored values and live changes rebuild the style`() {
+        val prefs = preferences(mapOf(
+            RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE to RootConstants.ISLAND_APP_LOGO_TINT_CUSTOM,
+            RootConstants.KEY_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR to 0xFF00AA55.toInt(),
+        ))
+        val stored = IslandSlotRuntimeConfig.from(prefs)
+        assertEquals(RootConstants.ISLAND_APP_LOGO_TINT_CUSTOM, stored.appLogoTintMode)
+        assertEquals(0xFF00AA55.toInt(), stored.appLogoCustomColor)
+        assertEquals(
+            RootConstants.ISLAND_APP_LOGO_TINT_FOLLOW_LYRIC,
+            IslandSlotRuntimeConfig.from(preferences(emptyMap())).appLogoTintMode,
+        )
+
+        IslandRuntimePreferenceOverrides.put(RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE, RootConstants.ISLAND_APP_LOGO_TINT_STATUS_BAR)
+        val statusBar = IslandSlotRuntimeConfig.from(prefs)
+        assertEquals(RootConstants.ISLAND_APP_LOGO_TINT_STATUS_BAR, statusBar.appLogoTintMode)
+        assertTrue(stored.styleSignature != statusBar.styleSignature)
+
+        IslandRuntimePreferenceOverrides.put(RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE, RootConstants.ISLAND_APP_LOGO_TINT_CUSTOM)
+        IslandRuntimePreferenceOverrides.put(RootConstants.KEY_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR, 0xFF112233.toInt())
+        assertTrue(stored.styleSignature != IslandSlotRuntimeConfig.from(prefs).styleSignature)
+    }
+
+    @Test
     fun `status bar color restores persisted selection`() {
         assertTrue(IslandSlotRuntimeConfig.from(preferences(mapOf(
             RootConstants.KEY_HOOK_STATUS_BAR_TEXT_COLOR to true,

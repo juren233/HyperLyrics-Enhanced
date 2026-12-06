@@ -70,6 +70,9 @@ internal data class IslandSlotRuntimeConfig(
     val customTextColor: Int,
     val monetTextColorEnabled: Boolean,
     val statusBarTextColorEnabled: Boolean = RootConstants.DEFAULT_HOOK_STATUS_BAR_TEXT_COLOR,
+    /** 封面样式「应用 logo」的着色方式（ISLAND_APP_LOGO_TINT_*）。 */
+    val appLogoTintMode: Int = RootConstants.DEFAULT_HOOK_ISLAND_APP_LOGO_TINT_MODE,
+    val appLogoCustomColor: Int = RootConstants.DEFAULT_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR,
     val customFontPath: String,
     val narrowLatinFont: Boolean,
     val wordMotionEnabled: Boolean,
@@ -272,6 +275,8 @@ internal data class IslandSlotRuntimeConfig(
             customTextColor,
             monetTextColorEnabled,
             statusBarTextColorEnabled,
+            appLogoTintMode,
+            appLogoCustomColor,
             customFontPath,
             narrowLatinFont,
             wordMotionEnabled,
@@ -685,6 +690,16 @@ internal data class IslandSlotRuntimeConfig(
                     prefs,
                     RootConstants.KEY_HOOK_STATUS_BAR_TEXT_COLOR,
                     RootConstants.DEFAULT_HOOK_STATUS_BAR_TEXT_COLOR,
+                ),
+                appLogoTintMode = runtimeInt(
+                    prefs,
+                    RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE,
+                    RootConstants.DEFAULT_HOOK_ISLAND_APP_LOGO_TINT_MODE,
+                ).coerceIn(RootConstants.ISLAND_APP_LOGO_TINT_FOLLOW_LYRIC, RootConstants.ISLAND_APP_LOGO_TINT_MAX),
+                appLogoCustomColor = runtimeInt(
+                    prefs,
+                    RootConstants.KEY_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR,
+                    RootConstants.DEFAULT_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR,
                 ),
                 customFontPath = prefs.getString(RootConstants.KEY_HOOK_CUSTOM_FONT_PATH, null).orEmpty(),
                 narrowLatinFont = prefs.getBoolean(

@@ -30,6 +30,12 @@ class LivePreferenceRefreshPolicyTest {
     }
 
     @Test
+    fun `app logo tint mode and custom color refresh SystemUI immediately`() {
+        assertTrue(LivePreferenceRefreshPolicy.contains(RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE))
+        assertTrue(LivePreferenceRefreshPolicy.contains(RootConstants.KEY_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR))
+    }
+
+    @Test
     fun `short lyric song info toggle refreshes SystemUI immediately`() {
         assertTrue(LivePreferenceRefreshPolicy.contains(RootConstants.KEY_HOOK_ISLAND_SHORT_LYRIC_SONG_INFO))
     }

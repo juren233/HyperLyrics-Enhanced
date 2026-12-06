@@ -8,9 +8,14 @@ package com.juren233.hyperlyricsenhanced.root.island
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PorterDuffXfermode
+import android.graphics.Shader
 import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.drawable.AdaptiveIconDrawable
@@ -25,8 +30,10 @@ import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import androidx.core.graphics.drawable.toDrawable
+import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.reload.SystemUiHookLifetime
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
+import com.juren233.hyperlyricsenhanced.root.utils.LyricStyleHelper
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.Hooker
 import io.github.libxposed.api.XposedModule
@@ -129,10 +136,22 @@ internal object IslandCoverSourceLogo {
     /** 不透明度过半才算看得见的图形，抗锯齿留下的淡边不算进外框。 */
     private const val VISIBLE_ALPHA = 0x80
 
-    /** 当前岛上歌词的主色；跟随歌词样式（封面取色、莫奈、自定义、跟随状态栏）变化。 */
+    /** 当前岛上歌词的主色（渐变时多个）；跟随歌词样式（封面取色、莫奈、自定义、跟随状态栏）变化。 */
     @Volatile
-    internal var tintColor: Int = Color.WHITE
+    private var lyricColors: IntArray = intArrayOf(Color.WHITE)
+
+    /** 「logo 着色」当前方式（ISLAND_APP_LOGO_TINT_*）。 */
+    @Volatile
+    internal var tintMode: Int = RootConstants.DEFAULT_HOOK_ISLAND_APP_LOGO_TINT_MODE
         private set
+
+    /** 「logo 着色」选原始白色、莫奈、封面色、封面渐变色、自定义时算好的颜色。 */
+    @Volatile
+    private var ownColors: IntArray = intArrayOf(Color.WHITE)
+
+    /** 「跟随状态栏颜色」时某个视图位置上的状态栏图标颜色；单测里替换。 */
+    @Volatile
+    internal var statusBarColorOf: (ImageView) -> Int = IslandStatusBarColorMonitor::colorFor
 
     /** 正在显示 logo 的封面视图 → 是否彩色 logo（彩色不参与重新染色）。 */
     private val trackedViews = WeakHashMap<ImageView, Boolean>()
@@ -358,42 +377,158 @@ internal object IslandCoverSourceLogo {
 
     /** 把 logo 放进封面位视图并染色；视图被系统重新绑定时由样式钩子再次调用。 */
     fun show(view: ImageView, resolved: Resolved) {
-        val inset = InsetDrawable(resolved.drawable.mutate(), INSET_FRACTION)
-        view.setImageDrawable(inset)
-        val tint = tintFor(resolved.colorful, intArrayOf(tintColor))
-        if (tint == null) view.clearColorFilter() else view.setColorFilter(tint, PorterDuff.Mode.SRC_IN)
+        view.setImageDrawable(AppLogoDrawable(resolved.drawable.mutate()))
         synchronized(trackedViews) { trackedViews[view] = resolved.colorful }
+        applyTint(view, resolved.colorful)
     }
 
     /** 视图离开「应用 logo」样式时调用，去掉染色并停止跟踪。 */
     fun release(view: ImageView?) {
         view ?: return
         val removed = synchronized(trackedViews) { trackedViews.remove(view) != null }
-        if (removed) view.clearColorFilter()
+        if (!removed) return
+        view.clearColorFilter()
+        (view.drawable as? AppLogoDrawable)?.gradientColors = null
     }
 
     fun isShowing(view: ImageView?): Boolean =
         view != null && synchronized(trackedViews) { trackedViews.containsKey(view) }
 
-    /** 歌词样式落到岛上后调用，logo 颜色跟着歌词主色走。 */
+    /** 歌词样式落到岛上后调用；「logo 着色」为「跟随歌词」时 logo 颜色跟着歌词主色走。 */
     fun onLyricPrimaryColors(colors: IntArray?) {
-        val next = tintFor(colorful = false, primaryColors = colors) ?: return
-        if (next == tintColor) return
-        tintColor = next
-        val views = synchronized(trackedViews) { trackedViews.filterValues { colorful -> !colorful }.keys.toList() }
+        val next = colors?.takeIf { it.isNotEmpty() } ?: intArrayOf(Color.WHITE)
+        if (next.contentEquals(lyricColors)) return
+        lyricColors = next
+        if (tintMode == RootConstants.ISLAND_APP_LOGO_TINT_FOLLOW_LYRIC) retintAll()
+    }
+
+    /**
+     * 岛上样式重建时调用：记下「logo 着色」方式，以及该方式自己算出的颜色
+     * （「跟随歌词」「跟随状态栏颜色」不需要，传 null）。
+     */
+    fun onTintSettings(mode: Int, colors: IntArray?) {
+        val nextColors = colors?.takeIf { it.isNotEmpty() } ?: ownColors
+        if (mode == tintMode && nextColors.contentEquals(ownColors)) return
+        tintMode = mode
+        ownColors = nextColors
+        retintAll()
+    }
+
+    /** 状态栏图标反色时调用；「logo 着色」为「跟随状态栏颜色」时同步换色。 */
+    fun onStatusBarTintChanged() {
+        if (tintMode == RootConstants.ISLAND_APP_LOGO_TINT_STATUS_BAR) retintAll()
+    }
+
+    /**
+     * 「logo 着色」方式自己的颜色，算法与歌词「字体颜色」同名选项相同；
+     * 「跟随歌词」「跟随状态栏颜色」随歌词或状态栏实时变化，这里返回 null。
+     */
+    internal fun ownColorsFor(
+        mode: Int,
+        res: Resources,
+        albumBitmap: Bitmap?,
+        mediaColorKey: String?,
+        customColor: Int,
+    ): IntArray? {
+        val source = when (mode) {
+            RootConstants.ISLAND_APP_LOGO_TINT_WHITE -> return intArrayOf(Color.WHITE)
+            RootConstants.ISLAND_APP_LOGO_TINT_MONET -> LyricStyleHelper.TextColorSource.MONET
+            RootConstants.ISLAND_APP_LOGO_TINT_COVER -> LyricStyleHelper.TextColorSource.COVER
+            RootConstants.ISLAND_APP_LOGO_TINT_COVER_GRADIENT -> LyricStyleHelper.TextColorSource.COVER_GRADIENT
+            RootConstants.ISLAND_APP_LOGO_TINT_CUSTOM -> LyricStyleHelper.TextColorSource.CUSTOM
+            else -> return null
+        }
+        return LyricStyleHelper.resolveTextColors(
+            source = source,
+            res = res,
+            albumBitmap = albumBitmap,
+            mediaColorKey = mediaColorKey,
+            customTextColor = customColor,
+        ).primary
+    }
+
+    /** 纯逻辑：该视图此刻应染的颜色；多于一种颜色时按从左到右的渐变画。 */
+    internal fun colorsFor(view: ImageView): IntArray = when (tintMode) {
+        RootConstants.ISLAND_APP_LOGO_TINT_FOLLOW_LYRIC -> lyricColors
+        RootConstants.ISLAND_APP_LOGO_TINT_STATUS_BAR ->
+            intArrayOf(runCatching { statusBarColorOf(view) }.getOrDefault(Color.WHITE))
+        else -> ownColors
+    }
+
+    private fun retintAll() {
+        val views = synchronized(trackedViews) { trackedViews.toMap() }
         if (views.isEmpty()) return
-        val retint = { views.forEach { it.setColorFilter(next, PorterDuff.Mode.SRC_IN) } }
+        val retint = { views.forEach { (view, colorful) -> applyTint(view, colorful) } }
         if (Looper.myLooper() == Looper.getMainLooper()) retint() else mainHandler.post(retint)
+    }
+
+    private fun applyTint(view: ImageView, colorful: Boolean) {
+        val logo = view.drawable as? AppLogoDrawable
+        if (colorful) {
+            view.clearColorFilter()
+            logo?.gradientColors = null
+            return
+        }
+        val colors = colorsFor(view).distinct()
+        if (colors.size > 1 && logo != null) {
+            view.clearColorFilter()
+            logo.gradientColors = colors.toIntArray()
+        } else {
+            logo?.gradientColors = null
+            view.setColorFilter(tintFor(colorful = false, primaryColors = colors.toIntArray())!!, PorterDuff.Mode.SRC_IN)
+        }
+    }
+
+    /**
+     * 封面位里的 logo：四周按 [INSET_FRACTION] 留白；有 [gradientColors] 时，
+     * 只在 logo 的图形上画从左到右的渐变（与歌词渐变方向一致）。
+     */
+    internal class AppLogoDrawable(logo: Drawable) : InsetDrawable(logo, INSET_FRACTION) {
+        var gradientColors: IntArray? = null
+            set(value) {
+                if (field.contentEqualsNullable(value)) return
+                field = value
+                invalidateSelf()
+            }
+
+        private val gradientPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        }
+
+        override fun draw(canvas: Canvas) {
+            val colors = gradientColors
+            if (colors == null || colors.size < 2) {
+                super.draw(canvas)
+                return
+            }
+            val area = drawable?.bounds ?: bounds
+            val layer = canvas.saveLayer(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat(), null)
+            super.draw(canvas)
+            gradientPaint.shader = LinearGradient(
+                area.left.toFloat(), 0f, area.right.toFloat(), 0f, colors, null, Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(bounds, gradientPaint)
+            canvas.restoreToCount(layer)
+        }
+
+        private fun IntArray?.contentEqualsNullable(other: IntArray?): Boolean =
+            if (this == null || other == null) this === other else contentEquals(other)
     }
 
     fun cleanup() {
         val views = synchronized(trackedViews) {
             trackedViews.keys.toList().also { trackedViews.clear() }
         }
-        views.forEach { it.clearColorFilter() }
+        views.forEach {
+            it.clearColorFilter()
+            (it.drawable as? AppLogoDrawable)?.gradientColors = null
+        }
         notificationIcons.clear()
         cachedLogos.clear()
         providerLogo = null
-        tintColor = Color.WHITE
+        lyricColors = intArrayOf(Color.WHITE)
+        tintMode = RootConstants.DEFAULT_HOOK_ISLAND_APP_LOGO_TINT_MODE
+        ownColors = intArrayOf(Color.WHITE)
+        statusBarColorOf = IslandStatusBarColorMonitor::colorFor
     }
 }

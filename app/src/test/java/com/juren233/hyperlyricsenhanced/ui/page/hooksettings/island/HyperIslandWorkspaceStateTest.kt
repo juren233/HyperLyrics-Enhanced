@@ -203,4 +203,27 @@ class HyperIslandWorkspaceStateTest {
             HyperIslandWorkspaceState(prefs).audioCoverStyle,
         )
     }
+
+    @Test
+    fun appLogoTint_defaultsToFollowLyric_storesModeAndCustomColor() {
+        val state = HyperIslandWorkspaceState(prefs)
+        assertEquals(RootConstants.ISLAND_APP_LOGO_TINT_FOLLOW_LYRIC, state.appLogoTintMode)
+        assertEquals(RootConstants.DEFAULT_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR, state.appLogoCustomColor)
+
+        state.updateAppLogoTintMode(RootConstants.ISLAND_APP_LOGO_TINT_CUSTOM)
+        state.updateAppLogoCustomColor(0xFF3366CC.toInt())
+        assertStored(
+            mapOf(
+                RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE to RootConstants.ISLAND_APP_LOGO_TINT_CUSTOM,
+                RootConstants.KEY_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR to 0xFF3366CC.toInt(),
+            ),
+        )
+        val reopened = HyperIslandWorkspaceState(prefs)
+        assertEquals(RootConstants.ISLAND_APP_LOGO_TINT_CUSTOM, reopened.appLogoTintMode)
+        assertEquals(0xFF3366CC.toInt(), reopened.appLogoCustomColor)
+
+        // 越界值收回到合法范围，不会让下拉框落空。
+        state.updateAppLogoTintMode(99)
+        assertEquals(RootConstants.ISLAND_APP_LOGO_TINT_MAX, state.appLogoTintMode)
+    }
 }

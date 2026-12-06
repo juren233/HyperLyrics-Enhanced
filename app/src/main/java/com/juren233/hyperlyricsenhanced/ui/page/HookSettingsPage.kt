@@ -167,4 +167,10 @@ private fun HyperIslandWorkspaceDialogs(state: HyperIslandWorkspaceState) {
         onDismiss = { state.showProgressCustomColorDialog = false },
         onConfirm = state::updateProgressCustomColor,
     )
+    CustomFontColorPickerDialog(
+        show = state.showAppLogoCustomColorDialog,
+        initialColor = state.appLogoCustomColor,
+        onDismiss = { state.showAppLogoCustomColorDialog = false },
+        onConfirm = state::updateAppLogoCustomColor,
+    )
 }

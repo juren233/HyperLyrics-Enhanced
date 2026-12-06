@@ -84,7 +84,10 @@ internal object IslandStatusBarColorMonitor {
                                 firstHit = true
                                 HookLogger.i(TAG, "状态栏反色回调首次命中")
                             }
-                            if (capture(api, receiver)) IslandSlotContentAssembler.refreshStatusBarColors()
+                            if (capture(api, receiver)) {
+                                IslandSlotContentAssembler.refreshStatusBarColors()
+                                IslandCoverSourceLogo.onStatusBarTintChanged()
+                            }
                         }.onFailure(::logFailure)
                     }
                     return result

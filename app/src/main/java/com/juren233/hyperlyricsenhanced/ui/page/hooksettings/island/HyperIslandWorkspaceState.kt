@@ -90,6 +90,12 @@ internal class HyperIslandWorkspaceState(
         private set
     var audioCoverStyle by mutableIntStateOf(readAudioCoverStyle())
         private set
+    var appLogoTintMode by mutableIntStateOf(readAppLogoTintMode())
+        private set
+    var appLogoCustomColor by mutableIntStateOf(
+        prefs.getInt(RootConstants.KEY_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR, RootConstants.DEFAULT_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR),
+    )
+        private set
     var audioRhythm by mutableStateOf(
         prefs.getBoolean(RootConstants.KEY_HOOK_ISLAND_RIGHT_ICON, RootConstants.DEFAULT_HOOK_ISLAND_RIGHT_ICON),
     )
@@ -165,6 +171,7 @@ internal class HyperIslandWorkspaceState(
     var showRightPaddingDialog by mutableStateOf(false)
     var showSideLengthDialog by mutableStateOf(false)
     var showProgressCustomColorDialog by mutableStateOf(false)
+    var showAppLogoCustomColorDialog by mutableStateOf(false)
 
     val lyricModes: LyricModeUsage
         get() = LyricModeUsage(portraitMode = lyricMode, landscapeMode = landscapeLyricMode)
@@ -263,6 +270,20 @@ internal class HyperIslandWorkspaceState(
         )
         audioCoverStyle = coerced
         saveInt(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE, coerced)
+    }
+
+    fun updateAppLogoTintMode(mode: Int) {
+        val coerced = mode.coerceIn(
+            RootConstants.ISLAND_APP_LOGO_TINT_FOLLOW_LYRIC,
+            RootConstants.ISLAND_APP_LOGO_TINT_MAX,
+        )
+        appLogoTintMode = coerced
+        saveInt(RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE, coerced)
+    }
+
+    fun updateAppLogoCustomColor(color: Int) {
+        appLogoCustomColor = color
+        saveInt(RootConstants.KEY_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR, color)
     }
 
     fun updateAudioRhythm(enabled: Boolean) {
@@ -417,6 +438,14 @@ internal class HyperIslandWorkspaceState(
             legacyRight = stored(RootConstants.KEY_HOOK_ISLAND_RIGHT_CONTENT_MAX_WIDTH),
         )
     }
+
+    private fun readAppLogoTintMode(): Int = prefs.getInt(
+        RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE,
+        RootConstants.DEFAULT_HOOK_ISLAND_APP_LOGO_TINT_MODE,
+    ).coerceIn(
+        RootConstants.ISLAND_APP_LOGO_TINT_FOLLOW_LYRIC,
+        RootConstants.ISLAND_APP_LOGO_TINT_MAX,
+    )
 
     private fun readAudioCoverStyle(): Int = prefs.getInt(
         RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE,

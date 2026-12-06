@@ -186,6 +186,8 @@ class HookEntry : XposedModule() {
             RootConstants.KEY_HOOK_CUSTOM_TEXT_COLOR,
             RootConstants.KEY_HOOK_MONET_TEXT_COLOR,
             RootConstants.KEY_HOOK_STATUS_BAR_TEXT_COLOR,
+            RootConstants.KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE,
+            RootConstants.KEY_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR,
             RootConstants.KEY_HOOK_CUSTOM_FONT_PATH,
             RootConstants.KEY_HOOK_NARROW_LATIN_FONT,
             RootConstants.KEY_HOOK_WORD_MOTION_ENABLED,

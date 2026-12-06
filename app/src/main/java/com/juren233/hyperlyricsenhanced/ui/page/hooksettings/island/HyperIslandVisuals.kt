@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.runtime.Composable
@@ -169,6 +170,9 @@ private val OptionTileCornerRadius = 12.dp
 private val OptionTileVerticalPadding = 9.dp
 private val OptionTileHorizontalPadding = 2.dp
 private val OptionTileLabelSize = 11.sp
+
+/** 横排格子名称下方说明文字的最多行数：多留一行，给各家手机字体字宽差异留余量，格子随之自动长高。 */
+internal const val OPTION_TILE_SUMMARY_MAX_LINES = 3
 /** 横排选项块（左图右字）的内边距与图文间距；文字用正文次级字号 body2。 */
 private val RowTileHorizontalPadding = 12.dp
 private val RowTileVerticalPadding = 10.dp
@@ -178,6 +182,7 @@ private val RowTileSpacing = 10.dp
  * 可视化单选宫格：每行 [columns] 格等宽，同一行按最高的一格对齐；末行不足的位置留空。
  * [values] 是存储值（按显示顺序），[onSelect] 回传被点中的存储值。
  * [horizontal] 时每格左图右字，否则上图下字；格子的底色、圆角与选中态两种排法相同。
+ * [summaries] 是横排时名称下方的一行小字说明，没有说明的格子给 null。
  */
 @Composable
 internal fun VisualOptionGrid(
@@ -188,6 +193,7 @@ internal fun VisualOptionGrid(
     columns: Int = values.size,
     contentDescriptions: List<String>? = null,
     horizontal: Boolean = false,
+    summaries: List<String?>? = null,
     visual: @Composable (Int) -> Unit,
 ) {
     require(values.size == labels.size) { "values 与 labels 数量不一致" }
@@ -204,6 +210,7 @@ internal fun VisualOptionGrid(
                         onClick = { onSelect(values[index]) },
                         contentDescription = contentDescriptions?.getOrNull(index),
                         horizontal = horizontal,
+                        summary = summaries?.getOrNull(index),
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     ) {
                         visual(values[index])
@@ -224,6 +231,7 @@ private fun VisualOptionTile(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     horizontal: Boolean = false,
+    summary: String? = null,
     visual: @Composable () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
@@ -263,7 +271,21 @@ private fun VisualOptionTile(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             visual()
-            text(MiuixTheme.textStyles.body2.fontSize, TextAlign.Start)
+            if (summary.isNullOrEmpty()) {
+                text(MiuixTheme.textStyles.body2.fontSize, TextAlign.Start)
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    text(MiuixTheme.textStyles.body2.fontSize, TextAlign.Start)
+                    Text(
+                        text = summary,
+                        fontSize = OptionTileLabelSize,
+                        lineHeight = OptionTileLabelSize * 1.2f,
+                        color = colors.onSurfaceVariantSummary,
+                        maxLines = OPTION_TILE_SUMMARY_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     } else {
         Column(
@@ -876,6 +898,20 @@ internal fun CoverStyleGlyph(
         }
     }
 }
+
+/** 横排选项块里的封面样式小图：各样式占同宽的位，名称因此左对齐；小图本身大小不变，只压低占位高度。 */
+@Composable
+internal fun CoverStyleRowGlyph(style: Int) {
+    Box(
+        modifier = Modifier.size(width = GradientCoverGlyphWidth, height = CoverStyleRowSlotHeight),
+        contentAlignment = Alignment.Center,
+    ) {
+        CoverStyleGlyph(style, Modifier.wrapContentSize(unbounded = true))
+    }
+}
+
+/** 横排时小图的占位高度：图形实际画在 38dp 画布中间约 24dp 的区域，上下留白不占行高。 */
+private val CoverStyleRowSlotHeight = 28.dp
 
 /**
  * 渐变封面的真机缩略图（无黑底）：示例封面左端对齐胶囊圆角、上下平直，

@@ -2,6 +2,7 @@
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -43,8 +44,19 @@ private val AudioCoverStyles = listOf(
     RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO to R.string.option_audio_cover_style_app_logo,
 )
 
-/** 六种样式排成两行三列，避免一行六格把名称挤成两行。 */
-private const val AUDIO_COVER_STYLE_COLUMNS = 3
+/** 六种样式与「进度条颜色」一样排成两列，每格左图右字。 */
+private const val AUDIO_COVER_STYLE_COLUMNS = 2
+
+/** 「logo 着色」下拉框的显示顺序与名称；名称与歌词「字体颜色」同名选项共用。 */
+private val AppLogoTintModes = listOf(
+    RootConstants.ISLAND_APP_LOGO_TINT_FOLLOW_LYRIC to R.string.option_app_logo_tint_follow_lyric,
+    RootConstants.ISLAND_APP_LOGO_TINT_WHITE to R.string.option_app_logo_tint_white,
+    RootConstants.ISLAND_APP_LOGO_TINT_MONET to R.string.option_font_color_monet,
+    RootConstants.ISLAND_APP_LOGO_TINT_COVER to R.string.option_font_color_cover,
+    RootConstants.ISLAND_APP_LOGO_TINT_COVER_GRADIENT to R.string.option_font_color_cover_gradient,
+    RootConstants.ISLAND_APP_LOGO_TINT_STATUS_BAR to R.string.option_font_color_status_bar,
+    RootConstants.ISLAND_APP_LOGO_TINT_CUSTOM to R.string.option_font_color_custom,
+)
 
 @Composable
 private fun AudioCoverCard(state: HyperIslandWorkspaceState) {
@@ -57,13 +69,25 @@ private fun AudioCoverCard(state: HyperIslandWorkspaceState) {
         )
         // 常驻封面关闭时，间奏极简与无歌词歌曲信息仍用这份样式，因此样式与白名单始终留在本卡。
         CardOptionBlock(title = stringResource(R.string.title_audio_cover_style)) {
+            val appLogoSummary = stringResource(R.string.summary_audio_cover_style_app_logo)
             VisualOptionGrid(
                 values = AudioCoverStyles.map { it.first },
                 labels = AudioCoverStyles.map { stringResource(it.second) },
                 selected = state.audioCoverStyle,
                 onSelect = state::updateAudioCoverStyle,
                 columns = AUDIO_COVER_STYLE_COLUMNS,
-            ) { CoverStyleGlyph(it) }
+                horizontal = true,
+                summaries = AudioCoverStyles.map {
+                    appLogoSummary.takeIf { _ -> it.first == RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO }
+                },
+            ) { CoverStyleRowGlyph(it) }
+        }
+        AnimatedVisibility(
+            visible = state.audioCoverStyle == RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO,
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            AppLogoTintBlock(state)
         }
         AnimatedVisibility(
             visible = state.audioCoverStyle != RootConstants.ISLAND_ALBUM_COVER_STYLE_DEFAULT,
@@ -73,6 +97,30 @@ private fun AudioCoverCard(state: HyperIslandWorkspaceState) {
             ArrowPreference(
                 title = stringResource(R.string.title_island_album_cover_app_whitelist),
                 onClick = { navigator.navigate(Route.HyperIslandAlbumCoverWhitelist) },
+            )
+        }
+    }
+}
+
+/** 「应用 logo」的「logo 着色」：下拉框与「字体颜色」相同，选「自定义」时多一行自定义颜色。 */
+@Composable
+private fun AppLogoTintBlock(state: HyperIslandWorkspaceState) {
+    Column {
+        OverlayDropdownPreference(
+            title = stringResource(R.string.title_app_logo_tint),
+            items = AppLogoTintModes.map { stringResource(it.second) },
+            selectedIndex = AppLogoTintModes.indexOfFirst { it.first == state.appLogoTintMode }.coerceAtLeast(0),
+            onSelectedIndexChange = { state.updateAppLogoTintMode(AppLogoTintModes[it].first) },
+        )
+        AnimatedVisibility(
+            visible = state.appLogoTintMode == RootConstants.ISLAND_APP_LOGO_TINT_CUSTOM,
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            BasicComponent(
+                title = stringResource(R.string.title_custom_font_color),
+                onClick = { state.showAppLogoCustomColorDialog = true },
+                endActions = { CustomFontColorPreview(color = state.appLogoCustomColor) },
             )
         }
     }

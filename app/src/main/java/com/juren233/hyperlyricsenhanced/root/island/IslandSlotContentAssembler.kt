@@ -294,6 +294,16 @@ internal object IslandSlotContentAssembler {
             }
         }
         recordAppliedStyle(view, style)
+        IslandCoverSourceLogo.onTintSettings(
+            mode = config.appLogoTintMode,
+            colors = IslandCoverSourceLogo.ownColorsFor(
+                mode = config.appLogoTintMode,
+                res = view.resources,
+                albumBitmap = albumBitmap,
+                mediaColorKey = mediaColorKey,
+                customColor = config.appLogoCustomColor,
+            ),
+        )
         lastStyleSignatures[view] = signature
         diagnosticInput?.let { input ->
             if (styleChanged) {

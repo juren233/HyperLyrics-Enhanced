@@ -165,6 +165,10 @@ object RootConstants {
     /** 保存封面样式白名单时当时的音乐 App 目录；用来让之后新适配的 App 默认启用，不把用户关掉的打开。 */
     const val KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG =
         "key_hook_island_album_cover_style_app_whitelist_seen_catalog"
+    /** 封面样式「应用 logo」的着色方式，取值见 ISLAND_APP_LOGO_TINT_*。 */
+    const val KEY_HOOK_ISLAND_APP_LOGO_TINT_MODE = "key_hook_island_app_logo_tint_mode"
+    /** 「logo 着色」选「自定义」时的颜色。 */
+    const val KEY_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR = "key_hook_island_app_logo_custom_color"
     const val KEY_HOOK_ISLAND_INTERLUDE_MINIMAL_DISPLAY =
         "key_hook_island_interlude_minimal_display"
     /** 极简显示期间岛右侧显示的内容，取值见 ISLAND_INTERLUDE_MINIMAL_RIGHT_*。 */
@@ -538,6 +542,17 @@ object RootConstants {
     const val ISLAND_ALBUM_COVER_STYLE_APP_LOGO = 5
     const val ISLAND_ALBUM_COVER_STYLE_MAX = ISLAND_ALBUM_COVER_STYLE_APP_LOGO
     const val DEFAULT_HOOK_ISLAND_ALBUM_COVER_STYLE = ISLAND_ALBUM_COVER_STYLE_DEFAULT
+    /** logo 着色：跟歌词字体颜色走（含歌词选「跟随状态栏颜色」时同步换色）。 */
+    const val ISLAND_APP_LOGO_TINT_FOLLOW_LYRIC = 0
+    const val ISLAND_APP_LOGO_TINT_WHITE = 1
+    const val ISLAND_APP_LOGO_TINT_MONET = 2
+    const val ISLAND_APP_LOGO_TINT_COVER = 3
+    const val ISLAND_APP_LOGO_TINT_COVER_GRADIENT = 4
+    const val ISLAND_APP_LOGO_TINT_STATUS_BAR = 5
+    const val ISLAND_APP_LOGO_TINT_CUSTOM = 6
+    const val ISLAND_APP_LOGO_TINT_MAX = ISLAND_APP_LOGO_TINT_CUSTOM
+    const val DEFAULT_HOOK_ISLAND_APP_LOGO_TINT_MODE = ISLAND_APP_LOGO_TINT_FOLLOW_LYRIC
+    const val DEFAULT_HOOK_ISLAND_APP_LOGO_CUSTOM_COLOR = -1
     const val DEFAULT_HOOK_ISLAND_INTERLUDE_MINIMAL_DISPLAY = false
     /** 极简显示期间右侧只显示倒计时圆点，音频律动隐藏。 */
     const val ISLAND_INTERLUDE_MINIMAL_RIGHT_DOTS = 0

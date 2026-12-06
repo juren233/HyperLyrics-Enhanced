@@ -194,87 +194,29 @@ object LyricStyleHelper {
                     RootConstants.DEFAULT_HOOK_ISLAND_ALBUM_COVER_STYLE,
                 ) == RootConstants.ISLAND_ALBUM_COVER_STYLE_GRADIENT
 
-        val primaryColors: IntArray
-        val bgColors: IntArray
-        val hlColors: IntArray
-        val resolvedPalette: CoverColorHelper.ResolvedPalette?
-        val contrastAdjustment: CoverGradientTextContrastOptimizer.Adjustment?
-        val fallbackReason: FallbackReason?
-
-        if (useStatusBarColor) {
-            val palette = customTextColorPalette(statusBarTextColor)
-            resolvedPalette = null
-            contrastAdjustment = null
-            primaryColors = palette.primary
-            bgColors = palette.background
-            hlColors = palette.highlight
-            fallbackReason = null
-        } else if (useCustomColor) {
-            val customPalette = customTextColorPalette(customTextColor)
-            resolvedPalette = null
-            contrastAdjustment = null
-            primaryColors = customPalette.primary
-            bgColors = customPalette.background
-            hlColors = customPalette.highlight
-            fallbackReason = null
-        } else if (useMonetColor) {
-            val monetPalette = monetTextColorPalette(resolveMonetTextColor(res))
-            resolvedPalette = null
-            contrastAdjustment = null
-            primaryColors = monetPalette.primary
-            bgColors = monetPalette.background
-            hlColors = monetPalette.highlight
-            fallbackReason = null
-        } else if (useCoverColor) {
-            resolvedPalette = CoverColorHelper.resolveTextColors(
-                bitmap = albumBitmap,
-                useGradient = useCoverGradient,
-                songKey = mediaColorKey
-            )
-            if (resolvedPalette != null) {
-                val extractedTextColors = if (useCoverGradient) {
-                    CoverTextGradientPaletteOptimizer.optimize(resolvedPalette.colors.second)
-                } else {
-                    resolvedPalette.colors.second
-                }
-                contrastAdjustment = if (CoverGradientTextContrastOptimizer.shouldOptimize(
-                        useCustomColor = useCustomColor,
-                        useMonetColor = useMonetColor,
-                        useCoverColor = useCoverColor,
-                        gradientCoverBackgroundActive = gradientCoverBackgroundActive,
-                        hasArtwork = albumBitmap != null,
-                    ) && albumBitmap != null
-                ) {
-                    val backgroundAnchors =
-                        CoverGradientTextContrastOptimizer.sampleBackgroundAnchors(albumBitmap)
-                    CoverGradientTextContrastOptimizer.optimize(
-                        textColors = extractedTextColors,
-                        backgroundAnchors = backgroundAnchors,
-                    )
-                } else {
-                    null
-                }
-                val darkColors = contrastAdjustment?.colors ?: extractedTextColors
-                val translucentDarkColors = darkColors.map { Color.argb(191, Color.red(it), Color.green(it), Color.blue(it)) }.toIntArray()
-                primaryColors = darkColors   // 无逐字/标题 -> 封面颜色
-                bgColors = translucentDarkColors // 未唱到 -> 封面颜色(75%透明度)
-                hlColors = darkColors        // 已唱到 -> 封面颜色
-                fallbackReason = null
-            } else {
-                contrastAdjustment = null
-                primaryColors = intArrayOf(Color.WHITE)
-                bgColors = intArrayOf(Color.argb(128, 255, 255, 255))
-                hlColors = intArrayOf(Color.WHITE)
-                fallbackReason = FallbackReason.NO_ARTWORK_OR_CACHE
-            }
-        } else {
-            resolvedPalette = null
-            contrastAdjustment = null
-            primaryColors = intArrayOf(Color.WHITE)
-            bgColors = intArrayOf(Color.argb(128, 255, 255, 255))
-            hlColors = intArrayOf(Color.WHITE)
-            fallbackReason = FallbackReason.SETTING_DISABLED
+        val source = when {
+            useStatusBarColor -> TextColorSource.STATUS_BAR
+            useCustomColor -> TextColorSource.CUSTOM
+            useMonetColor -> TextColorSource.MONET
+            useCoverColor && useCoverGradient -> TextColorSource.COVER_GRADIENT
+            useCoverColor -> TextColorSource.COVER
+            else -> TextColorSource.DEFAULT
         }
+        val resolved = resolveTextColors(
+            source = source,
+            res = res,
+            albumBitmap = albumBitmap,
+            mediaColorKey = mediaColorKey,
+            statusBarTextColor = statusBarTextColor,
+            customTextColor = customTextColor,
+            gradientCoverBackgroundActive = gradientCoverBackgroundActive,
+        )
+        val primaryColors = resolved.primary
+        val bgColors = resolved.background
+        val hlColors = resolved.highlight
+        val resolvedPalette = resolved.palette
+        val contrastAdjustment = resolved.contrastAdjustment
+        val fallbackReason = resolved.fallbackReason
 
         val style = LyricViewStyle(
             primary = TextLook(
@@ -333,6 +275,92 @@ object LyricStyleHelper {
                 highlightColors = hlColors
             )
         )
+    }
+
+    /** 歌词「字体颜色」的几种取色方式；超级岛封面位「应用 logo」的着色也按同一套算法取色。 */
+    internal enum class TextColorSource { DEFAULT, MONET, COVER, COVER_GRADIENT, STATUS_BAR, CUSTOM }
+
+    internal data class ResolvedTextColors(
+        val primary: IntArray,
+        val background: IntArray,
+        val highlight: IntArray,
+        val palette: CoverColorHelper.ResolvedPalette?,
+        val contrastAdjustment: CoverGradientTextContrastOptimizer.Adjustment?,
+        val fallbackReason: FallbackReason?,
+    )
+
+    /** 按取色方式算出文字的主色、未唱到色和已唱到色；封面取色拿不到封面时退回白色。 */
+    internal fun resolveTextColors(
+        source: TextColorSource,
+        res: Resources,
+        albumBitmap: Bitmap?,
+        mediaColorKey: String?,
+        statusBarTextColor: Int = Color.WHITE,
+        customTextColor: Int = RootConstants.DEFAULT_HOOK_CUSTOM_TEXT_COLOR,
+        gradientCoverBackgroundActive: Boolean = false,
+    ): ResolvedTextColors {
+        fun solid(palette: CustomTextColorPalette) = ResolvedTextColors(
+            primary = palette.primary,
+            background = palette.background,
+            highlight = palette.highlight,
+            palette = null,
+            contrastAdjustment = null,
+            fallbackReason = null,
+        )
+        fun white(reason: FallbackReason) = ResolvedTextColors(
+            primary = intArrayOf(Color.WHITE),
+            background = intArrayOf(Color.argb(128, 255, 255, 255)),
+            highlight = intArrayOf(Color.WHITE),
+            palette = null,
+            contrastAdjustment = null,
+            fallbackReason = reason,
+        )
+        return when (source) {
+            TextColorSource.STATUS_BAR -> solid(customTextColorPalette(statusBarTextColor))
+            TextColorSource.CUSTOM -> solid(customTextColorPalette(customTextColor))
+            TextColorSource.MONET -> solid(monetTextColorPalette(resolveMonetTextColor(res)))
+            TextColorSource.DEFAULT -> white(FallbackReason.SETTING_DISABLED)
+            TextColorSource.COVER, TextColorSource.COVER_GRADIENT -> {
+                val useCoverGradient = source == TextColorSource.COVER_GRADIENT
+                val resolvedPalette = CoverColorHelper.resolveTextColors(
+                    bitmap = albumBitmap,
+                    useGradient = useCoverGradient,
+                    songKey = mediaColorKey
+                ) ?: return white(FallbackReason.NO_ARTWORK_OR_CACHE)
+                val extractedTextColors = if (useCoverGradient) {
+                    CoverTextGradientPaletteOptimizer.optimize(resolvedPalette.colors.second)
+                } else {
+                    resolvedPalette.colors.second
+                }
+                val contrastAdjustment = if (CoverGradientTextContrastOptimizer.shouldOptimize(
+                        useCustomColor = false,
+                        useMonetColor = false,
+                        useCoverColor = true,
+                        gradientCoverBackgroundActive = gradientCoverBackgroundActive,
+                        hasArtwork = albumBitmap != null,
+                    ) && albumBitmap != null
+                ) {
+                    val backgroundAnchors =
+                        CoverGradientTextContrastOptimizer.sampleBackgroundAnchors(albumBitmap)
+                    CoverGradientTextContrastOptimizer.optimize(
+                        textColors = extractedTextColors,
+                        backgroundAnchors = backgroundAnchors,
+                    )
+                } else {
+                    null
+                }
+                val darkColors = contrastAdjustment?.colors ?: extractedTextColors
+                val translucentDarkColors = darkColors.map { Color.argb(191, Color.red(it), Color.green(it), Color.blue(it)) }.toIntArray()
+                ResolvedTextColors(
+                    primary = darkColors,   // 无逐字/标题 -> 封面颜色
+                    background = translucentDarkColors, // 未唱到 -> 封面颜色(75%透明度)
+                    highlight = darkColors,        // 已唱到 -> 封面颜色
+                    palette = resolvedPalette,
+                    contrastAdjustment = contrastAdjustment,
+                    fallbackReason = null,
+                )
+            }
+        }
     }
 
     private fun resolveMonetTextColor(res: Resources): Int =
