@@ -412,7 +412,7 @@ private fun DrawScope.drawSampleCover(
     }
 }
 
-private fun DrawScope.drawSampleCoverContent(side: Float) {
+internal fun DrawScope.drawSampleCoverContent(side: Float) {
     val horizon = side * COVER_HORIZON
     drawRect(
         brush = Brush.verticalGradient(

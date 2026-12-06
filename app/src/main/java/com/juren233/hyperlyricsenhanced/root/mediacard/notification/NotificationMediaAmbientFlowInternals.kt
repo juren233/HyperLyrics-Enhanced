@@ -27,6 +27,7 @@ import com.juren233.hyperlyricsenhanced.root.SystemUiEnhancementGate
 import com.juren233.hyperlyricsenhanced.root.mediacard.MediaAmbientFlowPalette
 import com.juren233.hyperlyricsenhanced.root.mediacard.MediaAmbientFlowPaletteExtractor
 import com.juren233.hyperlyricsenhanced.root.mediacard.MediaArtworkSampler
+import com.juren233.hyperlyricsenhanced.root.mediacard.SystemMainColorApi
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowBackgroundView
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowOverlayLayout
@@ -149,9 +150,8 @@ internal class NativeMusicBgApi private constructor(
     private val startMethod: Method,
     private val resumeMethod: Method,
     private val pauseMethod: Method,
-    private val getMainColorMethod: Method,
+    private val mainColorApi: SystemMainColorApi,
     private val getPaletteColorMethod: Method,
-    private val drawableToBitmapMethod: Method,
     private val frameLoopShaderField: Field?,
     private val frameLoopEnableMethod: Method?,
     private val frameLoopEnableValue: Any?
@@ -197,14 +197,7 @@ internal class NativeMusicBgApi private constructor(
     }
 
     fun extractSystemPalette(drawable: Drawable): MediaAmbientFlowPalette {
-        val bitmap = if (drawableToBitmapMethod.parameterCount == 1) {
-            drawableToBitmapMethod.invoke(null, drawable) as Bitmap
-        } else {
-            val width = drawable.intrinsicWidth.coerceAtLeast(1)
-            val height = drawable.intrinsicHeight.coerceAtLeast(1)
-            drawableToBitmapMethod.invoke(null, drawable, width, height) as Bitmap
-        }
-        val mainColor = getMainColorMethod.invoke(null, bitmap) as Int
+        val mainColor = mainColorApi.mainColor(drawable)
         return createPalette(mainColor)
     }
 
@@ -236,35 +229,8 @@ internal class NativeMusicBgApi private constructor(
             val resume = viewClass.getDeclaredMethod("resume").apply { isAccessible = true }
             val pause = viewClass.getDeclaredMethod("pause").apply { isAccessible = true }
 
-            val drawableUtils = classLoader.loadClass("com.miui.utils.DrawableUtils")
-            val drawableToBitmap = drawableUtils.declaredMethods
-                .firstOrNull { method ->
-                    method.name == "drawable2Bitmap" &&
-                        method.returnType == Bitmap::class.java &&
-                        method.parameterTypes.contentEquals(
-                            arrayOf(
-                                Drawable::class.java,
-                                Int::class.javaPrimitiveType,
-                                Int::class.javaPrimitiveType
-                            )
-                        )
-                }
-                ?: drawableUtils.declaredMethods.firstOrNull { method ->
-                    method.name == "drawable2Bitmap" &&
-                        method.returnType == Bitmap::class.java &&
-                        method.parameterTypes.contentEquals(arrayOf(Drawable::class.java))
-                }
-                ?.apply { isAccessible = true }
-                ?: error("No compatible DrawableUtils.drawable2Bitmap method")
-
+            val mainColorApi = SystemMainColorApi.create(classLoader)
             val miPalette = classLoader.loadClass("miuix.mipalette.MiPalette")
-            miPalette.declaredMethods.firstOrNull { method ->
-                method.name == "init" && method.parameterCount == 0
-            }?.apply { isAccessible = true }?.invoke(null)
-            val getMainColor = miPalette.getDeclaredMethod(
-                "getMainColorHCT",
-                Bitmap::class.java
-            ).apply { isAccessible = true }
             val getPaletteColor = miPalette.getDeclaredMethod(
                 "getPaletteColor",
                 Int::class.javaPrimitiveType,
@@ -283,9 +249,8 @@ internal class NativeMusicBgApi private constructor(
                 startMethod = start,
                 resumeMethod = resume,
                 pauseMethod = pause,
-                getMainColorMethod = getMainColor,
+                mainColorApi = mainColorApi,
                 getPaletteColorMethod = getPaletteColor,
-                drawableToBitmapMethod = drawableToBitmap,
                 frameLoopShaderField = frameLoopKick?.first,
                 frameLoopEnableMethod = frameLoopKick?.second,
                 frameLoopEnableValue = frameLoopKick?.third

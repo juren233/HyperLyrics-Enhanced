@@ -47,10 +47,25 @@ internal data class RenderedNotificationMediaBackground(
     val artworkFingerprint: Long
 )
 
-internal class NotificationMediaBackgroundRenderer(
-    private val classLoader: ClassLoader
+/** 系统 Monet 配色里渲染器用到的四组色阶（TonalPalette.allShades）。 */
+internal data class MediaMonetPalette(
+    val neutral1: List<Int>,
+    val neutral2: List<Int>,
+    val accent1: List<Int>,
+    val accent2: List<Int>
+)
+
+/** 由封面主色算出 Monet 配色；注入端和 App 预览都用系统界面里的 com.android.systemui.monet.ColorScheme。 */
+internal fun interface MediaMonetSource {
+    fun palette(colors: WallpaperColors): MediaMonetPalette?
+}
+
+internal class NotificationMediaBackgroundRenderer internal constructor(
+    private val monet: MediaMonetSource
 ) {
-    private val monet = MonetApi.create(classLoader)
+    /** [classLoader] 为系统界面的类加载器：注入端取自宿主，App 预览取自 createPackageContext。 */
+    constructor(classLoader: ClassLoader) : this(MonetApi.create(classLoader))
+
     private val cacheLock = Any()
     @Volatile
     private var closed = false
@@ -546,7 +561,7 @@ internal class NotificationMediaBackgroundRenderer(
         }
 
     private data class ArtworkProfile(
-        val palette: MonetPalette,
+        val palette: MediaMonetPalette,
         val brightness: Float,
         val rawColors: List<Int>
     )
@@ -567,13 +582,6 @@ internal class NotificationMediaBackgroundRenderer(
         val height: Int
     )
 
-    private data class MonetPalette(
-        val neutral1: List<Int>,
-        val neutral2: List<Int>,
-        val accent1: List<Int>,
-        val accent2: List<Int>
-    )
-
     private companion object {
         const val OS4_COLOR_SCHEME_STYLE = 6
     }
@@ -587,9 +595,9 @@ internal class NotificationMediaBackgroundRenderer(
         private val neutral2Field: java.lang.reflect.Field,
         private val accent1Field: java.lang.reflect.Field,
         private val accent2Field: java.lang.reflect.Field
-    ) {
+    ) : MediaMonetSource {
         @Suppress("UNCHECKED_CAST")
-        fun palette(colors: WallpaperColors): MonetPalette? = runCatching {
+        override fun palette(colors: WallpaperColors): MediaMonetPalette? = runCatching {
             val scheme = if (constructor.parameterCount == 3) {
                 if (styleInt != null) {
                     constructor.newInstance(colors, true, styleInt)
@@ -599,7 +607,7 @@ internal class NotificationMediaBackgroundRenderer(
             } else {
                 constructor.newInstance(colors, styleContent)
             }
-            MonetPalette(
+            MediaMonetPalette(
                 allShadesField.get(neutral1Field.get(scheme)) as List<Int>,
                 allShadesField.get(neutral2Field.get(scheme)) as List<Int>,
                 allShadesField.get(accent1Field.get(scheme)) as List<Int>,

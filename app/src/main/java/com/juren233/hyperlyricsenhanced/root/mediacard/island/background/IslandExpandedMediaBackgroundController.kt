@@ -391,13 +391,7 @@ internal object IslandExpandedMediaBackgroundController {
                 }
                 return@execute
             }
-            val renderHeight = if (
-                style == RootConstants.ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE_LINEAR_GRADIENT
-            ) {
-                height
-            } else {
-                maxOf(width, height)
-            }
+            val renderHeight = IslandExpandedMediaBackgroundViewport.renderHeight(style, width, height)
             val rendered = runCatching {
                 renderer.renderDrawable(
                     context,
@@ -573,7 +567,7 @@ internal object IslandExpandedMediaBackgroundController {
         viewportHeight: Int
     ) {
         val identity = "$token:$fingerprint"
-        val visibleSource = centerCropSourceRect(
+        val visibleSource = IslandExpandedMediaBackgroundViewport.centerCropSourceRect(
             presentationBitmap.width,
             presentationBitmap.height,
             viewportWidth,
@@ -664,27 +658,6 @@ internal object IslandExpandedMediaBackgroundController {
         val left = descendantLocation[0] - rootLocation[0]
         val top = descendantLocation[1] - rootLocation[1]
         return Rect(left, top, left + descendant.width, top + descendant.height)
-    }
-
-    private fun centerCropSourceRect(
-        bitmapWidth: Int,
-        bitmapHeight: Int,
-        targetWidth: Int,
-        targetHeight: Int
-    ): Rect {
-        return if (bitmapWidth.toLong() * targetHeight > bitmapHeight.toLong() * targetWidth) {
-            val sourceWidth = (bitmapHeight.toLong() * targetWidth / targetHeight)
-                .toInt()
-                .coerceIn(1, bitmapWidth)
-            val left = (bitmapWidth - sourceWidth) / 2
-            Rect(left, 0, left + sourceWidth, bitmapHeight)
-        } else {
-            val sourceHeight = (bitmapWidth.toLong() * targetHeight / targetWidth)
-                .toInt()
-                .coerceIn(1, bitmapHeight)
-            val top = (bitmapHeight - sourceHeight) / 2
-            Rect(0, top, bitmapWidth, top + sourceHeight)
-        }
     }
 
     private fun currentStyle(): Int {
@@ -789,7 +762,7 @@ internal object IslandExpandedMediaBackgroundController {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val viewportWidth = viewportWidth.coerceAtLeast(1)
         private val viewportHeight = viewportHeight.coerceAtLeast(1)
-        private val source = centerCropSourceRect(
+        private val source = IslandExpandedMediaBackgroundViewport.centerCropSourceRect(
             bitmap.width,
             bitmap.height,
             this.viewportWidth,
