@@ -7,7 +7,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -35,6 +34,7 @@ import com.juren233.hyperlyricsenhanced.common.IslandTouchBinding
 import com.juren233.hyperlyricsenhanced.common.IslandTouchConfig
 import com.juren233.hyperlyricsenhanced.common.IslandTouchGesture
 import com.juren233.hyperlyricsenhanced.common.IslandTouchSide
+import com.juren233.hyperlyricsenhanced.ui.component.AdaptiveHeightHorizontalPager
 import com.juren233.hyperlyricsenhanced.ui.component.CollapsibleHelpCard
 import com.juren233.hyperlyricsenhanced.ui.component.NumberInputDialog
 import com.juren233.hyperlyricsenhanced.ui.component.SwipeableSegmentedTabs
@@ -112,7 +112,10 @@ fun HyperIslandTouchSettingsPage() {
     }
     }
 
-    XposedLyricSettingPage(title = stringResource(R.string.title_island_touch_config)) {
+    XposedLyricSettingPage(
+        title = stringResource(R.string.title_island_touch_config),
+        collapsedTitle = stringResource(R.string.title_island_touch_collapsed),
+    ) {
         item(key = "touch_enable") {
             Card(modifier = Modifier.padding(horizontal = 12.dp).fillMaxWidth()) {
                 Column {
@@ -203,11 +206,9 @@ fun HyperIslandTouchSettingsPage() {
                             modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp),
                         )
                     }
-                    HorizontalPager(
+                    AdaptiveHeightHorizontalPager(
                         state = pagerState,
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                        beyondViewportPageCount = 1,
                     ) { page -> GestureCard(IslandTouchSide.entries[page]) }
                 }
             }

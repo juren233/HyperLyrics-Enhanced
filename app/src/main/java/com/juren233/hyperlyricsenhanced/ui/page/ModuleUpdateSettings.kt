@@ -39,10 +39,10 @@ import com.juren233.hyperlyricsenhanced.common.CustomUpdateInterval
 import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
 import com.juren233.hyperlyricsenhanced.ui.component.AppWindowDialog
 import com.juren233.hyperlyricsenhanced.ui.component.CustomUpdateIntervalDialog
+import com.juren233.hyperlyricsenhanced.ui.component.CustomUpdateIntervalRow
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.SimpleDialog
-import com.juren233.hyperlyricsenhanced.ui.component.customUpdateIntervalItem
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
 import com.juren233.hyperlyricsenhanced.update.ModuleBuildVariant
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateChannel
@@ -85,6 +85,8 @@ internal fun ModuleUpdateSettingsCard(
     val prefs = remember { ModuleUpdatePrefs(context) }
     var channel by remember { mutableStateOf(prefs.channel) }
     var intervalHours by remember { mutableIntStateOf(prefs.intervalHours) }
+    var customIntervalMode by remember { mutableStateOf(prefs.customIntervalMode) }
+    var customIntervalHours by remember { mutableIntStateOf(prefs.customIntervalHours) }
     var debugPreferred by remember { mutableStateOf(prefs.debugPreferred) }
     var showCustomInterval by remember { mutableStateOf(false) }
 
@@ -179,7 +181,7 @@ internal fun ModuleUpdateSettingsCard(
     val intervalPresets = ModuleUpdatePrefs.INTERVAL_CHOICES
     val intervalLabels = intervalPresets.map {
         stringResource(R.string.module_update_interval_hours, it)
-    } + customUpdateIntervalItem(intervalPresets, intervalHours)
+    } + stringResource(R.string.update_interval_custom)
     val applyInterval: (Int) -> Unit = { hours ->
         intervalHours = hours
         prefs.intervalHours = hours
@@ -203,14 +205,23 @@ internal fun ModuleUpdateSettingsCard(
                 WindowDropdownPreference(
                     title = stringResource(R.string.module_update_interval_title),
                     items = intervalLabels,
-                    selectedIndex = CustomUpdateInterval.selectedIndex(intervalPresets, intervalHours),
+                    selectedIndex = CustomUpdateInterval.selectedIndex(intervalPresets, intervalHours, customIntervalMode),
                     onSelectedIndexChange = { index ->
                         if (CustomUpdateInterval.isCustomIndex(intervalPresets, index)) {
-                            showCustomInterval = true
+                            customIntervalMode = true
+                            prefs.customIntervalMode = true
+                            applyInterval(customIntervalHours)
                         } else {
+                            customIntervalMode = false
+                            prefs.customIntervalMode = false
                             applyInterval(intervalPresets[index])
                         }
                     },
+                )
+                CustomUpdateIntervalRow(
+                    visible = customIntervalMode,
+                    hours = customIntervalHours,
+                    onClick = { showCustomInterval = true },
                 )
                 val canary = channel == ModuleUpdateChannel.CANARY
                 SwitchPreference(
@@ -298,9 +309,15 @@ internal fun ModuleUpdateSettingsCard(
     )
     CustomUpdateIntervalDialog(
         show = showCustomInterval,
-        initialHours = intervalHours,
+        initialHours = customIntervalHours,
         onDismiss = { showCustomInterval = false },
-        onConfirm = applyInterval,
+        onConfirm = { hours ->
+            customIntervalHours = hours
+            prefs.customIntervalHours = hours
+            customIntervalMode = true
+            prefs.customIntervalMode = true
+            applyInterval(hours)
+        },
     )
 }
 

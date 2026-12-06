@@ -7,8 +7,11 @@
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings
 
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
+import com.juren233.hyperlyricsenhanced.ui.component.LightbulbStatusGlyph
+import com.juren233.hyperlyricsenhanced.ui.component.NoticeCard
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
+import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.widget.ImageView
@@ -345,6 +348,14 @@ private fun LazyListScope.enabledAppsSection(
                 MediaSessionOnlineFallbackEntry()
             }
         }
+    }
+    item(key = "media_session_fallback_tip") {
+        NoticeCard(
+            text = stringResource(R.string.notice_media_session_fallback_more_apps),
+            emphasized = true,
+            modifier = Modifier.settingsCard(),
+            leadingIcon = { LightbulbStatusGlyph() },
+        )
     }
 }
 

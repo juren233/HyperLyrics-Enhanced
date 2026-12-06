@@ -256,6 +256,7 @@ fun LyricSettingsPage() {
             ) {
                 ArrowPreference(
                     title = stringResource(R.string.title_online_translation_sources),
+                    summary = stringResource(R.string.summary_online_translation_sources),
                     onClick = { navigator.navigate(Route.OnlineTranslationSources) },
                 )
             }

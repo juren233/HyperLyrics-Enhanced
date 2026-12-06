@@ -1,5 +1,6 @@
 package com.juren233.hyperlyricsenhanced.root.utils
 
+import com.juren233.hyperlyricsenhanced.common.IslandSystemColors
 import com.juren233.hyperlyricsenhanced.common.FloatPreferences
 import android.content.SharedPreferences
 import android.content.res.Resources
@@ -334,8 +335,7 @@ object LyricStyleHelper {
         )
     }
 
-    private fun resolveMonetTextColor(res: Resources): Int = runCatching {
-        res.getColor(android.R.color.system_accent1_200, null)
-    }.getOrDefault(Color.WHITE)
+    private fun resolveMonetTextColor(res: Resources): Int =
+        IslandSystemColors.monetAccent(res, Color.WHITE)
 
 }

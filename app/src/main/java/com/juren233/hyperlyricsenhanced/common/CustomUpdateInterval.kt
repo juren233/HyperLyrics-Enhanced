@@ -16,9 +16,9 @@ object CustomUpdateInterval {
 
     fun isValid(hours: Int): Boolean = hours in MIN_HOURS..MAX_HOURS
 
-    /** 当前值在预设里就选那一项，否则选末尾的「自定义」。 */
-    fun selectedIndex(presets: List<Int>, hours: Int): Int =
-        presets.indexOf(hours).takeIf { it >= 0 } ?: presets.size
+    /** 处于自定义模式或当前值不在预设里时选末尾的「自定义」，否则选对应预设。 */
+    fun selectedIndex(presets: List<Int>, hours: Int, isCustomMode: Boolean = false): Int =
+        if (isCustomMode) presets.size else presets.indexOf(hours).takeIf { it >= 0 } ?: presets.size
 
     /** 下拉里点的是不是「自定义」那一项。 */
     fun isCustomIndex(presets: List<Int>, index: Int): Boolean = index == presets.size

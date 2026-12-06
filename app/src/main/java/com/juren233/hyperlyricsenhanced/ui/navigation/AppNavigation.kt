@@ -53,7 +53,6 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.LyricAnimationPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.LyricSettingsPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.OnlineTranslationSourcesPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.AppleMusicOptimizationPage
-import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.HyperIslandSettingsPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.HyperIslandTouchSettingsPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.HyperIslandAlbumCoverWhitelistPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.HyperIslandPureMusicKeywordsPage
@@ -191,11 +190,14 @@ fun AppNavigation(startRoute: Route) {
             appEntry<Route.VerbatimLyric>(swipeDismiss = swipeDismiss) { VerbatimLyricPage() }
             appEntry<Route.LyricTranslation>(swipeDismiss = swipeDismiss) { LyricTranslationPage() }
             appEntry<Route.HyperIslandTouchSettings>(swipeDismiss = swipeDismiss) { HyperIslandTouchSettingsPage() }
-            appEntry<Route.HyperIslandSettings>(swipeDismiss = swipeDismiss) { HyperIslandSettingsPage() }
+            // 旧的「超级岛」子页内容已并入工作台；保留路由，已保存的导航状态仍可打开。
+            appEntry<Route.HyperIslandSettings>(swipeDismiss = swipeDismiss) { HookSettingsPage() }
             appEntry<Route.HyperIslandAlbumCoverWhitelist>(swipeDismiss = swipeDismiss) { HyperIslandAlbumCoverWhitelistPage() }
             appEntry<Route.HyperIslandPureMusicKeywords>(swipeDismiss = swipeDismiss) { HyperIslandPureMusicKeywordsPage() }
             appEntry<Route.HyperIslandRealRhythmCustom>(swipeDismiss = swipeDismiss) { HyperIslandRealRhythmCustomPage() }
-            appEntry<Route.MediaSessionOnlineFallbackPlayers>(swipeDismiss = swipeDismiss) { MediaSessionOnlineFallbackPlayersPage() }
+            appEntry<Route.MediaSessionOnlineFallbackPlayers>(swipeDismiss = swipeDismiss) { route ->
+                MediaSessionOnlineFallbackPlayersPage(showGuide = route.showGuide)
+            }
             appEntry<Route.MediaCardSettings>(swipeDismiss = swipeDismiss) { MediaCardSettingsPage() }
             appEntry<Route.LockScreenAodSettings>(swipeDismiss = swipeDismiss) { LockScreenAodSettingsPage() }
             appEntry<Route.ClassicAodSettings>(swipeDismiss = swipeDismiss) { ClassicAodSettingsPage() }

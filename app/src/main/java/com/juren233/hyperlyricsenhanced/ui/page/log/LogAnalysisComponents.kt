@@ -7,7 +7,6 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -16,6 +15,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.juren233.hyperlyricsenhanced.common.ProjectLinks
 import com.juren233.hyperlyricsenhanced.ui.component.DebugPackageSwitchHost
+import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphCanvas
+import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphDefaults
+import com.juren233.hyperlyricsenhanced.ui.component.WarningStatusGlyph
+import com.juren233.hyperlyricsenhanced.ui.component.roundedTrianglePath as sharedRoundedTrianglePath
 import com.juren233.hyperlyricsenhanced.ui.component.rememberDebugPackageSwitch
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalysisReport
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheck
@@ -51,7 +54,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.root.RootApplication
-import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.HeroTone
@@ -59,6 +61,8 @@ import com.juren233.hyperlyricsenhanced.ui.component.SimpleDialog
 import com.juren233.hyperlyricsenhanced.ui.component.heroPalette
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
+import com.juren233.hyperlyricsenhanced.ui.page.main.LocalAppProcessKiller
+import com.juren233.hyperlyricsenhanced.ui.page.main.restartAppProcesses
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalysisHealth
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogEvidence
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogFinding
@@ -74,7 +78,9 @@ import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.ModuleLogLineParser
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.ModuleLogSourceStatus
 import io.github.libxposed.service.XposedService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -182,48 +188,26 @@ internal fun statusGlyphShape(status: LogCheckStatus): StatusGlyphShape =
     if (status == LogCheckStatus.WARNING) StatusGlyphShape.ROUNDED_TRIANGLE else StatusGlyphShape.CIRCLE
 
 /**
- * 圆润三角形底形，坐标按 24×24 的格子给出再缩放到 [side]：顶点 (12,-2.6)、(26.4,22.6)、(-2.4,22.6)，
- * 三个角都用二次曲线圆过去（每个角从顶点沿两条边各退 [WARNING_CORNER] 个单位）。
- * 三角形比同格子的圆显小，所以三个尖角伸出格子一点（圆角后实际范围约 x -0.6..24.6、y -0.2..22.6），
- * 墨迹面积约为圆的 78%，重心比圆心略低，与旁边的圆形图标看起来一样大、一样高；画布不裁剪，伸出部分照常画出。
+ * 圆润三角形底形，单一来源定义在 `SettingsLayout.kt`，此处保留同包委托供既有测试调用。
  */
-internal fun roundedTrianglePath(side: Float): Path {
-    val u = side / 24f
-    val pts = listOf(Offset(12f, -2.6f), Offset(26.4f, 22.6f), Offset(-2.4f, 22.6f))
-    fun toward(from: Offset, to: Offset, d: Float): Offset {
-        val v = to - from
-        return from + v * (d / v.getDistance())
-    }
-    return Path().apply {
-        pts.indices.forEach { i ->
-            val prev = pts[(i + 2) % 3]
-            val cur = pts[i]
-            val next = pts[(i + 1) % 3]
-            val a = toward(cur, prev, WARNING_CORNER)
-            val b = toward(cur, next, WARNING_CORNER)
-            if (i == 0) moveTo(a.x * u, a.y * u) else lineTo(a.x * u, a.y * u)
-            quadraticTo(cur.x * u, cur.y * u, b.x * u, b.y * u)
-        }
-        close()
-    }
-}
-
-private const val WARNING_CORNER = 5.5f
+internal fun roundedTrianglePath(side: Float): Path = sharedRoundedTrianglePath(side)
 
 /** 状态图标：通过画勾，问题画感叹号，未检查画横线；警告的底形是圆润三角形，其余是圆形。[filled] 为实心底色 + 白色符号。 */
 @Composable
 internal fun StatusGlyph(status: LogCheckStatus, size: Dp, filled: Boolean = false) {
     val tone = toneOf(status)
     val symbol = glyphInkOf(status)
-    Canvas(modifier = Modifier.size(size)) {
-        val r = this.size.minDimension / 2f
-        val fill = if (filled) tone else tone.copy(alpha = 0.16f)
-        val ink = if (filled) Color.White else symbol
-        val stroke = r * if (filled) 0.17f else 0.2f
-        when (statusGlyphShape(status)) {
-            StatusGlyphShape.CIRCLE -> drawCircle(color = fill, radius = r)
-            StatusGlyphShape.ROUNDED_TRIANGLE -> drawPath(roundedTrianglePath(r * 2f), fill)
-        }
+    if (status == LogCheckStatus.WARNING) {
+        WarningStatusGlyph(size = size, filled = filled, tone = tone, ink = symbol)
+        return
+    }
+    StatusGlyphCanvas(
+        tone = tone,
+        ink = symbol,
+        size = size,
+        filled = filled,
+    ) { r, ink, stroke ->
+        val dotRadius = stroke * StatusGlyphDefaults.DotRadiusRatio
         when (status) {
             LogCheckStatus.PASS -> {
                 val path = Path().apply {
@@ -235,13 +219,9 @@ internal fun StatusGlyph(status: LogCheckStatus, size: Dp, filled: Boolean = fal
             }
             LogCheckStatus.ERROR -> {
                 drawLine(ink, Offset(r, r * 0.55f), Offset(r, r * 1.12f), strokeWidth = stroke, cap = StrokeCap.Round)
-                drawCircle(ink, radius = stroke * 0.62f, center = Offset(r, r * 1.45f))
+                drawCircle(ink, radius = dotRadius, center = Offset(r, r * 1.45f))
             }
-            LogCheckStatus.WARNING -> {
-                // 感叹号在三角形里视觉居中：圆点底部到底边的距离，与竖线顶端到两条斜边的距离相等（都约 4.3 个单位）。
-                drawLine(ink, Offset(r, r * 0.62f), Offset(r, r * 1.09f), strokeWidth = stroke, cap = StrokeCap.Round)
-                drawCircle(ink, radius = stroke * 0.62f, center = Offset(r, r * 1.4f))
-            }
+            LogCheckStatus.WARNING -> Unit
             LogCheckStatus.SKIPPED -> drawLine(
                 ink,
                 Offset(r * 0.62f, r),
@@ -317,6 +297,7 @@ private fun FixActionButton(action: LogFixAction, primary: Boolean, onDone: () -
     val scope = rememberCoroutineScope()
     var confirmRestart by remember { mutableStateOf(false) }
     val debugSwitch = rememberDebugPackageSwitch()
+    val killProcesses = LocalAppProcessKiller.current
     val label = when (action) {
         is LogFixAction.RequestScope -> stringResource(R.string.log_analysis_action_request_scope)
         is LogFixAction.RestartProcesses -> stringResource(R.string.log_analysis_action_restart)
@@ -382,12 +363,18 @@ private fun FixActionButton(action: LogFixAction, primary: Boolean, onDone: () -
             onConfirm = {
                 confirmRestart = false
                 scope.launch {
-                    val ok = ShellUtils.killAppProcesses(action.packages)
-                    if (!ok) {
-                        Toast.makeText(context, R.string.log_analysis_restart_failed, Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, R.string.log_analysis_restart_done, Toast.LENGTH_SHORT).show()
-                        onDone()
+                    val ok = restartAppProcesses(
+                        context = context,
+                        packages = action.packages,
+                        killProcesses = killProcesses,
+                    )
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!ok) {
+                            Toast.makeText(context, R.string.log_analysis_restart_failed, Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, R.string.log_analysis_restart_done, Toast.LENGTH_SHORT).show()
+                            onDone()
+                        }
                     }
                 }
             },

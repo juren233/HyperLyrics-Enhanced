@@ -54,6 +54,26 @@ internal object IslandGaplessSeam {
     /** 槽位包装层朝向中间一侧的内边距是否被清零（IslandLyricTextInjector 写内边距时读取）。 */
     fun innerPaddingSuppressed(wrapper: View): Boolean = wrapper in suppressedWrappers
 
+    /** 两槽此刻是否处于去间隙连续文本带状态（与 [SpaceGateRichLyricLineView.seamOcclusion] 单一来源一致）。 */
+    fun isActive(left: SpaceGateRichLyricLineView, right: SpaceGateRichLyricLineView): Boolean =
+        left.continuousSpaceGate && right.continuousSpaceGate && !left.seamOcclusion && !right.seamOcclusion
+
+    /** 大岛根视图此刻是否处于去间隙连续文本带状态。 */
+    fun isActive(root: ViewGroup): Boolean {
+        val left = root.findViewWithTag<View>(IslandProbeUtils.LEFT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
+            ?: return false
+        val right = root.findViewWithTag<View>(IslandProbeUtils.RIGHT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
+            ?: return false
+        return isActive(left, right)
+    }
+
+    /** 从单个槽位读取所属大岛此刻是否处于去间隙状态。 */
+    fun isActiveSlot(slot: View): Boolean {
+        val view = slot as? SpaceGateRichLyricLineView ?: return false
+        val sibling = view.main.siblingView?.parent as? SpaceGateRichLyricLineView ?: return false
+        return if (view.main.isRightSide) isActive(sibling, view) else isActive(view, sibling)
+    }
+
     /** 按当前内容同步；返回是否改动了任何布局属性。 */
     fun sync(root: ViewGroup, config: IslandSlotRuntimeConfig): Boolean {
         val left = root.findViewWithTag<View>(IslandProbeUtils.LEFT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView

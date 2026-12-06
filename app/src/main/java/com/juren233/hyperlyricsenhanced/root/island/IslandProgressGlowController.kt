@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import com.juren233.hyperlyricsenhanced.common.IslandSystemColors
 import com.juren233.hyperlyricsenhanced.common.IslandProgressColorMode
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
@@ -18,7 +19,7 @@ import java.util.WeakHashMap
 internal object IslandProgressGlowController {
     private const val TAG = "IslandProgressGlowController"
     private const val BACKGROUND_VIEW_NAME = "DynamicIslandBackgroundView"
-    private const val DEFAULT_PROGRESS_COLOR = 0xFF5B8CFF.toInt()
+    private const val DEFAULT_PROGRESS_COLOR = IslandSystemColors.PROGRESS_BLUE
     private const val MIN_PROGRESS_UPDATE_INTERVAL_MS = 100L
     private const val PLAYBACK_SAMPLE_INTERVAL_MS = 500L
     private const val MAX_CACHED_PACKAGES = 8
@@ -371,9 +372,8 @@ internal object IslandProgressGlowController {
     private fun resolveColorMode(prefs: SharedPreferences): Int =
         IslandRuntimePreferenceReader.getProgressColorMode(prefs)
 
-    private fun resolveMonetColor(backgroundView: View): Int = runCatching {
-        backgroundView.context.getColor(android.R.color.system_accent1_200)
-    }.getOrDefault(DEFAULT_PROGRESS_COLOR)
+    private fun resolveMonetColor(backgroundView: View): Int =
+        IslandSystemColors.monetAccent(backgroundView.context.resources, DEFAULT_PROGRESS_COLOR)
 
     private fun withAlpha(color: Int, alpha: Int): Int {
         return (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)

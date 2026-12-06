@@ -311,6 +311,8 @@ internal class OneTapRefreshController(
     private val scope: CoroutineScope,
     private val snackbarHostState: SnackbarHostState,
     private val noRootMessage: String,
+    private val killProcesses: suspend (Collection<String>) -> Boolean = ShellUtils::killAppProcesses,
+    private val installedMusicPackagesProvider: (() -> Set<String>?)? = null,
 ) {
     var showDialog by mutableStateOf(false)
         private set
@@ -412,7 +414,12 @@ internal class OneTapRefreshController(
             return
         }
         scope.launch {
-            val success = ShellUtils.killAppProcesses(selectedPackages)
+            val success = restartAppProcesses(
+                context = context,
+                packages = selectedPackages,
+                installedMusicPackages = installedMusicPackagesProvider,
+                killProcesses = killProcesses,
+            )
             if (!success) {
                 snackbarHostState.showSnackbar(
                     message = noRootMessage,

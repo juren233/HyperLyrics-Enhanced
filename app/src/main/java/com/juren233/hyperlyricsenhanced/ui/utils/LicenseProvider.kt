@@ -31,7 +31,8 @@ object LicenseProvider {
             LicenseItem("Lyrico", "Replica0110", "https://github.com/Replica0110/Lyrico"),
             LicenseItem("opencc4j", "houbb", "https://github.com/houbb/opencc4j"),
             LicenseItem("OpenCC", "BYVoid", "https://github.com/BYVoid/OpenCC"),
-            LicenseItem("LDDC", "chenmozhijin", "https://github.com/chenmozhijin/LDDC")
+            LicenseItem("LDDC", "chenmozhijin", "https://github.com/chenmozhijin/LDDC"),
+            LicenseItem("Material Symbols", "Google", "https://github.com/google/material-design-icons")
         )
     }
 }

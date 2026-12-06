@@ -137,6 +137,101 @@ class IslandFullIslandWidthPolicyTest {
             IslandFullIslandWidthPolicy.shrink(symmetric, 990, 990, 2670, 110, false, fixedOverride = 0))
     }
 
+    @Test fun `manual area ceiling stops gapless long lyric from expanding into freed cutout`() {
+        val original = Geometry(661, 300, 300, 1004)
+        val result = IslandFullIslandWidthPolicy.shrink(
+            original = original,
+            leftDemand = 500,
+            rightDemand = 500,
+            screenWidth = 2670,
+            minWidth = 110,
+            pad = false,
+            fixedOverride = 0,
+            maxLeft = 300,
+            maxRight = 300,
+        )
+        assertEquals(Geometry(600, 300, 300, 1035), result)
+    }
+
+    @Test fun `even fallback cutout still strips fixed width when total width matches native limit`() {
+        val phoneEven = Geometry(1920, 930, 930, 375)
+        assertEquals(
+            Geometry(1920, 960, 960, 375),
+            IslandFullIslandWidthPolicy.shrink(
+                original = phoneEven,
+                leftDemand = 1335,
+                rightDemand = 1335,
+                screenWidth = 2670,
+                minWidth = 110,
+                pad = false,
+                fixedOverride = 0,
+                maxLeft = 1335,
+                maxRight = 1335,
+            ),
+        )
+        val tabletEven = Geometry(530, 150, 360, 235)
+        assertEquals(
+            Geometry(530, 160, 370, 335),
+            IslandFullIslandWidthPolicy.shrink(
+                original = tabletEven,
+                leftDemand = 500,
+                rightDemand = 500,
+                screenWidth = 1200,
+                minWidth = 110,
+                pad = true,
+                fixedOverride = 0,
+                maxLeft = 500,
+                maxRight = 500,
+            ),
+        )
+    }
+
+    @Test fun `tablet manual ceiling caps gapless expansion and respects pill floor`() {
+        assertEquals(
+            Geometry(600, 300, 300, 1035),
+            IslandFullIslandWidthPolicy.shrink(
+                original = Geometry(661, 300, 300, 1004),
+                leftDemand = 500,
+                rightDemand = 500,
+                screenWidth = 2670,
+                minWidth = 110,
+                pad = true,
+                fixedOverride = 0,
+                maxLeft = 300,
+                maxRight = 300,
+            ),
+        )
+        val tinyTablet = IslandFullIslandWidthPolicy.shrink(
+            original = Geometry(110, 20, 30, 500),
+            leftDemand = 20,
+            rightDemand = 30,
+            screenWidth = 1200,
+            minWidth = 110,
+            pad = true,
+            fixedOverride = 0,
+            maxLeft = 20,
+            maxRight = 30,
+        )
+        assertEquals(110, tinyTablet.width)
+    }
+
+    @Test fun `asymmetric manual area ceiling on phone caps symmetric side to avoid center gap`() {
+        assertEquals(
+            Geometry(600, 300, 300, 1035),
+            IslandFullIslandWidthPolicy.shrink(
+                original = Geometry(685, 312, 312, 992),
+                leftDemand = 300,
+                rightDemand = 312,
+                screenWidth = 2670,
+                minWidth = 110,
+                pad = false,
+                fixedOverride = 0,
+                maxLeft = 300,
+                maxRight = 312,
+            ),
+        )
+    }
+
     private fun shrink(left: Int, right: Int, floor: Int = 110) =
         IslandFullIslandWidthPolicy.shrink(phone, left, right, 1200, floor, false)
     private fun demand(area: Int, text: Int, content: Int) =

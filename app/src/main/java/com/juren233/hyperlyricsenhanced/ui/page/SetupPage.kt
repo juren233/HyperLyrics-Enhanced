@@ -89,10 +89,12 @@ import com.juren233.hyperlyricsenhanced.utils.LogManager
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.lyric.ConfigRepository
 import com.juren233.hyperlyricsenhanced.lyric.commonMusicApps
+import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderItem
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderUiState
 import com.juren233.hyperlyricsenhanced.root.RootApplication
+import com.juren233.hyperlyricsenhanced.ui.component.CustomUpdateIntervalRow
 import com.juren233.hyperlyricsenhanced.ui.component.EnhancedVersionNotice
 import com.juren233.hyperlyricsenhanced.ui.component.ProComponent
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.localizeProviderError
@@ -940,6 +942,7 @@ private fun LyricSourceSelectionPage(
     val sourceOptions = LyricSourceOptions.labels.map { stringResource(it) }
     val sourceIds = LyricSourceOptions.ids
     val addSuccessFormat = stringResource(R.string.provider_add_success)
+    val addSuccessAutoApply = stringResource(R.string.provider_add_success_auto_apply)
     val addFailedFormat = stringResource(R.string.provider_add_failed)
     val unknownText = stringResource(R.string.unknown)
 
@@ -981,7 +984,11 @@ private fun LyricSourceSelectionPage(
                         )
                     }
                     snackbarHostState.showSnackbar(
-                        message = addSuccessFormat.replace("%1\$s", item.catalog.displayName),
+                        message = setupProviderAddSuccessMessage(
+                            item = item,
+                            restartFormat = addSuccessFormat,
+                            autoApplyMessage = addSuccessAutoApply,
+                        ),
                         duration = SnackbarDuration.Custom(2500L),
                     )
                 }.onFailure { error ->
@@ -1020,14 +1027,7 @@ private fun LyricSourceSelectionPage(
                     enter = SectionEnter,
                     exit = SectionExit,
                 ) {
-                    val autoUpdate = rememberProviderAutoUpdateChoice()
-                    OverlayDropdownPreference(
-                        title = stringResource(R.string.provider_auto_update_title),
-                        summary = autoUpdate.summary,
-                        items = autoUpdate.items,
-                        selectedIndex = autoUpdate.selectedIndex,
-                        onSelectedIndexChange = autoUpdate.select,
-                    )
+                    SetupProviderAutoUpdateSection()
                 }
             }
         }
@@ -1178,6 +1178,26 @@ private fun LyricSourceSelectionPage(
     }
 }
 
+/** 引导页歌词源卡片里的「插件自动更新」：选「自定义」后在下方展开独立子项。 */
+@Composable
+internal fun SetupProviderAutoUpdateSection() {
+    Column {
+        val autoUpdate = rememberProviderAutoUpdateChoice()
+        OverlayDropdownPreference(
+            title = stringResource(R.string.provider_auto_update_title),
+            summary = autoUpdate.summary,
+            items = autoUpdate.items,
+            selectedIndex = autoUpdate.selectedIndex,
+            onSelectedIndexChange = autoUpdate.selectFromDropdown,
+        )
+        CustomUpdateIntervalRow(
+            visible = autoUpdate.isCustom,
+            hours = autoUpdate.customHours,
+            onClick = autoUpdate.openCustomDialog,
+        )
+    }
+}
+
 @Composable
 private fun CompletionPage(appleMusicOnly: Boolean = false) {
     Column(
@@ -1240,6 +1260,19 @@ private fun SetupProviderStateCard(
             },
             showIndication = onClick != null,
         )
+    }
+}
+
+internal fun setupProviderAddSuccessMessage(
+    item: OfficialProviderItem,
+    restartFormat: String,
+    autoApplyMessage: String,
+): String {
+    val isSystemMedia = OfficialProviderCatalog.definitionForId(item.catalog.id)?.systemMediaRuntime == true
+    return if (isSystemMedia) {
+        autoApplyMessage
+    } else {
+        restartFormat.replace("%1\$s", item.catalog.displayName)
     }
 }
 

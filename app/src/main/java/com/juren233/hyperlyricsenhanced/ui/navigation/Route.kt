@@ -92,7 +92,9 @@ sealed interface Route : NavKey {
     @Serializable
     data object HyperIslandRealRhythmCustom : Route
     @Serializable
-    data object MediaSessionOnlineFallbackPlayers : Route
+    data class MediaSessionOnlineFallbackPlayers(
+        val showGuide: Boolean = false,
+    ) : Route
     @Serializable
     data object MediaCardSettings : Route
     @Serializable

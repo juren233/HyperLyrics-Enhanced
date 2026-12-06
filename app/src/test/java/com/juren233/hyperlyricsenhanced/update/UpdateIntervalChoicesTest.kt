@@ -11,6 +11,7 @@ import android.content.Context
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import com.juren233.hyperlyricsenhanced.R
+import com.juren233.hyperlyricsenhanced.common.CustomUpdateInterval
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.common.PreferenceKeys
 import com.juren233.hyperlyricsenhanced.provider.auto.ProviderAutoUpdatePolicy
@@ -152,5 +153,100 @@ class UpdateIntervalChoicesTest {
         ProviderAutoUpdateScheduler.onAppOpened(app)
         assertEquals(24L, repeatHours("provider_auto_update_periodic"))
         assertFalse(ProviderAutoUpdatePolicy.shouldCheckOnAppOpen(intervalHours = 24, nowMs = 10 * 24 * hourMs, lastCheckMs = 0))
+    }
+
+    @Test
+    fun `module customIntervalMode and customIntervalHours persist and upgrade compatibly`() {
+        assertFalse(prefs.customIntervalMode)
+        assertEquals(12, prefs.customIntervalHours)
+
+        // 老用户升级前选过 2 或 6 小时：未写过 custom_interval_mode 时自动落入自定义模式并沿用该值。
+        for (legacy in listOf(2, 6, 36)) {
+            app.getSharedPreferences(ModuleUpdatePrefs.PREF_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+            app.getSharedPreferences(ModuleUpdatePrefs.PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putInt("interval_hours", legacy).commit()
+            val upgraded = ModuleUpdatePrefs(app)
+            assertTrue(upgraded.customIntervalMode)
+            assertEquals(legacy, upgraded.customIntervalHours)
+            assertEquals(
+                ModuleUpdatePrefs.INTERVAL_CHOICES.size,
+                CustomUpdateInterval.selectedIndex(ModuleUpdatePrefs.INTERVAL_CHOICES, upgraded.intervalHours, upgraded.customIntervalMode),
+            )
+        }
+
+        // 老用户升级前选过预设 24 小时：不落入自定义模式，自定义默认回退为 12 小时。
+        app.getSharedPreferences(ModuleUpdatePrefs.PREF_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences(ModuleUpdatePrefs.PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putInt("interval_hours", 24).commit()
+        assertFalse(ModuleUpdatePrefs(app).customIntervalMode)
+        assertEquals(12, ModuleUpdatePrefs(app).customIntervalHours)
+
+        // 保存自定义 36 小时后切回预设 24，再读 customIntervalHours 仍记住 36。
+        prefs.customIntervalHours = 36
+        prefs.customIntervalMode = true
+        prefs.intervalHours = 36
+        prefs.customIntervalMode = false
+        prefs.intervalHours = 24
+        val reloaded = ModuleUpdatePrefs(app)
+        assertFalse(reloaded.customIntervalMode)
+        assertEquals(24, reloaded.intervalHours)
+        assertEquals(36, reloaded.customIntervalHours)
+
+        // 自定义模式下输入与预设相同的 12，仍保持自定义模式，selectedIndex 指向末尾「自定义」。
+        prefs.customIntervalHours = 12
+        prefs.customIntervalMode = true
+        prefs.intervalHours = 12
+        assertTrue(ModuleUpdatePrefs(app).customIntervalMode)
+        assertEquals(12, ModuleUpdatePrefs(app).customIntervalHours)
+        assertEquals(
+            ModuleUpdatePrefs.INTERVAL_CHOICES.size,
+            CustomUpdateInterval.selectedIndex(ModuleUpdatePrefs.INTERVAL_CHOICES, prefs.intervalHours, prefs.customIntervalMode),
+        )
+
+        // 校验边界：0 和 721 抛出异常且不覆盖旧值。
+        assertThrows(IllegalArgumentException::class.java) { prefs.customIntervalHours = 0 }
+        assertThrows(IllegalArgumentException::class.java) { prefs.customIntervalHours = 721 }
+        assertEquals(12, prefs.customIntervalHours)
+    }
+
+    @Test
+    fun `plugin custom mode and custom hours persist and upgrade compatibly`() {
+        assertFalse(ProviderAutoUpdatePolicy.isCustomMode())
+        assertEquals(6, ProviderAutoUpdatePolicy.customIntervalHours())
+
+        // 老版本已存非预设值 36：自动视为自定义模式并保留 36 小时。
+        ProviderAutoUpdatePolicy.putIntervalHours(36)
+        assertTrue(ProviderAutoUpdatePolicy.isCustomMode())
+        assertEquals(36, ProviderAutoUpdatePolicy.customIntervalHours())
+
+        // 存自定义 48 后切到不开启，仍记住上次的 48 小时。
+        ProviderAutoUpdatePolicy.putCustomIntervalHours(48)
+        ProviderAutoUpdatePolicy.putCustomMode(true)
+        ProviderAutoUpdatePolicy.putIntervalHours(48)
+        ProviderAutoUpdatePolicy.putCustomMode(false)
+        ProviderAutoUpdatePolicy.putIntervalHours(ProviderAutoUpdatePolicy.INTERVAL_OFF)
+        assertFalse(ProviderAutoUpdatePolicy.isCustomMode())
+        assertEquals(0, ProviderAutoUpdatePolicy.intervalHours())
+        assertEquals(48, ProviderAutoUpdatePolicy.customIntervalHours())
+
+        // 自定义模式输入与预设相同的 12，仍保持自定义模式，selectedIndex 指向末尾「自定义」。
+        ProviderAutoUpdatePolicy.putCustomIntervalHours(12)
+        ProviderAutoUpdatePolicy.putCustomMode(true)
+        ProviderAutoUpdatePolicy.putIntervalHours(12)
+        assertTrue(ProviderAutoUpdatePolicy.isCustomMode())
+        assertEquals(12, ProviderAutoUpdatePolicy.customIntervalHours())
+        assertEquals(
+            ProviderAutoUpdatePolicy.CHOICE_HOURS.size,
+            CustomUpdateInterval.selectedIndex(
+                ProviderAutoUpdatePolicy.CHOICE_HOURS,
+                ProviderAutoUpdatePolicy.intervalHours(),
+                ProviderAutoUpdatePolicy.isCustomMode(),
+            ),
+        )
+
+        // 校验边界：0 和 721 抛出异常且不覆盖旧值。
+        assertThrows(IllegalArgumentException::class.java) { ProviderAutoUpdatePolicy.putCustomIntervalHours(0) }
+        assertThrows(IllegalArgumentException::class.java) { ProviderAutoUpdatePolicy.putCustomIntervalHours(721) }
+        assertEquals(12, ProviderAutoUpdatePolicy.customIntervalHours())
     }
 }

@@ -38,7 +38,7 @@ fun LazyListScope.verbatimLyricSections(
 ) {
     item(key = "verbatim_lyric") {
         Column {
-            SmallTitle(text = stringResource(id = R.string.title_verbatim_lyric))
+            SmallTitle(text = stringResource(id = R.string.title_verbatim_progress_style))
             Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth()) {
                 Column {
                     SwitchPreference(
@@ -59,6 +59,7 @@ fun LazyListScope.verbatimLyricSections(
                     )
                 }
             }
+            SmallTitle(text = stringResource(id = R.string.title_verbatim_word_motion_section))
             Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth()) {
                 Column {
                     SwitchPreference(
@@ -70,6 +71,7 @@ fun LazyListScope.verbatimLyricSections(
                         Column {
                             ArrowPreference(
                                 title = stringResource(id = R.string.title_word_motion_cjk_lift),
+                                summary = stringResource(id = R.string.label_word_motion_lift_range),
                                 onClick = onWordMotionCjkLiftClick,
                                 endActions = {
                                     Text(
@@ -81,6 +83,7 @@ fun LazyListScope.verbatimLyricSections(
                             )
                             ArrowPreference(
                                 title = stringResource(id = R.string.title_word_motion_cjk_wave),
+                                summary = stringResource(id = R.string.label_word_motion_wave_range),
                                 endActions = {
                                     Text(
                                         String.format("%.2f", wordMotionCjkWave),
@@ -92,6 +95,7 @@ fun LazyListScope.verbatimLyricSections(
                             )
                             ArrowPreference(
                                 title = stringResource(id = R.string.title_word_motion_latin_lift),
+                                summary = stringResource(id = R.string.label_word_motion_lift_range),
                                 endActions = {
                                     Text(
                                         String.format("%.2f", wordMotionLatinLift),
@@ -103,6 +107,7 @@ fun LazyListScope.verbatimLyricSections(
                             )
                             ArrowPreference(
                                 title = stringResource(id = R.string.title_word_motion_latin_wave),
+                                summary = stringResource(id = R.string.label_word_motion_wave_range),
                                 endActions = {
                                     Text(
                                         String.format("%.2f", wordMotionLatinWave),

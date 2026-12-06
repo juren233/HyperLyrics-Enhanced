@@ -10,11 +10,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -26,7 +24,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -35,6 +32,7 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
+import com.juren233.hyperlyricsenhanced.ui.component.AdaptiveHeightHorizontalPager
 import com.juren233.hyperlyricsenhanced.ui.component.AppSettingsIconButton
 import com.juren233.hyperlyricsenhanced.ui.component.CustomFontColorPreview
 import com.juren233.hyperlyricsenhanced.ui.component.FloatRangeInputDialog
@@ -553,9 +551,13 @@ fun AppleMusicOptimizationPage(
         showNavigationIcon = showNavigationIcon,
         listState = listState,
         pinnedHeader = tabsHeader,
-        // 仅当本页作为主页面首页（主页被隐藏）时，标题收回顶栏后只显示应用名；
-        // 主页仍在时保持原有的标题 + 副标题。
-        collapsedTitle = if (collapseTitleToAppName) stringResource(R.string.app_name) else null,
+        // 仅当本页作为主页面首页（主页被隐藏）时，标题收回顶栏后显示应用名；
+        // 其余情况收回顶栏后显示短标题。
+        collapsedTitle = if (collapseTitleToAppName) {
+            stringResource(R.string.app_name)
+        } else {
+            stringResource(R.string.title_apple_music_collapsed)
+        },
         // 内嵌在主页面且本页即首页（主页被隐藏）时，左上角提供应用设置入口；
         // 主页仍在时设置入口由主页提供，这里不重复显示。
         leadingContent = if (embeddedInMainPage) {
@@ -627,11 +629,10 @@ fun AppleMusicOptimizationPage(
             )
         }
         item(key = "apple_music_tab_pages") {
-            HorizontalPager(
+            AdaptiveHeightHorizontalPager(
                 state = tabPagerState,
-                modifier = Modifier.fillMaxWidth().heightIn(min = tabPagesMinHeight),
-                verticalAlignment = Alignment.Top,
-                beyondViewportPageCount = 1,
+                modifier = Modifier.fillMaxWidth(),
+                minHeight = tabPagesMinHeight,
             ) { page ->
                 when (AppleMusicSettingsTab.entries[page]) {
                     AppleMusicSettingsTab.Lyrics -> Column {

@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +37,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.focus.focusProperties
 import androidx.core.content.edit
@@ -93,6 +95,7 @@ fun HyperIslandAlbumCoverWhitelistPage() {
         title = stringResource(R.string.title_island_album_cover_app_whitelist),
         enabledPackages = enabledPackages,
         onCheckedChange = ::updateAppEnabled,
+        notice = stringResource(R.string.notice_island_album_cover_whitelist),
     )
 }
 
@@ -105,6 +108,10 @@ internal fun InstalledAppSelectionPage(
     includeNonLauncherApps: Boolean = false,
     /** 已在别处单独外显的包：不出现在本页列表里，其开关状态不受影响。 */
     excludedPackages: Set<String> = emptySet(),
+    bottomOverlayHeight: Dp = 0.dp,
+    bottomOverlay: (@Composable BoxScope.() -> Unit)? = null,
+    /** 页面顶部的一句说明；为 null 时不显示。 */
+    notice: String? = null,
 ) {
     val context = LocalContext.current
     val installedAppsPermission = remember(context) {
@@ -160,7 +167,14 @@ internal fun InstalledAppSelectionPage(
     val enabledApps = filteredApps.filter { it.app.packageName in enabledPackages }
     val disabledApps = filteredApps.filter { it.app.packageName !in enabledPackages }
 
-    XposedLyricSettingPage(title = title) {
+    XposedLyricSettingPage(
+        title = title,
+        bottomOverlayHeight = bottomOverlayHeight,
+        bottomOverlay = bottomOverlay,
+    ) {
+        if (notice != null) {
+            item(key = "notice") { SmallTitle(text = notice) }
+        }
         item(key = "search") {
             AppSearchField(
                 query = searchQuery,

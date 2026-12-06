@@ -32,6 +32,26 @@ class ModuleUpdatePrefs(private val prefs: SharedPreferences) {
             prefs.edit { putInt(KEY_INTERVAL_HOURS, value) }
         }
 
+    /** 是否选中下拉末尾的「自定义」；未存过该键时按当前间隔是否不在预设里推导（兼容老版本升级）。 */
+    var customIntervalMode: Boolean
+        get() = if (prefs.contains(KEY_CUSTOM_INTERVAL_MODE)) {
+            prefs.getBoolean(KEY_CUSTOM_INTERVAL_MODE, false)
+        } else {
+            intervalHours !in INTERVAL_CHOICES
+        }
+        set(value) = prefs.edit { putBoolean(KEY_CUSTOM_INTERVAL_MODE, value) }
+
+    /** 记住上次保存的自定义间隔小时数（1–720），切回预设再切回「自定义」时直接复用。 */
+    var customIntervalHours: Int
+        get() = prefs.getInt(KEY_CUSTOM_INTERVAL_HOURS, 0)
+            .takeIf(CustomUpdateInterval::isValid)
+            ?: intervalHours.takeIf { it !in INTERVAL_CHOICES }
+            ?: DEFAULT_INTERVAL_HOURS
+        set(value) {
+            require(CustomUpdateInterval.isValid(value)) { "不支持的更新频率: $value" }
+            prefs.edit { putInt(KEY_CUSTOM_INTERVAL_HOURS, value) }
+        }
+
     /** 用户的「Debug 调试包」开关；Canary 通道不看它，固定是 Debug。 */
     var debugPreferred: Boolean
         get() = prefs.getBoolean(KEY_DEBUG, false)
@@ -61,6 +81,8 @@ class ModuleUpdatePrefs(private val prefs: SharedPreferences) {
         const val PREF_NAME = "module_update"
         private const val KEY_CHANNEL = "channel"
         private const val KEY_INTERVAL_HOURS = "interval_hours"
+        private const val KEY_CUSTOM_INTERVAL_MODE = "custom_interval_mode"
+        private const val KEY_CUSTOM_INTERVAL_HOURS = "custom_interval_hours"
         private const val KEY_DEBUG = "debug_variant"
         private const val KEY_LAST_CHECK = "last_check_ms"
         private const val KEY_PENDING_VERSION = "pending_version_code"

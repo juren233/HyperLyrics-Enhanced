@@ -43,7 +43,8 @@ internal object IslandFullIslandWidthPolicy {
     /**
      * Only shrink an already limited native result; preserve cutout, floor and centering.
      * [fixedOverride] replaces the native middle width (0 when the gapless seam removes the
-     * cutout spacer); the freed width becomes side capacity, symmetric on a phone.
+     * cutout spacer); the freed width becomes side capacity up to each side's measured area
+     * ceiling ([maxLeft], [maxRight]), symmetric on a phone.
      */
     fun shrink(
         original: Geometry,
@@ -53,6 +54,8 @@ internal object IslandFullIslandWidthPolicy {
         minWidth: Int,
         pad: Boolean,
         fixedOverride: Int? = null,
+        maxLeft: Int? = null,
+        maxRight: Int? = null,
     ): Geometry {
         val nativeFixed = original.width - original.left - original.right
         if (nativeFixed < 0 || original.left < 0 || original.right < 0 || screenWidth <= 0) return original
@@ -60,13 +63,16 @@ internal object IslandFullIslandWidthPolicy {
         if (!pad && original.left != original.right) return original
         val fixed = (fixedOverride ?: nativeFixed).coerceIn(0, nativeFixed)
         val freed = nativeFixed - fixed
-        val capLeft = if (pad) original.left + freed / 2 else (original.width - fixed) / 2
-        val capRight = if (pad) original.right + freed - freed / 2 else capLeft
+        val nativeCapLeft = if (pad) original.left + freed / 2 else (original.width - fixed) / 2
+        val nativeCapRight = if (pad) original.right + freed - freed / 2 else nativeCapLeft
+        val capLeft = maxLeft?.let { minOf(nativeCapLeft, it.coerceAtLeast(0)) } ?: nativeCapLeft
+        val capRight = maxRight?.let { minOf(nativeCapRight, it.coerceAtLeast(0)) } ?: nativeCapRight
         var left = leftDemand.coerceIn(0, capLeft)
         var right = rightDemand.coerceIn(0, capRight)
         if (!pad) {
             val floorSide = ((minWidth - fixed).coerceAtLeast(0) + 1) / 2
-            val side = maxOf(left, right, floorSide).coerceAtMost(capLeft)
+            val sideCap = maxOf(minOf(capLeft, capRight), floorSide).coerceAtMost(nativeCapLeft)
+            val side = maxOf(left, right, floorSide).coerceAtMost(sideCap)
             left = side
             right = side
         } else {
@@ -74,10 +80,19 @@ internal object IslandFullIslandWidthPolicy {
             val addLeft = minOf(missing, capLeft - left)
             left += addLeft
             missing -= addLeft
-            right += minOf(missing, capRight - right)
+            val addRight = minOf(missing, capRight - right)
+            right += addRight
+            missing -= addRight
+            if (missing > 0) {
+                val extraLeft = minOf(missing, nativeCapLeft - left)
+                left += extraLeft
+                missing -= extraLeft
+                right += minOf(missing, nativeCapRight - right)
+            }
         }
         val width = fixed + left + right
-        if (width >= original.width) return original
+        if (width > original.width) return original
+        if (width == original.width && left == original.left && right == original.right) return original
         return Geometry(width, left, right, (screenWidth - width) / 2)
     }
 }

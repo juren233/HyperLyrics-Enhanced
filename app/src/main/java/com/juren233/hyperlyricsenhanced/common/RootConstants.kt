@@ -137,6 +137,8 @@ object RootConstants {
 
     /** 打开 App 时的检查节流间隔（小时）。0=不开启，24=仅后台 24 小时周期。 */
     const val KEY_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS = "key_provider_auto_update_interval_hours"
+    const val KEY_PROVIDER_AUTO_UPDATE_CUSTOM_MODE = "key_provider_auto_update_custom_mode"
+    const val KEY_PROVIDER_AUTO_UPDATE_CUSTOM_HOURS = "key_provider_auto_update_custom_hours"
     const val DEFAULT_PROVIDER_AUTO_UPDATE_INTERVAL_HOURS = 6
 
     /** 已废弃的布尔开关，仅用于一次性迁移到间隔偏好。 */
@@ -750,6 +752,7 @@ object RootConstants {
     const val ISLAND_PROGRESS_STYLE_LEFT_BIDIRECTIONAL = 4
     const val ISLAND_PROGRESS_STYLE_TOP_BIDIRECTIONAL = 5
     const val ISLAND_PROGRESS_STYLE_BOTTOM_BIDIRECTIONAL = 6
+    const val ISLAND_PROGRESS_STYLE_RIGHT_BIDIRECTIONAL = 7
     const val DEFAULT_HOOK_ISLAND_PROGRESS_STYLE = ISLAND_PROGRESS_STYLE_TOP_CLOCKWISE
     const val DEFAULT_HOOK_WORD_MOTION_ENABLED = false
     const val DEFAULT_HOOK_WORD_MOTION_CJK_LIFT = 0.05f

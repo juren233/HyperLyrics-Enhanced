@@ -30,13 +30,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -170,6 +173,278 @@ object StatusGlyphs {
     }
 }
 
+/** 24dp 圆形状态/提示图标与日志分析页 `StatusGlyph` 共用的比例参数。 */
+internal object StatusGlyphDefaults {
+    val DefaultSize = 24.dp
+    val TitleSpacing = 10.dp
+    const val SoftFillAlpha = 0.16f
+    const val StrokeRatio = 0.2f
+    const val FilledStrokeRatio = 0.17f
+    const val DotRadiusRatio = 0.62f
+}
+
+/**
+ * 圆形/自定义底形的状态小图标画布：统一计算浅底填充、符号着墨与线宽比例。
+ */
+@Composable
+internal fun StatusGlyphCanvas(
+    tone: Color,
+    ink: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = StatusGlyphDefaults.DefaultSize,
+    filled: Boolean = false,
+    drawBackground: DrawScope.(radius: Float, fill: Color) -> Unit = { radius, fill ->
+        drawCircle(color = fill, radius = radius)
+    },
+    drawSymbol: DrawScope.(radius: Float, ink: Color, stroke: Float) -> Unit,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val r = this.size.minDimension / 2f
+        val fill = if (filled) tone else tone.copy(alpha = StatusGlyphDefaults.SoftFillAlpha)
+        val symbolInk = if (filled) Color.White else ink
+        val stroke = r * if (filled) StatusGlyphDefaults.FilledStrokeRatio else StatusGlyphDefaults.StrokeRatio
+        drawBackground(r, fill)
+        drawSymbol(r, symbolInk, stroke)
+    }
+}
+
+/** 与日志分析页 `StatusGlyph` 同款圆形底色与比例的问号图标。 */
+@Composable
+internal fun CircularQuestionGlyph(
+    modifier: Modifier = Modifier,
+    tone: HeroTone = HeroTone.Accent,
+    size: Dp = StatusGlyphDefaults.DefaultSize,
+) {
+    val palette = heroPalette(tone)
+    StatusGlyphCanvas(
+        tone = palette.content,
+        ink = palette.glyphInk,
+        size = size,
+        modifier = modifier,
+    ) { r, ink, stroke ->
+        val hook = Path().apply {
+            moveTo(r * 0.70f, r * 0.78f)
+            cubicTo(
+                r * 0.70f, r * 0.45f,
+                r * 1.30f, r * 0.45f,
+                r * 1.30f, r * 0.78f,
+            )
+            cubicTo(
+                r * 1.30f, r * 0.99f,
+                r, r * 0.98f,
+                r, r * 1.13f,
+            )
+        }
+        drawPath(
+            path = hook,
+            color = ink,
+            style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawCircle(
+            color = ink,
+            radius = stroke * StatusGlyphDefaults.DotRadiusRatio,
+            center = Offset(r, r * 1.46f),
+        )
+    }
+}
+
+/**
+ * 发亮灯泡的几何定义（单一来源），坐标按 24×24 的格子给出，绘制时再缩放到实际尺寸（与 [roundedTrianglePath] 同一做法）。
+ * 造型取自 MDI「lightbulb-on」的版式（泡头、外圈五芒、一格灯头）与 Remix「lightbulb-flash」的泡内闪电，做成双色：
+ * 泡体只画浅底不描边，闪电、光芒、灯头用实色。
+ */
+internal object LightbulbGlyphGeometry {
+    /** 泡头圆心 (12, [HeadCenterY])、半径 [HeadRadius]；从左右 ±30° 处收成颈，颈底 y = [NeckBottomY]、半宽 [NeckHalfWidth]。 */
+    const val HeadCenterY = 11.4f
+    const val HeadRadius = 6.6f
+    const val NeckBottomY = 18.6f
+    const val NeckHalfWidth = 2.8f
+
+    /** Remix 闪电原稿顶点（24 格），以 (12, 11) 为原点缩放 [BoltScale] 后移到 (12, [BoltCenterY])。 */
+    val BoltPoints = listOf(
+        Offset(13f, 6f), Offset(8.5f, 12.0048f), Offset(11f, 12.0048f),
+        Offset(11f, 16.0048f), Offset(15.5f, 10.0048f), Offset(13f, 10.0048f),
+    )
+    const val BoltScale = 0.78f
+    const val BoltCenterY = 12f
+    /** 闪电填充外再描一圈同色细边，把尖角收圆。 */
+    const val BoltCornerStroke = 0.7f
+
+    /** 五道光芒：以泡头圆心为中心，沿 [RayAnglesDegrees] 方向从 [RayInnerRadius] 画到 [RayOuterRadius]（线宽同家族 r×0.2）。 */
+    val RayAnglesDegrees = floatArrayOf(-90f, -135f, -45f, 180f, 0f)
+    const val RayInnerRadius = 9.4f
+    const val RayOuterRadius = 10.2f
+
+    /** 一格灯头：上边平（两角 [BaseTopCorner] 小圆角）、下边大圆角，顶边 y = [BaseTopY]。 */
+    const val BaseTopY = 20f
+    const val BaseHalfWidth = 2.6f
+    const val BaseHeight = 3f
+    const val BaseTopCorner = 0.5f
+    const val BaseBottomCornerRatio = 0.62f
+}
+
+/** 发亮灯泡的泡体浅底轮廓（梨形），按 24×24 格子缩放到 [side]。 */
+internal fun lightbulbBodyPath(side: Float): Path {
+    val u = side / 24f
+    val g = LightbulbGlyphGeometry
+    val cx = 12f
+    val shoulderX = g.HeadRadius * 0.8660254f
+    val shoulderY = g.HeadCenterY + g.HeadRadius * 0.5f
+    val leftX = cx - shoulderX
+    val rightX = cx + shoulderX
+    val neckLeftX = cx - g.NeckHalfWidth
+    val neckRightX = cx + g.NeckHalfWidth
+    val k = (g.NeckBottomY - shoulderY) * 0.55f
+    val inset = g.HeadRadius * 0.08f
+    return Path().apply {
+        moveTo(leftX * u, shoulderY * u)
+        arcTo(
+            rect = Rect(
+                left = (cx - g.HeadRadius) * u,
+                top = (g.HeadCenterY - g.HeadRadius) * u,
+                right = (cx + g.HeadRadius) * u,
+                bottom = (g.HeadCenterY + g.HeadRadius) * u,
+            ),
+            startAngleDegrees = 150f,
+            sweepAngleDegrees = 240f,
+            forceMoveTo = false,
+        )
+        cubicTo(
+            (rightX - inset) * u, (shoulderY + k * 0.7f) * u,
+            neckRightX * u, (g.NeckBottomY - k * 0.6f) * u,
+            neckRightX * u, g.NeckBottomY * u,
+        )
+        lineTo(neckLeftX * u, g.NeckBottomY * u)
+        cubicTo(
+            neckLeftX * u, (g.NeckBottomY - k * 0.6f) * u,
+            (leftX + inset) * u, (shoulderY + k * 0.7f) * u,
+            leftX * u, shoulderY * u,
+        )
+        close()
+    }
+}
+
+/**
+ * 发亮灯泡提示小图标：与 [WarningStatusGlyph] 同一套做法，底形就是图标本身（梨形泡体浅底，主题色 16%），
+ * 泡内实色闪电、外圈五道实色光芒、下方一格实色灯头；线宽与问号、感叹号相同（r×0.2）。几何见 [LightbulbGlyphGeometry]。
+ */
+@Composable
+internal fun LightbulbStatusGlyph(
+    modifier: Modifier = Modifier,
+    tone: HeroTone = HeroTone.Accent,
+    size: Dp = StatusGlyphDefaults.DefaultSize,
+) {
+    val palette = heroPalette(tone)
+    StatusGlyphCanvas(
+        tone = palette.content,
+        ink = palette.glyphInk,
+        size = size,
+        modifier = modifier,
+        drawBackground = { r, fill -> drawPath(lightbulbBodyPath(r * 2f), fill) },
+    ) { r, ink, stroke ->
+        val g = LightbulbGlyphGeometry
+        val u = r / 12f
+        val cx = 12f
+
+        val bolt = Path().apply {
+            g.BoltPoints.forEachIndexed { index, p ->
+                val x = (cx + (p.x - 12f) * g.BoltScale) * u
+                val y = (g.BoltCenterY + (p.y - 11f) * g.BoltScale) * u
+                if (index == 0) moveTo(x, y) else lineTo(x, y)
+            }
+            close()
+        }
+        drawPath(bolt, ink)
+        drawPath(bolt, ink, style = Stroke(width = g.BoltCornerStroke * u, join = StrokeJoin.Round))
+
+        g.RayAnglesDegrees.forEach { degrees ->
+            val radians = Math.toRadians(degrees.toDouble())
+            val dx = kotlin.math.cos(radians).toFloat()
+            val dy = kotlin.math.sin(radians).toFloat()
+            drawLine(
+                color = ink,
+                start = Offset((cx + g.RayInnerRadius * dx) * u, (g.HeadCenterY + g.RayInnerRadius * dy) * u),
+                end = Offset((cx + g.RayOuterRadius * dx) * u, (g.HeadCenterY + g.RayOuterRadius * dy) * u),
+                strokeWidth = stroke,
+                cap = StrokeCap.Round,
+            )
+        }
+
+        val left = cx - g.BaseHalfWidth
+        val right = cx + g.BaseHalfWidth
+        val top = g.BaseTopY
+        val bottom = g.BaseTopY + g.BaseHeight
+        val c = g.BaseTopCorner
+        val br = minOf(g.BaseHeight, g.BaseHalfWidth) * g.BaseBottomCornerRatio
+        val base = Path().apply {
+            moveTo(left * u, (top + c) * u)
+            quadraticTo(left * u, top * u, (left + c) * u, top * u)
+            lineTo((right - c) * u, top * u)
+            quadraticTo(right * u, top * u, right * u, (top + c) * u)
+            lineTo(right * u, (bottom - br) * u)
+            arcTo(Rect((right - 2 * br) * u, (bottom - 2 * br) * u, right * u, bottom * u), 0f, 90f, false)
+            lineTo((left + br) * u, bottom * u)
+            arcTo(Rect(left * u, (bottom - 2 * br) * u, (left + 2 * br) * u, bottom * u), 90f, 90f, false)
+            close()
+        }
+        drawPath(base, ink)
+    }
+}
+
+private const val WarningTriangleCorner = 5.5f
+
+/**
+ * 圆润三角形底形，坐标按 24×24 的格子给出再缩放到 [side]：顶点 (12,-2.6)、(26.4,22.6)、(-2.4,22.6)，
+ * 三个角都用二次曲线圆过去（每个角从顶点沿两条边各退 [WarningTriangleCorner] 个单位）。
+ * 三角形比同格子的圆显小，所以三个尖角伸出格子一点（圆角后实际范围约 x -0.6..24.6、y -0.2..22.6），
+ * 墨迹面积约为圆的 78%，重心比圆心略低，与旁边的圆形图标看起来一样大、一样高；画布不裁剪，伸出部分照常画出。
+ */
+internal fun roundedTrianglePath(side: Float): Path {
+    val u = side / 24f
+    val pts = listOf(Offset(12f, -2.6f), Offset(26.4f, 22.6f), Offset(-2.4f, 22.6f))
+    fun toward(from: Offset, to: Offset, d: Float): Offset {
+        val v = to - from
+        return from + v * (d / v.getDistance())
+    }
+    return Path().apply {
+        pts.indices.forEach { i ->
+            val prev = pts[(i + 2) % 3]
+            val cur = pts[i]
+            val next = pts[(i + 1) % 3]
+            val a = toward(cur, prev, WarningTriangleCorner)
+            val b = toward(cur, next, WarningTriangleCorner)
+            if (i == 0) moveTo(a.x * u, a.y * u) else lineTo(a.x * u, a.y * u)
+            quadraticTo(cur.x * u, cur.y * u, b.x * u, b.y * u)
+        }
+        close()
+    }
+}
+
+/** 与日志分析页 `StatusGlyph(WARNING)` 共用的圆润三角形警告小图标（单一来源）。 */
+@Composable
+internal fun WarningStatusGlyph(
+    modifier: Modifier = Modifier,
+    size: Dp = StatusGlyphDefaults.DefaultSize,
+    filled: Boolean = false,
+    tone: Color? = null,
+    ink: Color? = null,
+) {
+    val palette = if (tone == null || ink == null) heroPalette(HeroTone.Warning) else null
+    StatusGlyphCanvas(
+        tone = tone ?: palette!!.content,
+        ink = ink ?: palette!!.glyphInk,
+        size = size,
+        filled = filled,
+        modifier = modifier,
+        drawBackground = { r, fill -> drawPath(roundedTrianglePath(r * 2f), fill) },
+    ) { r, symbolInk, stroke ->
+        val dotRadius = stroke * StatusGlyphDefaults.DotRadiusRatio
+        // 感叹号在三角形里视觉居中：圆点底部到底边的距离，与竖线顶端到两条斜边的距离相等（都约 4.3 个单位）。
+        drawLine(symbolInk, Offset(r, r * 0.62f), Offset(r, r * 1.09f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawCircle(symbolInk, radius = dotRadius, center = Offset(r, r * 1.4f))
+    }
+}
+
 /**
  * 信息提示卡片：浅色底 + 图标 + 文字。[emphasized] 时文字加大加粗，与 [WarningNoticeCard] 同字号。
  * 配色与大磁贴、主页头卡同一套主题色（[HeroTone.Accent]）：底色取浅色底，图标与文字都用该色调的文字色。
@@ -182,7 +457,40 @@ fun NoticeCard(
     emphasized: Boolean = false,
 ) {
     val colors = noticeCardColors()
-    NoticeCardLayout(text, icon, colors.container, colors.icon, colors.text, emphasized, modifier)
+    NoticeCardLayout(
+        text = text,
+        container = colors.container,
+        textColor = colors.text,
+        emphasized = emphasized,
+        modifier = modifier,
+        leadingIcon = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.icon,
+                modifier = Modifier.size(22.dp),
+            )
+        },
+    )
+}
+
+/** 使用自定义左侧图标槽位的信息提示卡片，底色与文字配色与 [NoticeCard] 一致。 */
+@Composable
+fun NoticeCard(
+    text: String,
+    modifier: Modifier = Modifier,
+    emphasized: Boolean = false,
+    leadingIcon: @Composable () -> Unit,
+) {
+    val colors = noticeCardColors()
+    NoticeCardLayout(
+        text = text,
+        container = colors.container,
+        textColor = colors.text,
+        emphasized = emphasized,
+        modifier = modifier,
+        leadingIcon = leadingIcon,
+    )
 }
 
 /** [NoticeCard] 的三种颜色：底色、图标色、文字色。 */
@@ -195,8 +503,8 @@ internal fun noticeCardColors(): NoticeCardColors {
 }
 
 /**
- * 警告横幅：与 [NoticeCard] 同一布局，配色取头卡的 [HeroTone.Warning] 浅色底，图标为 [StatusGlyphs.Warning]；
- * 图标与文字都用该色调的文字色，与已开启磁贴的文字配色方式一致；文字加大加粗（与头卡副标题同字号）。
+ * 警告横幅：与 [NoticeCard] 同一布局，配色取头卡的 [HeroTone.Warning] 浅色底，图标为与日志分析页统一的 [WarningStatusGlyph]；
+ * 文字用该色调的文字色，与已开启磁贴的文字配色方式一致；文字加大加粗（与头卡副标题同字号）。
  */
 @Composable
 fun WarningNoticeCard(
@@ -204,32 +512,38 @@ fun WarningNoticeCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = heroPalette(HeroTone.Warning)
-    NoticeCardLayout(text, StatusGlyphs.Warning, palette.container, palette.content, palette.content, emphasized = true, modifier = modifier)
+    NoticeCardLayout(
+        text = text,
+        container = palette.container,
+        textColor = palette.content,
+        emphasized = true,
+        modifier = modifier,
+        leadingIcon = {
+            WarningStatusGlyph(
+                tone = palette.content,
+                ink = palette.glyphInk,
+            )
+        },
+    )
 }
 
 @Composable
 private fun NoticeCardLayout(
     text: String,
-    icon: ImageVector,
     container: Color,
-    iconTint: Color,
     textColor: Color,
     emphasized: Boolean,
     modifier: Modifier,
+    leadingIcon: @Composable () -> Unit,
 ) {
     Card(modifier = modifier, colors = CardDefaults.defaultColors(color = container)) {
         Row(
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier
-                    .padding(end = 12.dp)
-                    .size(22.dp),
-            )
+            Box(modifier = Modifier.padding(end = 12.dp)) {
+                leadingIcon()
+            }
             Text(
                 text = text,
                 fontSize = if (emphasized) 14.sp else 13.sp,

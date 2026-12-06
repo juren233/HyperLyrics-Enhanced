@@ -97,10 +97,13 @@ internal object RealIslandHooker {
                     return@runCatching
                 }
 
-                if (IslandLyricTextInjector.injectSlots(contentView, reconfigureExisting = false)) {
+                val injected = IslandLyricTextInjector.injectSlots(contentView, reconfigureExisting = false)
+                val gapBefore = IslandGaplessSeam.isActive(contentView)
+                IslandLyricTextInjector.refreshCurrentContent(contentView)
+                val gapChanged = IslandGaplessSeam.isActive(contentView) != gapBefore
+                if (injected || gapChanged) {
                     IslandViewHelper.triggerSystemRelayout(contentView)
                 }
-                IslandLyricTextInjector.refreshCurrentContent(contentView)
 
                 IslandHostFacade.injectHostGlow(contentView, data, prefs)
             }.onFailure { e ->

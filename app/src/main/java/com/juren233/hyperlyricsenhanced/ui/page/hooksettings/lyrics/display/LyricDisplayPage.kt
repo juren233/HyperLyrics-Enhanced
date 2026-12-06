@@ -1,6 +1,8 @@
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.display
 
 import com.juren233.hyperlyricsenhanced.common.FloatPreferences
+import android.content.SharedPreferences
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -43,6 +45,40 @@ internal fun resolveFontColorMode(
     else -> FONT_COLOR_MODE_COVER
 }
 
+/** 由偏好解析当前文字颜色模式；子页与「歌词」标签摘要共用。 */
+internal fun readFontColorMode(prefs: SharedPreferences): Int = resolveFontColorMode(
+    statusBarEnabled = prefs.getBoolean(
+        RootConstants.KEY_HOOK_STATUS_BAR_TEXT_COLOR,
+        RootConstants.DEFAULT_HOOK_STATUS_BAR_TEXT_COLOR,
+    ),
+    customEnabled = prefs.getBoolean(
+        RootConstants.KEY_HOOK_CUSTOM_TEXT_COLOR_ENABLED,
+        RootConstants.DEFAULT_HOOK_CUSTOM_TEXT_COLOR_ENABLED,
+    ),
+    monetEnabled = prefs.getBoolean(
+        RootConstants.KEY_HOOK_MONET_TEXT_COLOR,
+        RootConstants.DEFAULT_HOOK_MONET_TEXT_COLOR,
+    ),
+    coverEnabled = prefs.getBoolean(
+        RootConstants.KEY_HOOK_EXTRACT_COVER_TEXT_COLOR,
+        RootConstants.DEFAULT_HOOK_EXTRACT_COVER_TEXT_COLOR,
+    ),
+    coverGradient = prefs.getBoolean(
+        RootConstants.KEY_HOOK_EXTRACT_COVER_TEXT_GRADIENT,
+        RootConstants.DEFAULT_HOOK_EXTRACT_COVER_TEXT_GRADIENT,
+    ),
+)
+
+@StringRes
+internal fun fontColorModeLabelRes(mode: Int): Int = when (mode) {
+    FONT_COLOR_MODE_MONET -> R.string.option_font_color_monet
+    FONT_COLOR_MODE_COVER -> R.string.option_font_color_cover
+    FONT_COLOR_MODE_COVER_GRADIENT -> R.string.option_font_color_cover_gradient
+    FONT_COLOR_MODE_STATUS_BAR -> R.string.option_font_color_status_bar
+    FONT_COLOR_MODE_CUSTOM -> R.string.option_font_color_custom
+    else -> R.string.option_font_color_default
+}
+
 @Composable
 fun LyricDisplayPage() {
     val prefs = rememberHookPrefs()
@@ -81,23 +117,7 @@ fun LyricDisplayPage() {
             RootConstants.DEFAULT_HOOK_STATUS_BAR_TEXT_COLOR,
         ))
     }
-    var fontColorMode by remember {
-        mutableIntStateOf(
-            resolveFontColorMode(
-                statusBarEnabled = statusBarFontColorEnabled,
-                customEnabled = customFontColorEnabled,
-                monetEnabled = monetFontColorEnabled,
-                coverEnabled = prefs.getBoolean(
-                    RootConstants.KEY_HOOK_EXTRACT_COVER_TEXT_COLOR,
-                    RootConstants.DEFAULT_HOOK_EXTRACT_COVER_TEXT_COLOR
-                ),
-                coverGradient = prefs.getBoolean(
-                    RootConstants.KEY_HOOK_EXTRACT_COVER_TEXT_GRADIENT,
-                    RootConstants.DEFAULT_HOOK_EXTRACT_COVER_TEXT_GRADIENT
-                ),
-            )
-        )
-    }
+    var fontColorMode by remember { mutableIntStateOf(readFontColorMode(prefs)) }
     var customFontPath by remember { mutableStateOf(prefs.getString(RootConstants.KEY_HOOK_CUSTOM_FONT_PATH, null) ?: "") }
     var narrowLatinFont by remember {
         mutableStateOf(
@@ -239,7 +259,22 @@ fun LyricDisplayPage() {
         }
     )
 
-    XposedLyricSettingPage(title = stringResource(id = R.string.title_text)) {
+    XposedLyricSettingPage(
+        title = stringResource(id = R.string.title_text),
+        topBarBottomContent = {
+            LyricDisplayPreview(
+                textSize = textSize,
+                textSizeRatio = textSizeRatio,
+                fontColorMode = fontColorMode,
+                customFontColor = customFontColor,
+                customFontPath = customFontPath,
+                fontWeight = fontWeight,
+                fontWeightMode = fontWeightMode,
+                fontItalic = fontItalic,
+                narrowLatinFont = narrowLatinFont,
+            )
+        },
+    ) {
         lyricDisplaySections(
             textSize = textSize,
             onTextSizeClick = { showTextSizeDialog = true },

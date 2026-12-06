@@ -10,6 +10,7 @@ import android.graphics.PathMeasure
 import android.graphics.RectF
 import android.graphics.Shader
 import android.view.View
+import com.juren233.hyperlyricsenhanced.common.IslandSystemColors
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.SystemUiEnhancementGate
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
@@ -327,6 +328,9 @@ internal object IslandProgressGlowHooker {
                 RootConstants.ISLAND_PROGRESS_STYLE_BOTTOM_BIDIRECTIONAL -> {
                     appendBidirectionalSegment(BOTTOM_START_FRACTION, fraction)
                 }
+                RootConstants.ISLAND_PROGRESS_STYLE_RIGHT_BIDIRECTIONAL -> {
+                    appendBidirectionalSegment(RIGHT_START_FRACTION, fraction)
+                }
                 else -> {
                     appendWrappedSegment(
                         startDistance = trackLength * startFraction(style),
@@ -435,7 +439,7 @@ internal object IslandProgressGlowHooker {
 
         private fun startFraction(style: Int): Float {
             return when (style) {
-                RootConstants.ISLAND_PROGRESS_STYLE_RIGHT_CLOCKWISE -> 0.25f
+                RootConstants.ISLAND_PROGRESS_STYLE_RIGHT_CLOCKWISE -> RIGHT_START_FRACTION
                 RootConstants.ISLAND_PROGRESS_STYLE_BOTTOM_CLOCKWISE -> 0.5f
                 RootConstants.ISLAND_PROGRESS_STYLE_LEFT_CLOCKWISE -> LEFT_START_FRACTION
                 else -> 0f
@@ -443,11 +447,12 @@ internal object IslandProgressGlowHooker {
         }
     }
 
-    private const val DEFAULT_PROGRESS_COLOR = 0xFF5B8CFF.toInt()
+    private const val DEFAULT_PROGRESS_COLOR = IslandSystemColors.PROGRESS_BLUE
     private const val DEFAULT_TRACK_COLOR = 0x66757575
     private const val PROGRESS_ALPHA = 255
     private const val STROKE_WIDTH_RATIO = 1f
     private const val TOP_START_FRACTION = 0f
+    private const val RIGHT_START_FRACTION = 0.25f
     private const val BOTTOM_START_FRACTION = 0.5f
     private const val LEFT_START_FRACTION = 0.75f
     private const val EDGE_OVERLAP_PX = 0.5f
