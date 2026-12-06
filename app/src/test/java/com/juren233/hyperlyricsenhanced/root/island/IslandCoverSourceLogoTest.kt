@@ -25,7 +25,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/** 超级岛封面「来源标识」的取图顺序、染色规则，以及歌词换色后已显示的 logo 跟着换色。 */
+/** 超级岛封面「应用 logo」的取图顺序、染色规则，以及歌词换色后已显示的 logo 跟着换色。 */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37])
 class IslandCoverSourceLogoTest {
@@ -82,7 +82,7 @@ class IslandCoverSourceLogoTest {
 
     /**
      * 字体颜色选「跟随状态栏颜色」时，状态栏反色只走换色路径（不整套重建歌词样式）；
-     * 封面位的来源标识必须在同一时机跟着换成新颜色。
+     * 封面位的应用 logo 必须在同一时机跟着换成新颜色。
      */
     @Test
     fun statusBarRecolorRetintsShownLogoAtTheSameTime() {

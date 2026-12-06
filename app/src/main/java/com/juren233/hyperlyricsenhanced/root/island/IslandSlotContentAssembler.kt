@@ -346,7 +346,7 @@ internal object IslandSlotContentAssembler {
         lastStyleSignatures.remove(view)
     }
 
-    /** 记下视图当前生效的歌词样式，封面位「来源标识」的颜色跟着歌词主色走。 */
+    /** 记下视图当前生效的歌词样式，封面位「应用 logo」的颜色跟着歌词主色走。 */
     internal fun recordAppliedStyle(view: View, style: LyricViewStyle) {
         synchronized(lastAppliedStyles) { lastAppliedStyles[view] = style }
         IslandCoverSourceLogo.onLyricPrimaryColors(style.primary.color)

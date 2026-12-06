@@ -916,7 +916,7 @@
     <string name="option_audio_cover_style_short_circle">圆形</string>
     <string name="option_audio_cover_style_short_rotating">旋转圆形</string>
     <string name="option_audio_cover_style_gradient">渐变封面</string>
-    <string name="option_audio_cover_style_source_logo">来源标识</string>
+    <string name="option_audio_cover_style_app_logo">应用 logo</string>
     <string name="title_island_progress_color">进度条颜色</string>
     <string name="option_island_progress_short_blue">系统蓝</string>
     <string name="option_island_progress_track_top_cw">上·顺时针</string>

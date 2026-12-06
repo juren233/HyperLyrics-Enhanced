@@ -193,13 +193,13 @@ class HyperIslandWorkspaceStateTest {
     }
 
     @Test
-    fun audioCoverStyle_sourceLogoIsStoredAndReadBack() {
+    fun audioCoverStyle_appLogoIsStoredAndReadBack() {
         val state = HyperIslandWorkspaceState(prefs)
-        state.updateAudioCoverStyle(RootConstants.ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO)
-        assertEquals(RootConstants.ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO, state.audioCoverStyle)
-        assertStored(mapOf(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE to RootConstants.ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO))
+        state.updateAudioCoverStyle(RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO)
+        assertEquals(RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO, state.audioCoverStyle)
+        assertStored(mapOf(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE to RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO))
         assertEquals(
-            RootConstants.ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO,
+            RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO,
             HyperIslandWorkspaceState(prefs).audioCoverStyle,
         )
     }

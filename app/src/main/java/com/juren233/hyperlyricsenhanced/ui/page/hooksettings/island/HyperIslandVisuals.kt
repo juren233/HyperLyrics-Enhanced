@@ -817,7 +817,7 @@ private const val SHAPE_INSET = 4.4f
 private const val SHAPE_SIDE = 15.2f
 private const val ROTATING_COVER_DURATION_MS = 20_000
 
-/** 封面样式图形：默认/圆形/旋转圆形使用小岛同款示例封面，渐变封面还原真机左圆角贴边并向右扩散透明渐隐（无黑底），应用图标用主题色浅底圆角方块加实心音符，来源标识只画不带底的单色音符。 */
+/** 封面样式图形：默认/圆形/旋转圆形使用小岛同款示例封面，渐变封面还原真机左圆角贴边并向右扩散透明渐隐（无黑底），应用图标用主题色浅底圆角方块加实心音符，应用 logo 只画不带底的单色音符。 */
 @Composable
 internal fun CoverStyleGlyph(
     style: Int,
@@ -871,7 +871,7 @@ internal fun CoverStyleGlyph(
         when (style) {
             RootConstants.ISLAND_ALBUM_COVER_STYLE_CIRCLE -> drawSampleCover(squareBounds, circle = true)
             RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_ICON -> drawAppIcon(color, note, u)
-            RootConstants.ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO -> drawSourceLogo(color, note, u)
+            RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO -> drawAppLogo(color, note, u)
             else -> drawSampleCover(squareBounds)
         }
     }
@@ -983,8 +983,8 @@ private const val MUSIC_NOTE_CENTER = 480f
 private const val MUSIC_NOTE_HEIGHT = 720f
 /** 音符在 24 单位格子里的高度。 */
 private const val APP_ICON_NOTE_SIZE = 13f
-/** 来源标识的音符与示例封面同高（15.2 单位），不带底时看起来与其他样式一样大。 */
-private const val SOURCE_LOGO_NOTE_SIZE = 15.2f
+/** 应用 logo 的音符与示例封面同高（15.2 单位），不带底时看起来与其他样式一样大。 */
+private const val APP_LOGO_NOTE_SIZE = 15.2f
 
 /** 「应用图标」：状态图标家族的双色画法，浅底与实色都取自同一个主题色。 */
 private fun DrawScope.drawAppIcon(color: Color, note: Path, u: Float) {
@@ -1004,9 +1004,9 @@ private fun DrawScope.drawAppIcon(color: Color, note: Path, u: Float) {
     }
 }
 
-/** 「来源标识」：去掉应用图标的浅底方块，只留单色音符，对应岛上按歌词颜色染色的提供方 logo。 */
-private fun DrawScope.drawSourceLogo(color: Color, note: Path, u: Float) {
-    val scale = SOURCE_LOGO_NOTE_SIZE / MUSIC_NOTE_HEIGHT * u
+/** 「应用 logo」：去掉应用图标的浅底方块，只留单色音符，对应岛上按歌词颜色染色的提供方 logo。 */
+private fun DrawScope.drawAppLogo(color: Color, note: Path, u: Float) {
+    val scale = APP_LOGO_NOTE_SIZE / MUSIC_NOTE_HEIGHT * u
     withTransform({
         translate(12f * u, 12f * u)
         scale(scale, scale, pivot = Offset.Zero)

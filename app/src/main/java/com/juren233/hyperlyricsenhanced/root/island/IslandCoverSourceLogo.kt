@@ -6,16 +6,24 @@
 
 package com.juren233.hyperlyricsenhanced.root.island
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PorterDuff
+import android.graphics.Rect
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.graphics.drawable.InsetDrawable
 import android.os.Handler
 import android.os.Looper
 import android.widget.ImageView
+import androidx.core.content.res.ResourcesCompat
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.scale
 import androidx.core.graphics.drawable.toDrawable
 import com.juren233.hyperlyricsenhanced.root.reload.SystemUiHookLifetime
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
@@ -24,16 +32,21 @@ import io.github.libxposed.api.XposedInterface.Hooker
 import io.github.libxposed.api.XposedModule
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
 /**
- * 超级岛封面样式「来源标识」：在封面位显示单色来源 logo，按岛上歌词主色染色。
+ * 超级岛封面样式「应用 logo」：在封面位显示单色应用 logo，按岛上歌词主色染色。
  *
  * 取图顺序：
  * 1. 词幕提供方随注册带来的 logo（只认当前活动提供方，且其播放器包名与岛上的包名一致）；
- * 2. 该应用媒体通知的小图标（系统媒体数据里的 appIcon，状态栏同款单色图标）；
- * 3. 都没有时返回 null，调用方保留原生封面。
+ * 2. 该应用媒体通知的小图标（系统媒体数据里的 appIcon），只在它是单色剪影时用；
+ * 3. 已知自带白色 logo 的应用（波点音乐、QQ 音乐简洁版）按资源名取它的白色 logo；
+ * 4. 桌面图标的单色层（主题图标用的那一层）；
+ * 5. 都没有时返回 null，调用方改为显示彩色应用图标、不染色。
  *
  * 提供方声明为彩色（colorful）的 logo 不染色，与词幕一致。
+ * 2～4 取到的图会先裁掉透明留白，图形本身撑满 logo 框，看起来与提供方 logo 一样大；
+ * 提供方 logo 按原图显示，不裁。
  */
 internal object IslandCoverSourceLogo {
     private const val TAG = "IslandSourceLogo"
@@ -43,7 +56,7 @@ internal object IslandCoverSourceLogo {
     /** logo 四周留白占槽位边长的比例：19dp 的图标槽位缩到约 14dp，与系统岛上单色小图标同尺寸。 */
     internal const val INSET_FRACTION = 0.13f
 
-    enum class Source { PROVIDER, NOTIFICATION, NONE }
+    enum class Source { PROVIDER, NOTIFICATION, WHITE_LOGO, LAUNCHER_MONOCHROME, NONE }
 
     data class Resolved(val drawable: Drawable, val colorful: Boolean, val source: Source)
 
@@ -57,6 +70,64 @@ internal object IslandCoverSourceLogo {
     private var providerLogo: ProviderLogoState? = null
 
     private val notificationIcons = ConcurrentHashMap<String, Icon>()
+
+    /**
+     * 按包名缓存的取图结果（已裁好留白）；系统换了通知小图标对象就重新取。
+     * bitmap 为 null 表示三种单色图都没有，调用方显示彩色应用图标。
+     */
+    private data class CachedLogo(val icon: Icon?, val bitmap: Bitmap?, val source: Source)
+
+    private val cachedLogos = ConcurrentHashMap<String, CachedLogo>()
+
+    /**
+     * 通知小图标是彩色应用图标、但安装包里自带白色 logo 的应用 → 资源名。
+     * 这些应用只在 ColorOS 上把白色 logo 设成通知小图标，其他系统用彩色图标。
+     */
+    private val KNOWN_WHITE_LOGOS = mapOf(
+        "cn.wenyu.bodian" to "notification_white_logo",
+        "com.tencent.freemusic" to "notification_white_logo",
+    )
+
+    /** 读取其他应用的图片资源；单测里替换成假数据。 */
+    internal interface AppDrawables {
+        /** 按资源名取该应用的 drawable，没有这个资源时返回 null。 */
+        fun named(context: Context, packageName: String, name: String): Drawable?
+
+        /** 该应用桌面图标的单色层，图标不是自适应图标或没有单色层时返回 null。 */
+        fun launcherMonochrome(context: Context, packageName: String): Drawable?
+    }
+
+    private object PackageManagerDrawables : AppDrawables {
+        /** 别的应用的资源没有 R 常量可用，只能按名字查。 */
+        @SuppressLint("DiscouragedApi")
+        override fun named(context: Context, packageName: String, name: String): Drawable? {
+            val res = context.packageManager.getResourcesForApplication(packageName)
+            val id = res.getIdentifier(name, "drawable", packageName)
+            if (id == 0) return null
+            return ResourcesCompat.getDrawable(res, id, null)
+        }
+
+        override fun launcherMonochrome(context: Context, packageName: String): Drawable? =
+            (context.packageManager.getApplicationIcon(packageName) as? AdaptiveIconDrawable)?.monochrome
+    }
+
+    @Volatile
+    internal var appDrawables: AppDrawables = PackageManagerDrawables
+
+    /** 单色剪影：看得见的像素里，同一种颜色至少占这么多。 */
+    private const val SILHOUETTE_DOMINANT_SHARE = 0.95f
+
+    /** 矢量通知小图标先画到至少这么大（px）再裁，裁完一般不用再放大；位图图标按原像素裁。 */
+    private const val RASTER_SIZE = 192
+
+    /**
+     * 裁完的图长边不足这么多 px 时放大到这个尺寸：封面位按图的固有尺寸算四周留白并取整，
+     * 图太小时取整误差会让 logo 忽大忽小。
+     */
+    private const val MIN_TRIMMED_SIZE = 96
+
+    /** 不透明度过半才算看得见的图形，抗锯齿留下的淡边不算进外框。 */
+    private const val VISIBLE_ALPHA = 0x80
 
     /** 当前岛上歌词的主色；跟随歌词样式（封面取色、莫奈、自定义、跟随状态栏）变化。 */
     @Volatile
@@ -112,7 +183,7 @@ internal object IslandCoverSourceLogo {
             module.hook(method).intercept(RecordNotificationIconHook())
         }
         if (methods.isEmpty()) {
-            HookLogger.w(TAG, "未找到媒体岛创建入口，来源标识只能用提供方 logo")
+            HookLogger.w(TAG, "未找到媒体岛创建入口，应用 logo 只能用提供方 logo")
         }
     }
 
@@ -125,7 +196,7 @@ internal object IslandCoverSourceLogo {
         }
     }
 
-    private fun record(mediaData: Any?) {
+    internal fun record(mediaData: Any?) {
         mediaData ?: return
         val packageName = readField(mediaData, "packageName") as? String ?: return
         val icon = readField(mediaData, "appIcon") as? Icon
@@ -165,11 +236,124 @@ internal object IslandCoverSourceLogo {
                 provider.colorful,
                 Source.PROVIDER,
             )
-            Source.NOTIFICATION -> icon!!.loadDrawable(context)?.let {
-                Resolved(it, colorful = false, source = Source.NOTIFICATION)
-            }
-            Source.NONE -> null
+            else -> packageName?.takeIf { it.isNotEmpty() }?.let { appLogo(context, it, icon) }
         }
+    }
+
+    /** 通知小图标（剪影）→ 已知白色 logo → 桌面图标单色层；都没有返回 null。 */
+    private fun appLogo(context: Context, packageName: String, icon: Icon?): Resolved? {
+        val cached = cachedLogos[packageName]?.takeIf { it.icon === icon }
+            ?: findAppLogo(context, packageName, icon).also { cachedLogos[packageName] = it }
+        val bitmap = cached.bitmap ?: return null
+        return Resolved(bitmap.toDrawable(context.resources), colorful = false, source = cached.source)
+    }
+
+    private fun findAppLogo(context: Context, packageName: String, icon: Icon?): CachedLogo {
+        val candidates = sequenceOf(
+            Source.NOTIFICATION to { icon?.loadDrawable(context) },
+            Source.WHITE_LOGO to {
+                KNOWN_WHITE_LOGOS[packageName]?.let { appDrawables.named(context, packageName, it) }
+            },
+            Source.LAUNCHER_MONOCHROME to { appDrawables.launcherMonochrome(context, packageName) },
+        )
+        for ((source, load) in candidates) {
+            val drawable = runCatching { load() }
+                .onFailure { HookLogger.w(TAG, "应用 logo 取图失败: pkg=$packageName, source=$source, $it") }
+                .getOrNull() ?: continue
+            val trimmed = runCatching { trimToVisible(drawable) }
+                .onFailure { HookLogger.w(TAG, "应用 logo 裁边失败: pkg=$packageName, source=$source, $it") }
+                .getOrNull() ?: continue
+            if (!isSilhouette(trimmed)) {
+                HookLogger.i(TAG, "应用 logo 不是单色剪影，跳过: pkg=$packageName, source=$source")
+                continue
+            }
+            return CachedLogo(icon, trimmed, source)
+        }
+        return CachedLogo(icon, null, Source.NONE)
+    }
+
+    private fun isSilhouette(bitmap: Bitmap): Boolean {
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        return isSilhouette(pixels)
+    }
+
+    /**
+     * 纯逻辑：看得见的像素（不透明度过半）里，最多的那种颜色占比够高才算单色剪影；
+     * 颜色按每通道 32 级分档，抗锯齿带来的细微色差算同一种。
+     */
+    internal fun isSilhouette(pixels: IntArray): Boolean {
+        val counts = HashMap<Int, Int>()
+        var visible = 0
+        for (pixel in pixels) {
+            if (pixel ushr 24 < VISIBLE_ALPHA) continue
+            visible++
+            val bucket = ((pixel shr 19) and 0x1F shl 10) or ((pixel shr 11) and 0x1F shl 5) or ((pixel shr 3) and 0x1F)
+            counts[bucket] = (counts[bucket] ?: 0) + 1
+        }
+        if (visible == 0) return false
+        val dominant = counts.values.max()
+        return dominant >= visible * SILHOUETTE_DOMINANT_SHARE
+    }
+
+    /**
+     * 把图标画成位图并裁到不透明像素的外框，去掉图标自带的四周留白。
+     * 整张透明时返回 null，调用方按原图显示。
+     */
+    internal fun trimToVisible(drawable: Drawable): Bitmap? {
+        val raster = (drawable as? BitmapDrawable)?.bitmap?.let {
+            if (it.config == Bitmap.Config.ARGB_8888) it else it.copy(Bitmap.Config.ARGB_8888, false)
+        } ?: rasterize(drawable)
+        val width = raster.width
+        val height = raster.height
+        val pixels = IntArray(width * height)
+        raster.getPixels(pixels, 0, width, 0, 0, width, height)
+        val bounds = visibleBounds(pixels, width, height) ?: return null
+        val trimmed = if (bounds.width() == width && bounds.height() == height) {
+            raster
+        } else {
+            Bitmap.createBitmap(raster, bounds.left, bounds.top, bounds.width(), bounds.height())
+        }
+        val longest = maxOf(trimmed.width, trimmed.height)
+        if (longest >= MIN_TRIMMED_SIZE) return trimmed
+        val scale = MIN_TRIMMED_SIZE.toFloat() / longest
+        return trimmed.scale(
+            maxOf(1, (trimmed.width * scale).roundToInt()),
+            maxOf(1, (trimmed.height * scale).roundToInt()),
+        )
+    }
+
+    private fun rasterize(drawable: Drawable): Bitmap {
+        val intrinsicW = drawable.intrinsicWidth.takeIf { it > 0 } ?: RASTER_SIZE
+        val intrinsicH = drawable.intrinsicHeight.takeIf { it > 0 } ?: RASTER_SIZE
+        val scale = maxOf(1f, RASTER_SIZE.toFloat() / maxOf(intrinsicW, intrinsicH))
+        val width = (intrinsicW * scale).toInt()
+        val height = (intrinsicH * scale).toInt()
+        val raster = createBitmap(width, height)
+        val copy = drawable.constantState?.newDrawable()?.mutate() ?: drawable
+        copy.setBounds(0, 0, width, height)
+        copy.draw(Canvas(raster))
+        return raster
+    }
+
+    /** 纯逻辑：看得见的像素（不透明度过半）的外框，right/bottom 不含；整张透明返回 null。 */
+    internal fun visibleBounds(pixels: IntArray, width: Int, height: Int): Rect? {
+        var left = width
+        var top = height
+        var right = -1
+        var bottom = -1
+        for (y in 0 until height) {
+            val row = y * width
+            for (x in 0 until width) {
+                if (pixels[row + x] ushr 24 < VISIBLE_ALPHA) continue
+                if (x < left) left = x
+                if (x > right) right = x
+                if (y < top) top = y
+                if (y > bottom) bottom = y
+            }
+        }
+        if (right < 0) return null
+        return Rect(left, top, right + 1, bottom + 1)
     }
 
     /** 把 logo 放进封面位视图并染色；视图被系统重新绑定时由样式钩子再次调用。 */
@@ -181,7 +365,7 @@ internal object IslandCoverSourceLogo {
         synchronized(trackedViews) { trackedViews[view] = resolved.colorful }
     }
 
-    /** 视图离开「来源标识」样式时调用，去掉染色并停止跟踪。 */
+    /** 视图离开「应用 logo」样式时调用，去掉染色并停止跟踪。 */
     fun release(view: ImageView?) {
         view ?: return
         val removed = synchronized(trackedViews) { trackedViews.remove(view) != null }
@@ -208,6 +392,7 @@ internal object IslandCoverSourceLogo {
         }
         views.forEach { it.clearColorFilter() }
         notificationIcons.clear()
+        cachedLogos.clear()
         providerLogo = null
         tintColor = Color.WHITE
     }

@@ -403,7 +403,7 @@ internal object IslandAlbumCoverStyleHooker {
         if (style != RootConstants.ISLAND_ALBUM_COVER_STYLE_GRADIENT) {
             restoreGradientCover(fixIcon)
         }
-        if (style != RootConstants.ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO) {
+        if (style != RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO) {
             IslandCoverSourceLogo.release(accessor.appIconField.get(holder) as? ImageView)
         }
 
@@ -416,8 +416,8 @@ internal object IslandAlbumCoverStyleHooker {
                 showAppIcon(accessor, holder, dynamicIslandData)
             }
 
-            RootConstants.ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO -> {
-                showSourceLogo(accessor, holder, dynamicIslandData, fixIcon)
+            RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO -> {
+                showAppLogo(accessor, holder, dynamicIslandData, fixIcon)
             }
 
             RootConstants.ISLAND_ALBUM_COVER_STYLE_ROTATING_CIRCLE -> {
@@ -476,18 +476,24 @@ internal object IslandAlbumCoverStyleHooker {
     }
 
     /**
-     * 「来源标识」：借系统「应用图标」的版式（隐藏封面、显示 appIcon 槽位），把槽位里的彩色桌面图标
-     * 换成单色来源 logo 并按歌词主色染色。拿不到 logo 时保留原生封面。
+     * 「应用 logo」：借系统「应用图标」的版式（隐藏封面、显示 appIcon 槽位），把槽位里的彩色桌面图标
+     * 换成单色 logo 并按歌词主色染色。该应用没有任何单色 logo 时显示彩色应用图标、不染色；
+     * 连包名都拿不到时保留原生封面。
      */
-    private fun showSourceLogo(accessor: CoverAccessor, holder: Any, dynamicIslandData: Any, fixIcon: ImageView) {
+    private fun showAppLogo(accessor: CoverAccessor, holder: Any, dynamicIslandData: Any, fixIcon: ImageView) {
         val packageName = IslandProbeUtils.extractMediaIslandInfo(dynamicIslandData)?.packageName
-        val resolved = IslandCoverSourceLogo.resolve(fixIcon.context, packageName)
-        if (resolved == null) {
-            HookLogger.w(TAG, "来源标识不可用，保留原生封面: pkg=$packageName")
+        if (packageName.isNullOrEmpty()) {
+            HookLogger.w(TAG, "应用 logo 拿不到包名，保留原生封面")
             return
         }
+        val resolved = IslandCoverSourceLogo.resolve(fixIcon.context, packageName)
         showAppIcon(accessor, holder, dynamicIslandData)
         val appIcon = accessor.appIconField.get(holder) as? ImageView ?: return
+        if (resolved == null) {
+            IslandCoverSourceLogo.release(appIcon)
+            HookLogger.i(TAG, "应用 logo 没有单色图，改显示应用图标: pkg=$packageName")
+            return
+        }
         if (appIcon.visibility != View.VISIBLE) return
         IslandCoverSourceLogo.show(appIcon, resolved)
     }
