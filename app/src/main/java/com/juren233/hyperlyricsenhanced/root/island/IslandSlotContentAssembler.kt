@@ -293,7 +293,7 @@ internal object IslandSlotContentAssembler {
                     "base=${style.primary.typeface.weight} narrow=${style.primary.narrowTypeface?.weight}")
             }
         }
-        synchronized(lastAppliedStyles) { lastAppliedStyles[view] = style }
+        recordAppliedStyle(view, style)
         lastStyleSignatures[view] = signature
         diagnosticInput?.let { input ->
             if (styleChanged) {
@@ -323,8 +323,13 @@ internal object IslandSlotContentAssembler {
 
     private fun refreshStatusBarColor(view: View) {
         if (!view.isAttachedToWindow || !statusBarColorViews.containsKey(view)) return
+        if (synchronized(lastAppliedStyles) { lastAppliedStyles[view] } == null) return
+        applyStatusBarColor(view, IslandStatusBarColorMonitor.colorFor(view))
+    }
+
+    /** 状态栏反色时只换颜色：歌词进度和排版保持不动。 */
+    internal fun applyStatusBarColor(view: View, color: Int) {
         val previous = synchronized(lastAppliedStyles) { lastAppliedStyles[view] } ?: return
-        val color = IslandStatusBarColorMonitor.colorFor(view)
         val style = LyricStyleHelper.withStatusBarTextColor(previous, color)
         if (style == previous) return
         when (view) {
@@ -337,8 +342,14 @@ internal object IslandSlotContentAssembler {
                 view.secondary.updateColor(style.secondary.color, style.highlight.background, style.highlight.foreground)
             }
         }
-        synchronized(lastAppliedStyles) { lastAppliedStyles[view] = style }
+        recordAppliedStyle(view, style)
         lastStyleSignatures.remove(view)
+    }
+
+    /** 记下视图当前生效的歌词样式，封面位「来源标识」的颜色跟着歌词主色走。 */
+    internal fun recordAppliedStyle(view: View, style: LyricViewStyle) {
+        synchronized(lastAppliedStyles) { lastAppliedStyles[view] = style }
+        IslandCoverSourceLogo.onLyricPrimaryColors(style.primary.color)
     }
 
     internal fun buildStyleCacheSignature(

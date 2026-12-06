@@ -40,7 +40,11 @@ private val AudioCoverStyles = listOf(
     RootConstants.ISLAND_ALBUM_COVER_STYLE_ROTATING_CIRCLE to R.string.option_audio_cover_style_short_rotating,
     RootConstants.ISLAND_ALBUM_COVER_STYLE_GRADIENT to R.string.option_audio_cover_style_gradient,
     RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_ICON to R.string.option_audio_cover_style_app_icon,
+    RootConstants.ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO to R.string.option_audio_cover_style_source_logo,
 )
+
+/** 六种样式排成两行三列，避免一行六格把名称挤成两行。 */
+private const val AUDIO_COVER_STYLE_COLUMNS = 3
 
 @Composable
 private fun AudioCoverCard(state: HyperIslandWorkspaceState) {
@@ -58,6 +62,7 @@ private fun AudioCoverCard(state: HyperIslandWorkspaceState) {
                 labels = AudioCoverStyles.map { stringResource(it.second) },
                 selected = state.audioCoverStyle,
                 onSelect = state::updateAudioCoverStyle,
+                columns = AUDIO_COVER_STYLE_COLUMNS,
             ) { CoverStyleGlyph(it) }
         }
         AnimatedVisibility(

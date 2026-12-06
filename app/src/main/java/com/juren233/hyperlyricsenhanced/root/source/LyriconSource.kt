@@ -49,6 +49,7 @@ import io.github.proify.lyricon.subscriber.ConnectionListener
 import io.github.proify.lyricon.subscriber.LyriconFactory
 import io.github.proify.lyricon.subscriber.LyriconSubscriber
 import io.github.proify.lyricon.subscriber.ProviderInfo
+import com.juren233.hyperlyricsenhanced.root.island.IslandCoverSourceLogo
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
@@ -906,6 +907,7 @@ private fun createActivePlayerListener(generation: Long): ActivePlayerListener =
         }
         publication.resetThirdParty()
         activeProviderPackageName = providerInfo?.providerPackageName
+        IslandCoverSourceLogo.onActiveProviderChanged(providerInfo?.playerPackageName, providerInfo?.logo)
         activeProviderDelayMs = providerInfo?.providerPackageName
             ?.let(::readProviderDelay)
             ?: RootConstants.DEFAULT_HOOK_LYRICON_PROVIDER_DELAY

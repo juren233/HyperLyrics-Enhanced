@@ -325,6 +325,9 @@ internal object IslandAlbumCoverStyleHooker {
         runOnMain {
             IslandAlbumCoverRotationController.cleanup()
             restoreAllGradientCovers()
+            holders.forEach { (holder, _, accessor) ->
+                IslandCoverSourceLogo.release(accessor.appIconField.get(holder) as? ImageView)
+            }
             restoringNative.set(true)
             try {
                 holders.forEach { (holder, data, accessor) ->
@@ -339,6 +342,7 @@ internal object IslandAlbumCoverStyleHooker {
 
     fun cleanup() {
         mainHandler.removeCallbacksAndMessages(null)
+        IslandCoverSourceLogo.cleanup()
         IslandAlbumCoverRotationController.cleanup()
         restoreAllGradientCovers()
         cachedBigVisual = null
@@ -399,6 +403,9 @@ internal object IslandAlbumCoverStyleHooker {
         if (style != RootConstants.ISLAND_ALBUM_COVER_STYLE_GRADIENT) {
             restoreGradientCover(fixIcon)
         }
+        if (style != RootConstants.ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO) {
+            IslandCoverSourceLogo.release(accessor.appIconField.get(holder) as? ImageView)
+        }
 
         when (style) {
             RootConstants.ISLAND_ALBUM_COVER_STYLE_CIRCLE -> {
@@ -407,6 +414,10 @@ internal object IslandAlbumCoverStyleHooker {
 
             RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_ICON -> {
                 showAppIcon(accessor, holder, dynamicIslandData)
+            }
+
+            RootConstants.ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO -> {
+                showSourceLogo(accessor, holder, dynamicIslandData, fixIcon)
             }
 
             RootConstants.ISLAND_ALBUM_COVER_STYLE_ROTATING_CIRCLE -> {
@@ -464,6 +475,23 @@ internal object IslandAlbumCoverStyleHooker {
         }
     }
 
+    /**
+     * 「来源标识」：借系统「应用图标」的版式（隐藏封面、显示 appIcon 槽位），把槽位里的彩色桌面图标
+     * 换成单色来源 logo 并按歌词主色染色。拿不到 logo 时保留原生封面。
+     */
+    private fun showSourceLogo(accessor: CoverAccessor, holder: Any, dynamicIslandData: Any, fixIcon: ImageView) {
+        val packageName = IslandProbeUtils.extractMediaIslandInfo(dynamicIslandData)?.packageName
+        val resolved = IslandCoverSourceLogo.resolve(fixIcon.context, packageName)
+        if (resolved == null) {
+            HookLogger.w(TAG, "来源标识不可用，保留原生封面: pkg=$packageName")
+            return
+        }
+        showAppIcon(accessor, holder, dynamicIslandData)
+        val appIcon = accessor.appIconField.get(holder) as? ImageView ?: return
+        if (appIcon.visibility != View.VISIBLE) return
+        IslandCoverSourceLogo.show(appIcon, resolved)
+    }
+
     private fun isMediaAlbum(accessor: CoverAccessor, holder: Any): Boolean {
         val picInfo = accessor.picInfoField.get(holder) ?: return false
         val pic = IslandReflect.noArgMethod(picInfo.javaClass, "getPic")
@@ -492,7 +520,7 @@ internal object IslandAlbumCoverStyleHooker {
             RootConstants.DEFAULT_HOOK_ISLAND_ALBUM_COVER_STYLE
         ).coerceIn(
             RootConstants.ISLAND_ALBUM_COVER_STYLE_DEFAULT,
-            RootConstants.ISLAND_ALBUM_COVER_STYLE_GRADIENT
+            RootConstants.ISLAND_ALBUM_COVER_STYLE_MAX
         )
         if (configuredStyle == RootConstants.ISLAND_ALBUM_COVER_STYLE_DEFAULT) {
             return configuredStyle

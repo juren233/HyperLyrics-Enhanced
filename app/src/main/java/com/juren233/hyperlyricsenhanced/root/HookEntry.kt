@@ -19,6 +19,7 @@ import android.os.Looper
 import com.juren233.hyperlyricsenhanced.lyric.source.SourceManager
 import com.juren233.hyperlyricsenhanced.root.island.FakeIslandTransitionHooker
 import com.juren233.hyperlyricsenhanced.root.island.IslandAlbumCoverStyleHooker
+import com.juren233.hyperlyricsenhanced.root.island.IslandCoverSourceLogo
 import com.juren233.hyperlyricsenhanced.root.island.IslandViewRegistry
 import com.juren233.hyperlyricsenhanced.root.island.IslandMusicWaveColorHooker
 import com.juren233.hyperlyricsenhanced.root.island.IslandPureMusicGate
@@ -503,6 +504,9 @@ class HookEntry : XposedModule() {
         }
         optionalRuntime("notification_ambient_hook") {
             NotificationMediaAmbientFlowHooker.hook(this, classLoader)
+        }
+        optionalRuntime("island_source_logo_hook") {
+            IslandCoverSourceLogo.hook(this, classLoader)
         }
         optionalRuntime("notification_cover_hook") {
             NotificationMediaCoverStyleHooker.hook(this, classLoader)

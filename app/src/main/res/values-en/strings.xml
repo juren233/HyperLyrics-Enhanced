@@ -925,6 +925,7 @@
     <string name="option_audio_cover_style_short_circle">Circle</string>
     <string name="option_audio_cover_style_short_rotating">Spin</string>
     <string name="option_audio_cover_style_gradient">Gradient cover</string>
+    <string name="option_audio_cover_style_source_logo">Source logo</string>
     <string name="title_island_progress_color">Progress Bar Color</string>
     <string name="option_island_progress_short_blue">Blue</string>
     <string name="option_island_progress_track_top_cw">Top CW</string>

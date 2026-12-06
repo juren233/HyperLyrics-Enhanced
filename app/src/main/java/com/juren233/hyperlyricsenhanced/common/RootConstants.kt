@@ -534,6 +534,9 @@ object RootConstants {
     const val ISLAND_ALBUM_COVER_STYLE_APP_ICON = 2
     const val ISLAND_ALBUM_COVER_STYLE_ROTATING_CIRCLE = 3
     const val ISLAND_ALBUM_COVER_STYLE_GRADIENT = 4
+    /** 来源标识：提供方单色 logo（无则用通知小图标），按岛上歌词主色染色。 */
+    const val ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO = 5
+    const val ISLAND_ALBUM_COVER_STYLE_MAX = ISLAND_ALBUM_COVER_STYLE_SOURCE_LOGO
     const val DEFAULT_HOOK_ISLAND_ALBUM_COVER_STYLE = ISLAND_ALBUM_COVER_STYLE_DEFAULT
     const val DEFAULT_HOOK_ISLAND_INTERLUDE_MINIMAL_DISPLAY = false
     /** 极简显示期间右侧只显示倒计时圆点，音频律动隐藏。 */

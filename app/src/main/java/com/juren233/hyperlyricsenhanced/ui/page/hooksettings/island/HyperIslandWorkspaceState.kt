@@ -259,7 +259,7 @@ internal class HyperIslandWorkspaceState(
     fun updateAudioCoverStyle(style: Int) {
         val coerced = style.coerceIn(
             RootConstants.ISLAND_ALBUM_COVER_STYLE_DEFAULT,
-            RootConstants.ISLAND_ALBUM_COVER_STYLE_GRADIENT,
+            RootConstants.ISLAND_ALBUM_COVER_STYLE_MAX,
         )
         audioCoverStyle = coerced
         saveInt(RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE, coerced)
@@ -423,7 +423,7 @@ internal class HyperIslandWorkspaceState(
         RootConstants.DEFAULT_HOOK_ISLAND_ALBUM_COVER_STYLE,
     ).coerceIn(
         RootConstants.ISLAND_ALBUM_COVER_STYLE_DEFAULT,
-        RootConstants.ISLAND_ALBUM_COVER_STYLE_GRADIENT,
+        RootConstants.ISLAND_ALBUM_COVER_STYLE_MAX,
     )
 
     private fun readRealRhythmMode(): Int = IslandRealRhythmConfig.resolveMode(
