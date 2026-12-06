@@ -63,8 +63,14 @@ internal fun interface MediaMonetSource {
 internal class NotificationMediaBackgroundRenderer internal constructor(
     private val monet: MediaMonetSource
 ) {
-    /** [classLoader] 为系统界面的类加载器：注入端取自宿主，App 预览取自 createPackageContext。 */
-    constructor(classLoader: ClassLoader) : this(MonetApi.create(classLoader))
+    /**
+     * [classLoader] 为系统界面的类加载器：注入端取自宿主，App 预览取自 createPackageContext。
+     * [onMonetFailure] 在系统 ColorScheme 算配色抛异常时收到异常（此时这张背景不画）。
+     */
+    constructor(
+        classLoader: ClassLoader,
+        onMonetFailure: (Throwable) -> Unit = {}
+    ) : this(MonetApi.create(classLoader, onMonetFailure))
 
     private val cacheLock = Any()
     @Volatile
@@ -594,7 +600,8 @@ internal class NotificationMediaBackgroundRenderer internal constructor(
         private val neutral1Field: java.lang.reflect.Field,
         private val neutral2Field: java.lang.reflect.Field,
         private val accent1Field: java.lang.reflect.Field,
-        private val accent2Field: java.lang.reflect.Field
+        private val accent2Field: java.lang.reflect.Field,
+        private val onFailure: (Throwable) -> Unit
     ) : MediaMonetSource {
         @Suppress("UNCHECKED_CAST")
         override fun palette(colors: WallpaperColors): MediaMonetPalette? = runCatching {
@@ -613,10 +620,12 @@ internal class NotificationMediaBackgroundRenderer internal constructor(
                 allShadesField.get(accent1Field.get(scheme)) as List<Int>,
                 allShadesField.get(accent2Field.get(scheme)) as List<Int>
             )
+        }.onFailure { error ->
+            onFailure((error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error)
         }.getOrNull()
 
         companion object {
-            fun create(classLoader: ClassLoader): MonetApi {
+            fun create(classLoader: ClassLoader, onFailure: (Throwable) -> Unit): MonetApi {
                 val schemeClass = classLoader.loadClass("com.android.systemui.monet.ColorScheme")
                 val paletteClass = classLoader.loadClass("com.android.systemui.monet.TonalPalette")
                 val os4Constructor = schemeClass.declaredConstructors.firstOrNull {
@@ -638,7 +647,8 @@ internal class NotificationMediaBackgroundRenderer internal constructor(
                         neutral1Field = schemeClass.requiredField("mNeutral1", "neutral1"),
                         neutral2Field = schemeClass.requiredField("mNeutral2", "neutral2"),
                         accent1Field = schemeClass.requiredField("mAccent1", "accent1"),
-                        accent2Field = schemeClass.requiredField("mAccent2", "accent2")
+                        accent2Field = schemeClass.requiredField("mAccent2", "accent2"),
+                        onFailure = onFailure
                     )
                 }
 
@@ -669,7 +679,8 @@ internal class NotificationMediaBackgroundRenderer internal constructor(
                     neutral1Field = schemeClass.requiredField("mNeutral1", "neutral1"),
                     neutral2Field = schemeClass.requiredField("mNeutral2", "neutral2"),
                     accent1Field = schemeClass.requiredField("mAccent1", "accent1"),
-                    accent2Field = schemeClass.requiredField("mAccent2", "accent2")
+                    accent2Field = schemeClass.requiredField("mAccent2", "accent2"),
+                    onFailure = onFailure
                 )
             }
 

@@ -159,7 +159,17 @@ internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Lo
                     renderWidth,
                     height,
                 )
-            }.onFailure { MediaCardPreviewLog.warn("预览渲染自定义背景失败", it) }.getOrNull()
+            }.onFailure { MediaCardPreviewLog.warn("预览渲染自定义背景失败", it) }
+                .onSuccess { result ->
+                    if (result == null) {
+                        MediaCardPreviewLog.warnOnce(
+                            "empty-$style",
+                            "背景渲染器没有画出背景样式 $style，预览改用系统默认底色",
+                            null,
+                        )
+                    }
+                }
+                .getOrNull()
         }
     }
     val customColors = rendered?.colors
