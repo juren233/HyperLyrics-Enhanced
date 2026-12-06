@@ -215,6 +215,7 @@ object LyriconDataBridge : StateResetter {
         currentInterlude = null
         currentInterludeLine = null
         prepareSong(translatedSong)
+        applyPosition(currentPosition)
     }
 
     /** 去掉占位标题行后的歌词行文本；null 表示当前没有歌曲，不参与纯音乐判定。 */

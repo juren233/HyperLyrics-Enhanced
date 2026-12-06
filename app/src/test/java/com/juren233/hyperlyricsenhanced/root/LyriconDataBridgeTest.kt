@@ -891,6 +891,31 @@ class LyriconDataBridgeTest {
         assertEquals("Second line", LyriconDataBridge.currentNextLyricLine?.text)
     }
 
+    @Test
+    fun `ai translation arriving mid interlude keeps interlude state and translated next line`() {
+        fun song(translated: Boolean) = Song(
+            id = "song-ai-interlude",
+            name = "Song",
+            artist = "Artist",
+            lyrics = listOf(
+                RichLyricLine(begin = 1_000, end = 2_000, text = "Before", translation = if (translated) "前" else null),
+                RichLyricLine(begin = 15_000, end = 17_000, text = "After", translation = if (translated) "后" else null),
+            ),
+        )
+        LyriconDataBridge.updateSong(song(translated = false))
+        assertTrue(LyriconDataBridge.updatePosition(6_000))
+        val dotsLine = LyriconDataBridge.currentLyricLine
+        assertEquals("•••", dotsLine?.text)
+
+        LyriconDataBridge.applyTranslation(song(translated = true))
+
+        // The island refreshes right after the translation lands, before the next position tick.
+        assertEquals(InterludeTracker.Type.INTERLUDE, LyriconDataBridge.currentInterludeType)
+        assertEquals(dotsLine, LyriconDataBridge.currentLyricLine)
+        assertEquals("后", LyriconDataBridge.currentNextLyricLine?.translation)
+        assertFalse(LyriconDataBridge.updatePosition(6_200))
+    }
+
     private fun useAppleMusic() {
         LyriconDataBridge.updateLyricPackage(
             OfficialProviderCatalog.APPLE_MUSIC_PACKAGE_NAME
