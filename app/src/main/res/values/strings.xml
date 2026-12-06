@@ -256,7 +256,6 @@
     <string name="summary_remove_cjk_lyric_spaces">仅在超级岛、实时动态通知以及AOD中生效</string>
     <string name="title_custom_config">自定义配置</string>
     <string name="title_media_cards">媒体通知卡片</string>
-    <string name="summary_media_cards">设置实时生效；更新模块后请手动重启系统界面</string>
     <string name="media_card_tab_notification_center">通知中心</string>
     <string name="media_card_tab_island_expanded">超级岛展开</string>
     <string name="media_card_group_background">背景</string>

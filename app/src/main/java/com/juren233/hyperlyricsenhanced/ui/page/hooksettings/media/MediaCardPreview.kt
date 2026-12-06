@@ -84,7 +84,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
- * 分页顶部的卡片预览：用示例封面按系统界面的真实布局画一张媒体卡片，跟着背景样式、明暗、流光、
+ * 页面顶部、标签栏下方的卡片预览：用示例封面按系统界面的真实布局画一张媒体卡片，跟着背景样式、明暗、流光、
  * 封面样式和两个隐藏开关实时变化。[frozenTimeMillis] 不为空时动效停在这一刻（截图用）。
  *
  * 尺寸取自 MiuiSystemUI 的 layout/miui_media_session.xml 与 xml/miui_media_session_normal.xml
@@ -92,7 +92,7 @@ import kotlin.math.roundToInt
  * [CardWidth] × [CardHeight] 排版，再整体缩放到设置卡片里。
  */
 @Composable
-internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Long?) {
+internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Long?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val artwork = remember { MediaCardPreviewArt.Artwork(MediaCardPreviewArt.sampleCover()) }
     val coverImage = remember(artwork) { artwork.cover.asImageBitmap() }
@@ -204,7 +204,7 @@ internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Lo
     val corner = if (island) 30.dp else 24.dp
     val hairline = if (appDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
 
-    Card(modifier = Modifier.settingsCard()) {
+    Card(modifier = modifier.settingsCard()) {
         BoxWithConstraints(
             modifier = Modifier
                 .padding(16.dp)

@@ -87,12 +87,11 @@ internal class MediaCardSurfaceState(
     fun updateHideDeviceSwitch(value: Boolean) { hideDeviceSwitch = value; save(surface.hideDeviceSwitchKey, value) }
 }
 
-/** 一个分页的内容：顶部卡片预览，下面「背景」一组、「封面与按钮」一组。只跟某种背景有关的项随背景样式展开收起。 */
+/** 一个分页的内容：「背景」一组、「封面与按钮」一组（卡片预览随标签栏固定在页面顶部）。只跟某种背景有关的项随背景样式展开收起。 */
 @Composable
-internal fun MediaCardSurfaceSettings(state: MediaCardSurfaceState, previewTimeMillis: Long? = null) {
+internal fun MediaCardSurfaceSettings(state: MediaCardSurfaceState) {
     val surface = state.surface
     Column {
-        MediaCardPreview(state, previewTimeMillis)
         SmallTitle(text = stringResource(R.string.media_card_group_background))
         Card(modifier = Modifier.settingsCard()) {
             OverlayDropdownPreference(

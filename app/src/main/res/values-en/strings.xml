@@ -255,7 +255,6 @@
     <string name="summary_remove_cjk_lyric_spaces">Applies only to HyperIsland, Live Update notifications, and AOD</string>
     <string name="title_custom_config">Custom Config</string>
     <string name="title_media_cards">Media Notification Card</string>
-    <string name="summary_media_cards">Settings apply live; restart SystemUI manually after updating the module</string>
     <string name="media_card_tab_notification_center">Notification Center</string>
     <string name="media_card_tab_island_expanded">Expanded Island</string>
     <string name="media_card_group_background">Background</string>
