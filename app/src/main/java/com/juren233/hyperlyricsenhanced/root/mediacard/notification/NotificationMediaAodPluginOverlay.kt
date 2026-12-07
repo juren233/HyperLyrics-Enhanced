@@ -116,7 +116,11 @@ internal fun NotificationMediaAodLyricHooker.applyAodPluginState(aodView: Any, s
     val mediaPackage = LyriconDataBridge.currentLyricPackageName
         ?: LyriconDataBridge.activePackageName
     val content = appendNextSongPreview(
-        content = currentContent(textStyle),
+        content = currentContent(
+            style = textStyle,
+            playerPackageName = mediaPackage,
+            context = view.context,
+        ),
         style = textStyle,
         context = view.context,
         packageName = mediaPackage,
@@ -231,7 +235,14 @@ internal fun NotificationMediaAodLyricHooker.applyAodPluginState(aodView: Any, s
         textStyle = textStyle,
         currentLine = LyriconDataBridge.currentLyricLine,
         nowInterlude = AodWordProgress.interludeRange() != null,
-        words = AodLyricRowsApply.currentWords(textStyle, content.main),
+        words = AodLyricRowsApply.currentWords(
+            style = textStyle,
+            mainText = content.main,
+            simplifyTraditional = NotificationMediaAodLyricHooker.isSimplifyTraditionalLyricsActive(
+                mediaPackage
+            ),
+            context = view.context,
+        ),
         playing = state.playing,
     )
     updateClassicEmbeddedSongInfo(overlay, songInfo)

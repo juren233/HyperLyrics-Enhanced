@@ -151,11 +151,21 @@ object LyriconDataBridge : StateResetter {
         return next.takeIf { position >= previewStart && position < next.begin }
     }
 
+    internal data class PreviewLyricLines(
+        val current: IRichLyricLine?,
+        val next: IRichLyricLine?,
+    )
+
+    private const val INTERLUDE_INDICATOR_TEXT = "•••"
+
+    @Volatile
     private var timingNavigator: TimingNavigator<TimedLine> = TimingNavigator(emptyArray())
     private var unmergedTimingNavigator: TimingNavigator<TimedLine> = TimingNavigator(emptyArray())
     private var interludeTracker = InterludeTracker()
     private var currentInterlude: InterludeTracker.Interlude? = null
     private var currentInterludeLine: IRichLyricLine? = null
+    @Volatile
+    private var lastPreviewLyricLine: IRichLyricLine? = null
 
     fun updateSong(song: Song?) {
         MediaCardDiagnosticLogger.log(
@@ -177,6 +187,7 @@ object LyriconDataBridge : StateResetter {
         currentInterludeType = null
         currentInterlude = null
         currentInterludeLine = null
+        lastPreviewLyricLine = null
 
         versionCounter.incrementAndGet()
 
@@ -221,6 +232,7 @@ object LyriconDataBridge : StateResetter {
         currentInterludeType = null
         currentInterlude = null
         currentInterludeLine = null
+        lastPreviewLyricLine = null
         prepareSong(song)
         versionCounter.incrementAndGet()
         DisplayDiagnosticLogger.log(
@@ -237,6 +249,7 @@ object LyriconDataBridge : StateResetter {
         currentInterludeType = null
         currentInterlude = null
         currentInterludeLine = null
+        lastPreviewLyricLine = null
         prepareSong(translatedSong)
         applyPosition(currentPosition)
         notifyDisplayChanged()
@@ -450,13 +463,17 @@ object LyriconDataBridge : StateResetter {
                         LyricMetadataKeys.INSTRUMENTAL to "true",
                         LyricMetadataKeys.INSTRUMENTAL_TYPE to interlude.type.name.lowercase()
                     ),
-                    text = "•••",
+                    text = INTERLUDE_INDICATOR_TEXT,
                     words = emptyList()
                 ).also { currentInterludeLine = it }
             }
         } else {
             currentInterludeLine = null
             previewLine ?: foundLine
+        }
+
+        if (displayLine != null && !isNonPreviewLyricLine(displayLine)) {
+            lastPreviewLyricLine = displayLine
         }
 
         currentLyricLine = displayLine
@@ -500,6 +517,7 @@ object LyriconDataBridge : StateResetter {
         }
         currentUnmergedLyricLine = currentLyricLine
         currentNextLyricLine = null
+        currentLyricLine?.takeUnless(::isNonPreviewLyricLine)?.let { lastPreviewLyricLine = it }
         notifyDisplayChanged()
     }
 
@@ -551,6 +569,7 @@ object LyriconDataBridge : StateResetter {
         currentUnmergedLyricLine = line
         currentNextLyricLine = preparedLine?.next
         currentLyric = currentLyricLine?.text
+        currentLyricLine?.takeUnless(::isNonPreviewLyricLine)?.let { lastPreviewLyricLine = it }
         // Provider callbacks can repeat the still-singing line after the preview boundary.
         // Resolve from the playback position again so a callback cannot undo the preview.
         if (earlyNextLinePreviewMs != null && preparedLine != null) {
@@ -587,6 +606,7 @@ object LyriconDataBridge : StateResetter {
         currentInterludeType = null
         currentInterlude = null
         currentInterludeLine = null
+        lastPreviewLyricLine = null
         currentPosition = 0L
         currentPlaybackState = null
         activePackageName = null
@@ -630,6 +650,84 @@ object LyriconDataBridge : StateResetter {
      */
     fun currentLyricLineForIsland(nextLyricLineEnabled: Boolean): IRichLyricLine? =
         currentLyricLine
+
+    internal fun isInterludeIndicatorText(text: String?): Boolean =
+        text?.trim() == INTERLUDE_INDICATOR_TEXT
+
+    private fun isInterludeLine(line: IRichLyricLine?): Boolean =
+        line != null && (
+            line.metadata?.getBoolean(LyricMetadataKeys.INSTRUMENTAL) == true ||
+                isInterludeIndicatorText(line.text)
+            )
+
+    private fun isNonPreviewLyricLine(line: IRichLyricLine?): Boolean =
+        line == null ||
+            isInterludeLine(line) ||
+            line.metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true ||
+            line.text.isNullOrBlank()
+
+    private fun TimedLine.previousRealLyricOrSelf(): TimedLine? {
+        var candidate: TimedLine? = this
+        while (candidate != null && isNonPreviewLyricLine(candidate)) candidate = candidate.previous
+        return candidate
+    }
+
+    private fun TimedLine.nextRealLyric(): TimedLine? {
+        var candidate: TimedLine? = next
+        while (candidate != null && isNonPreviewLyricLine(candidate)) candidate = candidate.next
+        return candidate
+    }
+
+    /**
+     * 设置页实时预览（超级岛、文字样式、AOD）使用的歌词行：
+     * 过滤间奏指示器（`•••` / `INSTRUMENTAL`），间奏或尾奏期间保持最近一句真实歌词，
+     * 前奏尚未唱到第一句时展示第一句真实歌词，避免预览跳成间奏圆点。
+     */
+    internal fun currentPreviewLyricLines(): PreviewLyricLines {
+        val activeLine = currentLyricLine
+        val activeNext = currentNextLyricLine
+        if (activeLine != null && !isInterludeLine(activeLine)) {
+            val resolvedNext = when {
+                activeNext != null && !isNonPreviewLyricLine(activeNext) -> activeNext
+                activeLine is TimedLine -> activeLine.nextRealLyric()
+                else -> null
+            }
+            return PreviewLyricLines(activeLine, resolvedNext)
+        }
+
+        val navigator = timingNavigator
+        val position = currentPosition
+        val previousReal = if (!isTextMode && navigator.size > 0) {
+            navigator.lineAtOrPrevious(position)?.previousRealLyricOrSelf()
+        } else {
+            null
+        }
+        if (previousReal != null) {
+            val resolvedNext = when {
+                activeNext != null && !isNonPreviewLyricLine(activeNext) -> activeNext
+                else -> previousReal.nextRealLyric()
+            }
+            return PreviewLyricLines(previousReal, resolvedNext)
+        }
+
+        val retained = lastPreviewLyricLine?.takeUnless(::isNonPreviewLyricLine)
+        if (retained != null) {
+            val resolvedNext = activeNext?.takeUnless(::isNonPreviewLyricLine)
+            return PreviewLyricLines(retained, resolvedNext)
+        }
+
+        val firstUpcoming = when {
+            activeNext != null && !isNonPreviewLyricLine(activeNext) -> activeNext
+            !isTextMode && navigator.size > 0 -> navigator.source.firstOrNull { !isNonPreviewLyricLine(it) }
+            else -> null
+        }
+        if (firstUpcoming != null) {
+            val secondUpcoming = (firstUpcoming as? TimedLine)?.nextRealLyric()
+            return PreviewLyricLines(firstUpcoming, secondUpcoming)
+        }
+
+        return PreviewLyricLines(null, null)
+    }
 
     private fun TimingNavigator<TimedLine>.lineAtOrPrevious(position: Long): TimedLine? =
         findPreviousEntry(position)

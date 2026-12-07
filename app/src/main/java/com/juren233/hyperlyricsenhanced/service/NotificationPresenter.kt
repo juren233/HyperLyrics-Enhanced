@@ -16,9 +16,11 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.ServiceConstants
 import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.common.lyric.LyricDisplayTextPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricSplitter
 import com.juren233.hyperlyricsenhanced.lyric.ConfigRepository
 import com.juren233.hyperlyricsenhanced.lyric.DynamicLyricData
+import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
 import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationPolicy
 import com.juren233.hyperlyricsenhanced.root.FullScreenAodSetting
 import com.juren233.hyperlyricsenhanced.service.source.SyncData
@@ -309,8 +311,21 @@ class NotificationPresenter(
     private var lastDispatchedShowAlbum = false
 
     fun dispatchLyricContent(targetText: String, data: SyncData, hasScrollLyrics: Boolean) {
-        val songLyric = if (hasScrollLyrics) targetText else data.dynamicTitle
         val pref = context.getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE)
+        val simplifyTraditional = hasScrollLyrics &&
+            LyricDisplayTextPolicy.shouldSimplifyTraditionalLyrics(
+                enabled = pref.getBoolean(
+                    RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                    RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                ),
+                packageName = data.currentPackageName,
+            )
+        val displayTargetText = if (simplifyTraditional) {
+            ChineseUtils.toSimplified(context, targetText)
+        } else {
+            targetText
+        }
+        val songLyric = if (hasScrollLyrics) displayTargetText else data.dynamicTitle
 
         val islandLeftIconStyle = pref.getInt(ServiceConstants.KEY_ISLAND_LEFT_ICON, ServiceConstants.DEFAULT_ISLAND_LEFT_ICON)
         val showIslandLeftAlbum = islandLeftIconStyle in 0..2

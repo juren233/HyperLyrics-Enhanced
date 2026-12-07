@@ -88,6 +88,14 @@ fun LyricSettingsPage() {
             )
         )
     }
+    var simplifyTraditionalLyrics by remember {
+        mutableStateOf(
+            prefs.getBoolean(
+                RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+            )
+        )
+    }
     var aiTransEnabled by remember {
         mutableStateOf(
             prefs.getBoolean(
@@ -279,6 +287,15 @@ fun LyricSettingsPage() {
                     onCheckedChange = {
                         removeCjkLyricSpaces = it
                         saveConfig(RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES, it)
+                    },
+                )
+                SwitchPreference(
+                    title = stringResource(R.string.title_simplify_traditional_lyrics),
+                    summary = stringResource(R.string.summary_simplify_traditional_lyrics),
+                    checked = simplifyTraditionalLyrics,
+                    onCheckedChange = {
+                        simplifyTraditionalLyrics = it
+                        saveConfig(RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS, it)
                     },
                 )
             }

@@ -120,8 +120,13 @@
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceStatus { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceMetadata { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.ChineseLyricsPolicy { *; }
+-keep class com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionCodec { *; }
+-keep class com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionLine { *; }
+-keep class com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionLine$* { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationMatchStat { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationMatchStatsCodec { *; }
+-keep class com.juren233.hyperlyricsenhanced.common.lyric.OnlineSourceContentState { *; }
+-keep class com.juren233.hyperlyricsenhanced.common.lyric.OnlineSourceContentStatesCodec { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationContentPolicy { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.bridge.** { *; }
 -keep class com.juren233.hyperlyricsenhanced.IAppleMusicLyricBridge { *; }

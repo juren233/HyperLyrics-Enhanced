@@ -254,6 +254,8 @@
     <string name="early_next_line_preview_ms">%1$d ms</string>
     <string name="title_remove_cjk_lyric_spaces">移除中日韩歌词中的空格</string>
     <string name="summary_remove_cjk_lyric_spaces">仅在超级岛、实时动态通知以及AOD中生效</string>
+    <string name="title_simplify_traditional_lyrics">繁中歌词转成简中</string>
+    <string name="summary_simplify_traditional_lyrics">Apple Music 需在 Apple Music 体验优化页中设置</string>
     <string name="title_custom_config">自定义配置</string>
     <string name="title_media_cards">媒体通知卡片</string>
     <string name="media_card_tab_notification_center">通知中心</string>

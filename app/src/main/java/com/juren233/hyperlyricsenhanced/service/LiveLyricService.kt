@@ -2,13 +2,18 @@ package com.juren233.hyperlyricsenhanced.service
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.service.notification.NotificationListenerService
+import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricSplitter
 import com.juren233.hyperlyricsenhanced.lyric.ConfigRepository
 import com.juren233.hyperlyricsenhanced.lyric.DynamicLyricData
+import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
 import com.juren233.hyperlyricsenhanced.service.source.AppLyricSink
 import com.juren233.hyperlyricsenhanced.service.source.MetadataSource
 import com.juren233.hyperlyricsenhanced.utils.LogManager
@@ -20,12 +25,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class LiveLyricService : NotificationListenerService() {
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private lateinit var metadataSource: MetadataSource
     private lateinit var appLyricSink: AppLyricSink
     private lateinit var notificationPresenter: NotificationPresenter
+    private var prefListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -51,6 +58,32 @@ class LiveLyricService : NotificationListenerService() {
             lyricPlayerPackage = { systemUiLyricPackage },
         )
         appLyricSink = AppLyricSink(this, serviceScope, notificationPresenter)
+
+        val prefs = getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(
+                RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+            )
+        ) {
+            serviceScope.launch(ModuleDispatchers.IO) {
+                ChineseUtils.warmUp(this@LiveLyricService)
+            }
+        }
+        prefListener = SharedPreferences.OnSharedPreferenceChangeListener { changedPrefs, key ->
+            if (key != RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS) return@OnSharedPreferenceChangeListener
+            val enabled = changedPrefs.getBoolean(
+                RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+            )
+            serviceScope.launch {
+                if (enabled) {
+                    withContext(ModuleDispatchers.IO) {
+                        ChineseUtils.warmUp(this@LiveLyricService)
+                    }
+                }
+                appLyricSink.refreshDisplayedLyric()
+            }
+        }.also { prefs.registerOnSharedPreferenceChangeListener(it) }
 
         appLyricSink.startCollecting(metadataSource.lyricUpdateFlow, metadataSource.newSongFlow)
 
@@ -87,6 +120,11 @@ class LiveLyricService : NotificationListenerService() {
         if (activeInstance === this) {
             activeInstance = null
         }
+        prefListener?.let { listener ->
+            getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(listener)
+        }
+        prefListener = null
         appLyricSink.stop()
         metadataSource.disconnect()
         notificationPresenter.unregister()

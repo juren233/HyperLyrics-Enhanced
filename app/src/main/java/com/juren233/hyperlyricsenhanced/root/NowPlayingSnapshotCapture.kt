@@ -31,8 +31,12 @@ internal object NowPlayingSnapshotCapture {
         val isPlaying = LyriconDataBridge.currentPlaybackState
             ?: MediaMetadataHelper.getPlaybackProgress(context, packageName).isPlaying
         val song = LyriconDataBridge.currentSong
-        val line = LyriconDataBridge.currentLyricLine
-        val next = LyriconDataBridge.currentNextLyricLine
+        val previewLyrics = LyriconDataBridge.currentPreviewLyricLines()
+        val line = previewLyrics.current
+        val next = previewLyrics.next
+        val fallbackLyric = LyriconDataBridge.currentLyric.clean()
+            .takeUnless(LyriconDataBridge::isInterludeIndicatorText)
+            .orEmpty()
         val cover = media.albumArt?.takeIf { !it.isRecycled }
         val coverKey = packageName + "\u0001" + (cover?.let(::fingerprint) ?: "none")
         // 与岛上「应用 logo」同一个取图结果；取不到单色 logo 时岛上显示彩色应用图标。
@@ -60,7 +64,7 @@ internal object NowPlayingSnapshotCapture {
             isPlaying = isPlaying,
             title = song?.name.clean().ifBlank { media.title.trim() },
             artist = song?.artist.clean().ifBlank { media.artist.trim() },
-            lyric = line?.text.clean().ifBlank { LyriconDataBridge.currentLyric.clean() },
+            lyric = line?.text.clean().ifBlank { fallbackLyric },
             translation = line?.translation.clean(),
             roma = line?.roma.clean(),
             nextLyric = next?.text.clean(),

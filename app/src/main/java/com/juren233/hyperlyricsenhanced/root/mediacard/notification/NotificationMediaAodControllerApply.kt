@@ -96,8 +96,13 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
     val textStyle = lockScreenAodTextStyle()
     val lyricPackage = LyriconDataBridge.currentLyricPackageName
     val mediaPackage = api.packageName(state.mediaData ?: api.getMediaData(controller))
+    val activePlayerPackage = lyricPackage?.takeIf { it.isNotBlank() } ?: mediaPackage
     val content = appendNextSongPreview(
-        content = currentContent(textStyle),
+        content = currentContent(
+            style = textStyle,
+            playerPackageName = activePlayerPackage,
+            context = player.context,
+        ),
         style = textStyle,
         context = player.context,
         packageName = mediaPackage,
@@ -266,10 +271,18 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
     NotificationMediaAodLyricHooker.applyLyricRowOrder(overlay, textStyle.swapTranslation)
     NotificationMediaAodLyricHooker.updateLockScreenLineSpacing(overlay)
     overlay.main.setTextColor(api.getTitleText(holder).currentTextColor)
+    val simplifyWords = NotificationMediaAodLyricHooker.isSimplifyTraditionalLyricsActive(
+        lyricPackage?.takeIf { it.isNotBlank() } ?: mediaPackage
+    )
     AodLyricRowsApply.bindWordSync(
         rows = overlay,
         content = content,
-        words = AodLyricRowsApply.currentWords(textStyle, content.main),
+        words = AodLyricRowsApply.currentWords(
+            style = textStyle,
+            mainText = content.main,
+            simplifyTraditional = simplifyWords,
+            context = player.context,
+        ),
         playing = state.playing && state.aodActive,
     )
     overlay.backing.setTextColor(api.getTitleText(holder).currentTextColor)

@@ -50,6 +50,10 @@ class AppLyricSink(
     @Volatile
     private var lastDispatchedLrc: String = ""
     @Volatile
+    private var lastDispatchedTargetText: String? = null
+    @Volatile
+    private var lastDispatchedHasScrollLyrics: Boolean = false
+    @Volatile
     private var currentSyncData: SyncData? = null
 
     /**
@@ -91,6 +95,8 @@ class AppLyricSink(
         cachedLyricLines = null
         cachedLyricHash = 0
         lastDispatchedLrc = ""
+        lastDispatchedTargetText = null
+        lastDispatchedHasScrollLyrics = false
         lyricScheduler.stop()
         DynamicLyricData.updateLoadingAlbumArt(false)
         DynamicLyricData.updateFetchingLyrics(false)
@@ -183,7 +189,7 @@ class AppLyricSink(
                 data.identityTitle
             }
             lastDispatchedLrc = placeholder
-            notificationPresenter.dispatchLyricContent(placeholder, data, false)
+            dispatchPresenterLyricContent(placeholder, data, false)
             notificationPresenter.updateState(DynamicLyricData.currentState, force = true)
         }
 
@@ -240,7 +246,7 @@ class AppLyricSink(
 
                         val noLyricText = context.getString(com.juren233.hyperlyricsenhanced.R.string.no_lyric_data)
                         lastDispatchedLrc = noLyricText
-                        notificationPresenter.dispatchLyricContent(noLyricText, data, false)
+                        dispatchPresenterLyricContent(noLyricText, data, false)
                         notificationPresenter.updateState(DynamicLyricData.currentState, force = true)
                     }
                 }
@@ -263,7 +269,7 @@ class AppLyricSink(
                     val titleChanged = data.dynamicTitle != lastDispatchedLrc
                     if (isSongChanged || playStateChanged || titleChanged) {
                         lastDispatchedLrc = data.dynamicTitle
-                        notificationPresenter.dispatchLyricContent(data.dynamicTitle, data, false)
+                        dispatchPresenterLyricContent(data.dynamicTitle, data, false)
                         notificationPresenter.updateState(DynamicLyricData.currentState, force = isSongChanged || playStateChanged)
                     }
                 } else {
@@ -272,7 +278,7 @@ class AppLyricSink(
                     val textChanged = noLyricText != lastDispatchedLrc
                     if (isSongChanged || playStateChanged || textChanged) {
                         lastDispatchedLrc = noLyricText
-                        notificationPresenter.dispatchLyricContent(noLyricText, data, false)
+                        dispatchPresenterLyricContent(noLyricText, data, false)
                         notificationPresenter.updateState(DynamicLyricData.currentState, force = isSongChanged || playStateChanged)
                     }
                 }
@@ -287,8 +293,26 @@ class AppLyricSink(
     }
 
     override fun onLyricTick(lyricText: String, data: SyncData) {
-        notificationPresenter.dispatchLyricContent(lyricText, data, true)
+        dispatchPresenterLyricContent(lyricText, data, true)
         notificationPresenter.updateState(DynamicLyricData.currentState, force = true)
+    }
+
+    fun refreshDisplayedLyric() {
+        val data = currentSyncData ?: return
+        val targetText = lastDispatchedTargetText ?: return
+        if (!lastDispatchedHasScrollLyrics) return
+        notificationPresenter.dispatchLyricContent(targetText, data, true)
+        notificationPresenter.updateState(DynamicLyricData.currentState, force = true)
+    }
+
+    private fun dispatchPresenterLyricContent(
+        targetText: String,
+        data: SyncData,
+        hasScrollLyrics: Boolean,
+    ) {
+        lastDispatchedTargetText = targetText
+        lastDispatchedHasScrollLyrics = hasScrollLyrics
+        notificationPresenter.dispatchLyricContent(targetText, data, hasScrollLyrics)
     }
 
     override fun onProgressTick(progressPercent: Float) {

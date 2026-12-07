@@ -80,6 +80,7 @@ import com.juren233.hyperlyricsenhanced.common.IslandFontWeightMode
 import com.juren233.hyperlyricsenhanced.common.LyricModeResolver
 import com.juren233.hyperlyricsenhanced.common.IslandRealRhythmConfig
 import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.common.media.NextTrackMetadataCache
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
@@ -612,6 +613,7 @@ class HookEntry : XposedModule() {
             check(!SystemUiHookLifetime.retired) { "Runtime generation is retired" }
             runtimeEpoch++
             runtimeApp = app
+            ChineseUtils.setRuntimeContext(app)
             startupStage = "preferences"
             optionalRuntime("bridge_traffic", { LyriconBridgeTrafficObserver.stop() }) {
                 LyriconBridgeTrafficObserver.startOnce(app)
@@ -657,6 +659,18 @@ class HookEntry : XposedModule() {
             LyricRuntimeDiagnostics.record("runtime_preferences_ready")
 
             configureEarlyNextLinePreview()
+            if (IslandRuntimePreferenceReader.getBoolean(
+                    prefs,
+                    RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                    RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                ) || IslandRuntimePreferenceReader.getBoolean(
+                    prefs,
+                    RootConstants.KEY_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
+                    RootConstants.DEFAULT_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
+                )
+            ) {
+                warmUpTraditionalChineseDictionary(app)
+            }
             val renderer = BaseIslandRenderer
             val sink = RootLyricSink(renderer, prefs)
 
@@ -937,12 +951,33 @@ class HookEntry : XposedModule() {
                     RootConstants.KEY_HOOK_CLASSIC_AOD_LYRIC_SCROLL,
                     RootConstants.KEY_HOOK_EARLY_NEXT_LINE_PREVIEW,
                     RootConstants.KEY_HOOK_EARLY_NEXT_LINE_PREVIEW_CUSTOM_MS,
-                    RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES -> {
+                    RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES,
+                    RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS -> {
+                        if (key == RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS &&
+                            prefs.getBoolean(
+                                RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                                RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                            )
+                        ) {
+                            warmUpTraditionalChineseDictionary(app)
+                        }
                         postRuntimeUpdate {
                             if (key == RootConstants.KEY_HOOK_EARLY_NEXT_LINE_PREVIEW ||
                                 key == RootConstants.KEY_HOOK_EARLY_NEXT_LINE_PREVIEW_CUSTOM_MS
                             ) {
                                 configureEarlyNextLinePreview()
+            if (IslandRuntimePreferenceReader.getBoolean(
+                    prefs,
+                    RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                    RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+                ) || IslandRuntimePreferenceReader.getBoolean(
+                    prefs,
+                    RootConstants.KEY_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
+                    RootConstants.DEFAULT_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
+                )
+            ) {
+                warmUpTraditionalChineseDictionary(app)
+            }
                                 LyriconDataBridge.updateEstimatedPosition(
                                     LyriconDataBridge.estimatedPosition() ?: LyriconDataBridge.currentPosition
                                 )
@@ -1252,6 +1287,7 @@ class HookEntry : XposedModule() {
         // Last: stopping sources and the timeline synchronously refreshes AOD/island views, which
         // query MediaMetadataHelper and would register its session listener again.
         cleanup.attempt("artwork") { MediaMetadataHelper.clearArtworkResolution() }
+        ChineseUtils.setRuntimeContext(null)
         runtimeApp = null
         cleanup.throwIfFailed()
     }
@@ -1374,6 +1410,14 @@ class HookEntry : XposedModule() {
                     IslandPureMusicGate.onPreferenceChanged()
                     IslandMusicWaveColorHooker.refresh()
                 }
+                if (key == RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS && value == true) {
+                    warmUpTraditionalChineseDictionary(app)
+                }
+                if (key == RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES ||
+                    key == RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS
+                ) {
+                    NotificationMediaAodLyricHooker.refresh()
+                }
                 if (key == RootConstants.KEY_HOOK_ISLAND_DYNAMIC_WIDTH ||
                     key == RootConstants.KEY_HOOK_ISLAND_DYNAMIC_LIMIT ||
                     key == RootConstants.KEY_HOOK_ISLAND_DUET_FIXED_LENGTH) {
@@ -1395,6 +1439,13 @@ class HookEntry : XposedModule() {
             IntentFilter(RootConstants.ACTION_REMOTE_PREFERENCE_CHANGED),
             Context.RECEIVER_EXPORTED
         )
+    }
+
+    private fun warmUpTraditionalChineseDictionary(app: Application) {
+        ModuleDispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext) {
+            runCatching { ChineseUtils.warmUp(app) }
+                .onFailure { HookLogger.e("HookEntry", "预热繁简转换词典失败", it) }
+        }
     }
 
     private fun postRuntimeUpdate(action: () -> Unit) {

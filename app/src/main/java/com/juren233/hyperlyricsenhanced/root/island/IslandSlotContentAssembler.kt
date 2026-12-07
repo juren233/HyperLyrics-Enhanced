@@ -13,9 +13,10 @@ import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.root.utils.AppleMetadataFlowDiagnostics
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.IslandLyricPosition
-import com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWhitespacePolicy
+import com.juren233.hyperlyricsenhanced.common.lyric.LyricDisplayTextPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.lyric.RichLyricLineSplitter
+import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
 import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
@@ -533,7 +534,7 @@ internal object IslandSlotContentAssembler {
                     continuous = !independentSlots,
                     version = LyriconDataBridge.versionCounter.get(),
                     lineSignature = lineContentSignature(
-                        lineOverride ?: processedRawLine(prefs, config)
+                        displayLyricLine(prefs, lineOverride ?: processedRawLine(prefs, config))
                     ),
                     styleSignature = config.styleSignature,
                     title = mediaInfo.title,
@@ -1719,9 +1720,12 @@ internal object IslandSlotContentAssembler {
     /**
      * 按偏好生成超级岛/实时动态通知的最终歌词副本，不反写歌词源状态。
      */
-    private fun displayLyricLine(
+    internal fun displayLyricLine(
         prefs: SharedPreferences,
-        line: IRichLyricLine?
+        line: IRichLyricLine?,
+        playerPackageName: String? = LyriconDataBridge.currentLyricPackageName
+            ?: LyriconDataBridge.activePackageName,
+        simplifyText: ((String) -> String)? = null,
     ): IRichLyricLine? {
         line ?: return null
         if (line.isTitleLine() || (
@@ -1730,11 +1734,27 @@ internal object IslandSlotContentAssembler {
                 )) {
             return line
         }
-        val removeSpaces = prefs.getBoolean(
+        val removeSpaces = IslandRuntimePreferenceReader.getBoolean(
+            prefs,
             RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES,
             RootConstants.DEFAULT_HOOK_REMOVE_CJK_LYRIC_SPACES,
         )
-        return if (removeSpaces) CjkLyricWhitespacePolicy.transformLine(line) else line
+        val simplifyTraditionalRaw = IslandRuntimePreferenceReader.getBoolean(
+            prefs,
+            RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+            RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+        )
+        val converter = simplifyText ?: ChineseUtils::toSimplified
+        val simplifyTraditional = LyricDisplayTextPolicy.shouldSimplifyTraditionalLyrics(
+            enabled = simplifyTraditionalRaw,
+            packageName = playerPackageName,
+        )
+        return LyricDisplayTextPolicy.transformLine(
+            line = line,
+            simplifyTraditional = simplifyTraditional,
+            removeCjkSpaces = removeSpaces,
+            simplify = converter,
+        )
     }
 
 }

@@ -34,14 +34,15 @@ import android.view.animation.DecelerateInterpolator
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
-import com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWhitespacePolicy
+import com.juren233.hyperlyricsenhanced.common.lyric.LyricDisplayTextPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
+import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
 import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationRecovery
-import com.juren233.hyperlyricsenhanced.root.HookEntry
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.PureMusicKeywords
+import com.juren233.hyperlyricsenhanced.root.island.IslandRuntimePreferenceReader
 import com.juren233.hyperlyricsenhanced.root.utils.DisplayDiagnosticLogger
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.MediaCardDiagnosticLogger
@@ -58,20 +59,54 @@ import java.util.Collections
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
 
-internal fun NotificationMediaAodLyricHooker.currentContent(style: AodTextStyleConfig): AodLyricContent {
+internal fun NotificationMediaAodLyricHooker.isSimplifyTraditionalLyricsActive(
+    playerPackageName: String?,
+    prefsOverride: SharedPreferences? = prefs,
+): Boolean {
+    val currentLine = LyriconDataBridge.currentLyricLine ?: return false
+    if (currentLine.metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true) return false
+    val enabled = prefsOverride?.let {
+        IslandRuntimePreferenceReader.getBoolean(
+            it,
+            RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+            RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
+        )
+    } == true
+    return LyricDisplayTextPolicy.shouldSimplifyTraditionalLyrics(enabled, playerPackageName)
+}
+
+internal fun NotificationMediaAodLyricHooker.currentContent(
+    style: AodTextStyleConfig,
+    playerPackageName: String? = LyriconDataBridge.currentLyricPackageName
+        ?: LyriconDataBridge.activePackageName,
+    context: Context? = null,
+    prefsOverride: SharedPreferences? = prefs,
+): AodLyricContent {
     val currentLine = LyriconDataBridge.currentLyricLine
-    val removeCjkLyricSpaces = currentLine != null && prefs?.getBoolean(
-        RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES,
-        RootConstants.DEFAULT_HOOK_REMOVE_CJK_LYRIC_SPACES,
-    ) == true && currentLine.metadata?.getBoolean(
+    val isLyricLine = currentLine != null && currentLine.metadata?.getBoolean(
         SongPreprocessor.KEY_TITLE_LINE
     ) != true
+    val removeCjkLyricSpaces = isLyricLine && prefsOverride?.let {
+        IslandRuntimePreferenceReader.getBoolean(
+            it,
+            RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES,
+            RootConstants.DEFAULT_HOOK_REMOVE_CJK_LYRIC_SPACES,
+        )
+    } == true
+    val simplifyTraditionalLyrics = isSimplifyTraditionalLyricsActive(playerPackageName, prefsOverride)
     /** 只处理 AOD 展示文本，发音 roma 不进入此处理。 */
-    fun displayText(text: String?): String? = if (removeCjkLyricSpaces) {
-        CjkLyricWhitespacePolicy.transformText(text)
-    } else {
-        text
-    }
+    fun displayText(text: String?): String? = LyricDisplayTextPolicy.transformText(
+        text = text,
+        simplifyTraditional = simplifyTraditionalLyrics,
+        removeCjkSpaces = removeCjkLyricSpaces,
+        simplify = { value ->
+            if (context != null) {
+                ChineseUtils.toSimplified(context, value)
+            } else {
+                ChineseUtils.toSimplified(value)
+            }
+        },
+    )
     val suppressNoLyricPlaceholder =
         AodMediaLyricPolicy.shouldSuppressNoLyricPlaceholder(
             isTextMode = LyriconDataBridge.isTextMode,

@@ -10,6 +10,7 @@ import android.os.SystemClock
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricWordsMetadataCodec
+import com.juren233.hyperlyricsenhanced.common.lyric.TraditionalLyricsSimplifier
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
 import com.juren233.hyperlyricsenhanced.lyric.model.extensions.deepCopy
 import com.juren233.hyperlyricsenhanced.lyric.model.extensions.normalize
@@ -50,6 +51,27 @@ internal object AodWordProgress {
     }
 
     private val normalizedCache = IdentityHashMap<List<LyricWord>, List<LyricWord>>()
+    private val simplifiedWordsCache = IdentityHashMap<List<LyricWord>, List<LyricWord>>()
+
+    /**
+     * 展示层逐字繁简转换：按规范化后的列表实例缓存结果，保证 100ms 轮询期间与
+     * [AodWordSyncTextView] 的引用判等一致，且不修改原始逐字对象。
+     */
+    fun simplifyWords(
+        words: List<LyricWord>?,
+        simplify: (String) -> String,
+    ): List<LyricWord>? {
+        words ?: return null
+        synchronized(simplifiedWordsCache) {
+            simplifiedWordsCache[words]?.let { return it }
+        }
+        val transformed = TraditionalLyricsSimplifier.simplifyWords(words, simplify) ?: return null
+        synchronized(simplifiedWordsCache) {
+            if (simplifiedWordsCache.size >= NORMALIZED_CACHE_SIZE) simplifiedWordsCache.clear()
+            simplifiedWordsCache[words] = transformed
+        }
+        return transformed
+    }
 
     /**
      * 时长短得没法看出扫字过程的词（数据里常见 1ms、10ms），如果和下一个词之间还有空档，

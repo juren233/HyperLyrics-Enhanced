@@ -99,8 +99,14 @@ REQUIRED_CONTRACT_CLASSES = (
     "com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceStatus",
     "com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceMetadata",
     "com.juren233.hyperlyricsenhanced.common.lyric.ChineseLyricsPolicy",
+    "com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionCodec",
+    "com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionLine",
+    "com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionLine$Companion",
+    "com.juren233.hyperlyricsenhanced.common.lyric.AppleNativeCompanionLine$$serializer",
     "com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationMatchStat",
     "com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationMatchStatsCodec",
+    "com.juren233.hyperlyricsenhanced.common.lyric.OnlineSourceContentState",
+    "com.juren233.hyperlyricsenhanced.common.lyric.OnlineSourceContentStatesCodec",
     "com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationContentPolicy",
     "com.juren233.hyperlyricsenhanced.online.OnlineTranslationSourcePreferences",
     "com.juren233.hyperlyricsenhanced.online.model.Source",
@@ -234,19 +240,68 @@ def find_apkanalyzer(explicit: str | None) -> str:
     raise FileNotFoundError("找不到 apkanalyzer；请通过 --apkanalyzer 或 ANDROID_HOME 指定 Android SDK")
 
 
-def read_defined_classes(apkanalyzer: str, apk: Path) -> set[str]:
+CLASS_LINE_PATTERN = re.compile(r"^C\s+\S+\s+\d+\s+\d+\s+\d+\s+(\S+)$")
+FIELD_LINE_PATTERN = re.compile(r"^F\s+\S+\s+\d+\s+\d+\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)$")
+METHOD_LINE_PATTERN = re.compile(
+    r"^M\s+\S+\s+\d+\s+\d+\s+\d+\s+(\S+)\s+(?:(\S+)\s+)?(\S+)\((.*)\)$"
+)
+PRIMITIVE_TYPES = frozenset(
+    {"int", "long", "boolean", "float", "double", "byte", "short", "char", "void"}
+)
+
+
+def is_obfuscated_type(type_name: str) -> bool:
+    base_type = type_name.strip().rstrip("[]")
+    return bool(base_type) and "." not in base_type and base_type not in PRIMITIVE_TYPES
+
+
+def read_dex_lines(apkanalyzer: str, apk: Path) -> list[str]:
     completed = subprocess.run(
         [apkanalyzer, "dex", "packages", "--defined-only", str(apk)],
         check=True,
         capture_output=True,
         text=True,
     )
-    class_pattern = re.compile(r"^C\s+\S+\s+\d+\s+\d+\s+\d+\s+(\S+)$")
+    return completed.stdout.splitlines()
+
+
+def extract_defined_classes(dex_lines: list[str]) -> set[str]:
     return {
         match.group(1)
-        for line in completed.stdout.splitlines()
-        if (match := class_pattern.match(line)) is not None
+        for line in dex_lines
+        if (match := CLASS_LINE_PATTERN.match(line)) is not None
     }
+
+
+def find_obfuscated_contract_members(
+    dex_lines: list[str],
+    contract_classes: set[str],
+) -> list[str]:
+    problems: list[str] = []
+    for line in dex_lines:
+        if (field_match := FIELD_LINE_PATTERN.match(line)) is not None:
+            cls, field_type, field_name = field_match.groups()
+            if cls in contract_classes and is_obfuscated_type(field_type):
+                problems.append(f"{cls}.{field_name} (字段类型被混淆为 {field_type})")
+        elif (method_match := METHOD_LINE_PATTERN.match(line)) is not None:
+            cls, return_type, method_name, params = method_match.groups()
+            if cls not in contract_classes:
+                continue
+            if return_type and is_obfuscated_type(return_type):
+                problems.append(
+                    f"{cls}.{method_name} (返回类型被混淆为 {return_type})"
+                )
+            for param in params.split(","):
+                param_type = param.strip()
+                if is_obfuscated_type(param_type):
+                    problems.append(
+                        f"{cls}.{method_name} (参数类型被混淆为 {param_type})"
+                    )
+    return sorted(set(problems))
+
+
+def read_defined_classes(apkanalyzer: str, apk: Path) -> set[str]:
+    return extract_defined_classes(read_dex_lines(apkanalyzer, apk))
 
 
 def main() -> int:
@@ -260,15 +315,19 @@ def main() -> int:
 
     try:
         apkanalyzer = find_apkanalyzer(args.apkanalyzer)
-        defined_classes = read_defined_classes(apkanalyzer, args.apk)
+        dex_lines = read_dex_lines(apkanalyzer, args.apk)
+        defined_classes = extract_defined_classes(dex_lines)
     except (FileNotFoundError, subprocess.CalledProcessError) as error:
         print(f"Provider ABI 校验无法执行: {error}", file=sys.stderr)
         return 2
 
-    required = {
+    core_contract = {
         *(f"{PROVIDER_PACKAGE}.{name}" for name in REQUIRED_PROVIDER_CLASSES),
-        *REQUIRED_KOTLIN_RUNTIME_CLASSES,
         *REQUIRED_CONTRACT_CLASSES,
+    }
+    required = {
+        *core_contract,
+        *REQUIRED_KOTLIN_RUNTIME_CLASSES,
         *REQUIRED_LYRICON_RUNTIME_CLASSES,
         *REQUIRED_LYRICON_SUBSCRIBER_CLASSES,
         *REQUIRED_LYRICON_CENTRAL_CLASSES,
@@ -278,6 +337,13 @@ def main() -> int:
         print("Provider ABI 校验失败，以下宿主类在 APK 中缺少原始二进制名称：", file=sys.stderr)
         for class_name in missing:
             print(f"- {class_name}", file=sys.stderr)
+        return 1
+
+    obfuscated_members = find_obfuscated_contract_members(dex_lines, core_contract)
+    if obfuscated_members:
+        print("Provider ABI 校验失败，以下宿主契约成员包含被混淆类型签名：", file=sys.stderr)
+        for member in obfuscated_members:
+            print(f"- {member}", file=sys.stderr)
         return 1
 
     with zipfile.ZipFile(args.apk) as apk_zip:

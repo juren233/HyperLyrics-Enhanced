@@ -6,9 +6,11 @@
 
 package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
+import android.content.Context
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
 import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.IRichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.view.hasLyricLineAdvanced
+import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
 
 /** 一次应用里各逐字行要绑定的逐字数据（开关关闭的行为 null），以及间奏指示的起止时间。 */
 internal data class AodRowWords(
@@ -29,18 +31,33 @@ internal data class AodRowWords(
 internal object AodLyricRowsApply {
 
     /** 按 [style] 的「逐字效果」「灵动圆点」开关，从当前歌词行取各行逐字数据。 */
-    fun currentWords(style: AodTextStyleConfig, mainText: String): AodRowWords {
+    fun currentWords(
+        style: AodTextStyleConfig,
+        mainText: String,
+        simplifyTraditional: Boolean = false,
+        context: Context? = null,
+    ): AodRowWords {
         val wordSync = style.wordSyncEffect
+        fun maybeSimplify(words: List<LyricWord>?): List<LyricWord>? {
+            if (!simplifyTraditional || words == null) return words
+            return AodWordProgress.simplifyWords(words) { text ->
+                if (context != null) {
+                    ChineseUtils.toSimplified(context, text)
+                } else {
+                    ChineseUtils.toSimplified(text)
+                }
+            }
+        }
         return AodRowWords(
             // 逐字开着时，逐行歌词也按该行起止时间逐字推进，只看息屏自己的开关。
             main = if (wordSync) {
-                AodWordProgress.mainWords() ?: AodWordProgress.lineSpanWords(mainText)
+                maybeSimplify(AodWordProgress.mainWords()) ?: AodWordProgress.lineSpanWords(mainText)
             } else {
                 null
             },
-            backing = if (wordSync) AodWordProgress.backingWords() else null,
-            overlappingMain = if (wordSync) AodWordProgress.overlappingMainWords() else null,
-            overlappingBacking = if (wordSync) AodWordProgress.overlappingBackingWords() else null,
+            backing = if (wordSync) maybeSimplify(AodWordProgress.backingWords()) else null,
+            overlappingMain = if (wordSync) maybeSimplify(AodWordProgress.overlappingMainWords()) else null,
+            overlappingBacking = if (wordSync) maybeSimplify(AodWordProgress.overlappingBackingWords()) else null,
             interlude = if (style.interludeDots) AodWordProgress.interludeRange() else null,
         )
     }

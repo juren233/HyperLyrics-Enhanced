@@ -253,6 +253,8 @@
     <string name="early_next_line_preview_ms">%1$d ms</string>
     <string name="title_remove_cjk_lyric_spaces">Remove Spaces from CJK Lyrics</string>
     <string name="summary_remove_cjk_lyric_spaces">Applies only to HyperIsland, Live Update notifications, and AOD</string>
+    <string name="title_simplify_traditional_lyrics">Convert Traditional Lyrics to Simplified</string>
+    <string name="summary_simplify_traditional_lyrics">For Apple Music, configure in Apple Music Optimizations</string>
     <string name="title_custom_config">Custom Config</string>
     <string name="title_media_cards">Media Notification Card</string>
     <string name="media_card_tab_notification_center">Notification Center</string>

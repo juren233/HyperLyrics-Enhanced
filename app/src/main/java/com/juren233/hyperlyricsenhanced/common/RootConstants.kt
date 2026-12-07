@@ -149,6 +149,8 @@ object RootConstants {
 
     const val KEY_HOOK_REMOVE_CJK_LYRIC_SPACES =
         "key_hook_remove_cjk_lyric_spaces"
+    const val KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS =
+        "key_hook_simplify_traditional_lyrics"
 
 
     const val KEY_HOOK_EARLY_NEXT_LINE_PREVIEW = "key_hook_early_next_line_preview"
@@ -414,6 +416,7 @@ object RootConstants {
     const val DEFAULT_HOOK_LYRIC_MODE_LANDSCAPE = HOOK_LYRIC_MODE_FOLLOW_PORTRAIT
     const val DEFAULT_HOOK_LYRICON_PROVIDER_DELAY = 0
     const val DEFAULT_HOOK_REMOVE_CJK_LYRIC_SPACES = false
+    const val DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS = false
     const val APPLE_MUSIC_CONTENT_UI_LANGUAGE_NONE = AppleMusicPreferenceKeys.APPLE_MUSIC_CONTENT_UI_LANGUAGE_NONE
     const val APPLE_MUSIC_CONTENT_UI_LANGUAGE_ZH_HANS_CN = AppleMusicPreferenceKeys.APPLE_MUSIC_CONTENT_UI_LANGUAGE_ZH_HANS_CN
     const val APPLE_MUSIC_CONTENT_UI_LANGUAGE_ZH_HANS_US = AppleMusicPreferenceKeys.APPLE_MUSIC_CONTENT_UI_LANGUAGE_ZH_HANS_US
