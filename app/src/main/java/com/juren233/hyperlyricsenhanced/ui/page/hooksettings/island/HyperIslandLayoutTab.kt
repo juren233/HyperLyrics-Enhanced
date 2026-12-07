@@ -21,7 +21,6 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.IslandSideLength
 import com.juren233.hyperlyricsenhanced.common.LyricModeResolver
 import com.juren233.hyperlyricsenhanced.common.RootConstants
-import com.juren233.hyperlyricsenhanced.ui.component.SegmentedTabs
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.lyricModeScopedSummary
@@ -129,18 +128,15 @@ private fun WidthAndPaddingCard(state: HyperIslandWorkspaceState) {
                 onCheckedChange = state::updateDuetFixedLength,
             )
         }
-        CardOptionBlock(title = stringResource(R.string.title_island_side_length_limit)) {
-            SegmentedTabs(
-                labels = listOf(
-                    stringResource(R.string.option_island_side_length_limit_auto),
-                    stringResource(R.string.option_island_side_length_limit_manual),
-                ),
-                selectedIndex = if (state.dynamicLimit) 0 else 1,
-                onSelect = { state.updateDynamicLimit(it == 0) },
-                // 卡片底色与分段默认底槽相同，卡内用选项块底色分出底槽。
-                trackColor = islandOptionWellColor(),
-            )
-        }
+        OverlayDropdownPreference(
+            title = stringResource(R.string.title_island_side_length_limit),
+            items = listOf(
+                stringResource(R.string.option_island_side_length_limit_auto),
+                stringResource(R.string.option_island_side_length_limit_manual),
+            ),
+            selectedIndex = sideLengthLimitIndex(state.dynamicLimit),
+            onSelectedIndexChange = { state.updateDynamicLimit(isDynamicSideLengthLimit(it)) },
+        )
         AnimatedVisibility(visible = !state.dynamicLimit, enter = SectionEnter, exit = SectionExit) {
             BasicComponent(
                 title = stringResource(R.string.title_island_side_length),
@@ -188,6 +184,11 @@ private fun WidthAndPaddingCard(state: HyperIslandWorkspaceState) {
         }
     }
 }
+
+/** 「单侧长度上限」选择列表：第 0 项「跟随时间位置」（动态上限），第 1 项「自定义」。 */
+internal fun sideLengthLimitIndex(dynamicLimit: Boolean): Int = if (dynamicLimit) 0 else 1
+
+internal fun isDynamicSideLengthLimit(index: Int): Boolean = index == 0
 
 /** 一侧内容的内边距格：点按弹出内边距输入框。 */
 @Composable

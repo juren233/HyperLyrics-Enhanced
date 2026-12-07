@@ -226,4 +226,19 @@ class HyperIslandWorkspaceStateTest {
         state.updateAppLogoTintMode(99)
         assertEquals(RootConstants.ISLAND_APP_LOGO_TINT_MAX, state.appLogoTintMode)
     }
+
+    @Test
+    fun sideLengthLimitList_mapsBothWaysOntoTheStoredSwitch() {
+        // 第 0 项「跟随时间位置」= 动态上限开，第 1 项「自定义」= 关；沿用原布尔键，老设置不用迁移。
+        assertEquals(0, sideLengthLimitIndex(dynamicLimit = true))
+        assertEquals(1, sideLengthLimitIndex(dynamicLimit = false))
+        assertEquals(true, isDynamicSideLengthLimit(0))
+        assertEquals(false, isDynamicSideLengthLimit(1))
+
+        prefs.edit(commit = true) { putBoolean(RootConstants.KEY_HOOK_ISLAND_DYNAMIC_LIMIT, true) }
+        val state = HyperIslandWorkspaceState(prefs)
+        assertEquals(0, sideLengthLimitIndex(state.dynamicLimit))
+        state.updateDynamicLimit(isDynamicSideLengthLimit(1))
+        assertStored(mapOf(RootConstants.KEY_HOOK_ISLAND_DYNAMIC_LIMIT to false))
+    }
 }

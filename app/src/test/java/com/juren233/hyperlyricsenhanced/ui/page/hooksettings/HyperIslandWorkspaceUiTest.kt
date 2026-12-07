@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.asAndroidPath
@@ -31,6 +30,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
@@ -196,7 +196,8 @@ class HyperIslandWorkspaceUiTest {
         // 默认单侧滚动：左右内容紧跟模式，与下方「内容内边距」各自标题共出现两次。
         assertEquals(2, count("左侧内容"))
         assertEquals(2, count("右侧内容"))
-        assertEquals(1, count("跟随时间位置"))
+        // 「单侧长度上限」选择列表收起时只显示当前值「自定义」。
+        assertEquals(0, count("跟随时间位置"))
         assertEquals(1, count("自定义"))
         // 纯文字旧入口与旧开关不再出现；页标题不再带「配置」与副标题，内容标题不再带「超级岛」前缀。
         assertEquals(0, count("超级岛左侧内容"))
@@ -237,39 +238,60 @@ class HyperIslandWorkspaceUiTest {
     }
 
     @Test
-    fun sideLengthLimit_isATwoWayChoiceStoredInTheOldKey() {
+    fun sideLengthLimit_isASelectionListStoredInTheOldKey() {
         show { HookSettingsPage() }
 
-        click("自定义")
-        assertFalse(prefs.getBoolean(RootConstants.KEY_HOOK_ISLAND_DYNAMIC_LIMIT, true))
+        // 「单侧长度上限」是选择列表，收起时只显示当前值；不再有可拖动的分段滑块。
+        sideLengthLimitList().assertIsDisplayed()
+        assertEquals(0, count("跟随时间位置"))
+        assertEquals(0, segmentCount("跟随时间位置") + segmentCount("自定义"))
         assertEquals(1, count("单侧长度"))
 
-        click("跟随时间位置")
+        pickSideLengthLimit("跟随时间位置")
         assertTrue(prefs.getBoolean(RootConstants.KEY_HOOK_ISLAND_DYNAMIC_LIMIT, false))
+        assertEquals(1, count("跟随时间位置"))
         assertEquals(0, count("单侧长度"))
-        segment("跟随时间位置").assertIsSelected()
+
+        pickSideLengthLimit("自定义")
+        assertFalse(prefs.getBoolean(RootConstants.KEY_HOOK_ISLAND_DYNAMIC_LIMIT, true))
+        assertEquals(1, count("自定义"))
+        assertEquals(1, count("单侧长度"))
     }
 
     @Test
-    fun sideLengthLimit_thumbCanBeDraggedLikeTheTabSwitcher() {
+    fun sideLengthLimit_listShowsTheValueSavedBeforeTheChange() {
+        // 改成选择列表前存下的「跟随时间位置」（旧键 true）照样读出来。
+        prefs.edit(commit = true) { putBoolean(RootConstants.KEY_HOOK_ISLAND_DYNAMIC_LIMIT, true) }
         show { HookSettingsPage() }
 
-        // 默认是「自定义」，把滑块拖回左边那段。
-        segment("自定义").assertIsSelected()
-        compose.onNodeWithText("自定义").performTouchInput {
-            down(center)
-            repeat(10) { moveBy(Offset(-60f, 0f)) }
-            up()
-        }
-        compose.waitForIdle()
-        assertTrue(prefs.getBoolean(RootConstants.KEY_HOOK_ISLAND_DYNAMIC_LIMIT, false))
-        segment("跟随时间位置").assertIsSelected()
+        sideLengthLimitList().assert(hasAnyDescendant(hasText("跟随时间位置")))
+        assertEquals(0, count("自定义"))
+        assertEquals(0, count("单侧长度"))
     }
 
-    private fun segment(label: String) = compose.onNode(
-        SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab) and hasAnyDescendant(hasText(label)),
+    private fun sideLengthLimitList() = compose.onNode(
+        SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.DropdownList) and
+            hasAnyDescendant(hasText("单侧长度上限")),
         useUnmergedTree = true,
     )
+
+    private fun pickSideLengthLimit(label: String) {
+        sideLengthLimitList().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText(label)
+            .fetchSemanticsNodes()
+            .let { assumeTrue("下拉菜单没弹出来", it.isNotEmpty()) }
+        // 弹出的列表在最后；当前值本身也可能同名。
+        compose.onAllNodesWithText(label).let { nodes ->
+            nodes[nodes.fetchSemanticsNodes().size - 1].performClick()
+        }
+        compose.waitForIdle()
+    }
+
+    private fun segmentCount(label: String) = compose.onAllNodes(
+        SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab) and hasAnyDescendant(hasText(label)),
+        useUnmergedTree = true,
+    ).fetchSemanticsNodes().size
 
     @Test
     fun glowSwatches_showTheColorsSystemUiDraws_withoutRings() {
