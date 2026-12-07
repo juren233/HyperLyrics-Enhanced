@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -460,37 +461,47 @@ private fun TimeText(text: String, color: Color, modifier: Modifier) {
 
 /** 封面右下角的来源应用图标：media_app_icon_width 16dp，圆角 media_app_icon_bg_radius 5dp。 */
 @Composable
-private fun AppBadge(visible: Boolean, modifier: Modifier) {
+internal fun AppBadge(visible: Boolean, modifier: Modifier) {
     AnimatedVisibility(visible = visible, enter = SectionEnter, exit = SectionExit, modifier = modifier) {
-        Canvas(modifier = Modifier.size(16.dp)) {
-            val side = size.minDimension
-            drawRoundRect(
-                brush = Brush.linearGradient(listOf(Color(0xFFFF5A7A), Color(0xFFFF2D55))),
-                cornerRadius = CornerRadius(5.dp.toPx()),
-            )
-            // 音符：符头加符杆。
-            drawCircle(Color.White, side * 0.14f, Offset(side * 0.4f, side * 0.66f))
-            drawLine(
-                Color.White,
-                Offset(side * 0.53f, side * 0.66f),
-                Offset(side * 0.53f, side * 0.24f),
-                strokeWidth = side * 0.1f,
-                cap = StrokeCap.Round,
-            )
-            drawLine(
-                Color.White,
-                Offset(side * 0.53f, side * 0.24f),
-                Offset(side * 0.72f, side * 0.32f),
-                strokeWidth = side * 0.1f,
-                cap = StrokeCap.Round,
-            )
-        }
+        SampleAppIcon(size = 16.dp, cornerRadius = 5.dp)
     }
+}
+
+/** 预览里「示例音乐应用」的图标：粉色渐变圆角方块加白色音符。AOD 预览里的应用图标也用它。 */
+@Composable
+internal fun SampleAppIcon(size: Dp, cornerRadius: Dp, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(size)) {
+        val side = this.size.minDimension
+        drawRoundRect(
+            brush = Brush.linearGradient(listOf(Color(0xFFFF5A7A), Color(0xFFFF2D55))),
+            cornerRadius = CornerRadius(cornerRadius.toPx()),
+        )
+        drawSampleAppNote(Color.White, side)
+    }
+}
+
+/** 示例应用图标里的音符：符头加符杆，按边长 [side] 等比画。 */
+internal fun DrawScope.drawSampleAppNote(color: Color, side: Float) {
+    drawCircle(color, side * 0.14f, Offset(side * 0.4f, side * 0.66f))
+    drawLine(
+        color,
+        Offset(side * 0.53f, side * 0.66f),
+        Offset(side * 0.53f, side * 0.24f),
+        strokeWidth = side * 0.1f,
+        cap = StrokeCap.Round,
+    )
+    drawLine(
+        color,
+        Offset(side * 0.53f, side * 0.24f),
+        Offset(side * 0.72f, side * 0.32f),
+        strokeWidth = side * 0.1f,
+        cap = StrokeCap.Round,
+    )
 }
 
 /** 设备切换按钮：系统图标 ic_media_seamless（32 视口，填充透明度 0.6），在 34dp 的位置里等比放大。 */
 @Composable
-private fun DeviceSwitchGlyph(color: Color, modifier: Modifier) {
+internal fun DeviceSwitchGlyph(color: Color, modifier: Modifier) {
     val path = remember {
         PathParser().parsePathString(SEAMLESS_PATH).toPath().apply { fillType = PathFillType.EvenOdd }
     }
@@ -602,10 +613,10 @@ private val CardWidth = 361.dp
 private val CardHeight = 185.dp
 
 /** album_art_width。 */
-private val CoverSize = 52.5.dp
+internal val CoverSize = 52.5.dp
 
 /** album_art_bg_radius。 */
-private val CoverRadius = 10.dp
+internal val CoverRadius = 10.dp
 
 /** media_margin_left 16dp + 封面 52.5dp + album_art_margin_right 12dp。 */
 private val TextStart = 80.5.dp
@@ -618,7 +629,7 @@ private val SwitchStart = CardWidth - 25.dp - 34.dp
 
 private val ActionWidth = 60.dp
 private val TimeWidth = 52.dp
-private val CoverBorder = Color(0x1AFFFFFF)
+internal val CoverBorder = Color(0x1AFFFFFF)
 
 /**
  * 字体直接用手机系统里的字体族，和 TextView 解析 android:fontFamily 的做法一样：
@@ -628,8 +639,8 @@ private val CoverBorder = Color(0x1AFFFFFF)
 private fun systemFont(family: String, style: Int): FontFamily =
     FontFamily(Typeface.create(Typeface.create(family, Typeface.NORMAL), style))
 
-private val TitleFont = systemFont("mipro-demibold", Typeface.BOLD)
-private val ArtistFont = systemFont("MiSans", Typeface.BOLD)
+internal val TitleFont = systemFont("mipro-demibold", Typeface.BOLD)
+internal val ArtistFont = systemFont("MiSans", Typeface.BOLD)
 private val TimeFont = systemFont("Regular", Typeface.NORMAL)
 private val NotificationDarkSurface = Color(0xFF1A1A1A)
 

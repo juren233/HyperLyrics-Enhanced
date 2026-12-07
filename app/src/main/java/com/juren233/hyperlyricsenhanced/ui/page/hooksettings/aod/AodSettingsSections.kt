@@ -1,0 +1,369 @@
+/* Copyright 2026 juren233 */
+package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod
+
+import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.juren233.hyperlyricsenhanced.R
+import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
+import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.CardOptionBlock
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.VisualOptionGrid
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.WorkspaceCard
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+/** 改字号、歌曲信息字号的弹窗入口：由页面持有弹窗状态。 */
+internal class AodTextSizeActions(
+    val onMainClick: () -> Unit,
+    val onBackingClick: () -> Unit,
+    val onTranslationClick: () -> Unit,
+    val onSongInfoClick: () -> Unit,
+)
+
+/** 设置页的标签。「动态效果」排第一，后续动效类功能都放这里；「歌曲信息」只有自定义 AOD 有。 */
+internal enum class AodSettingsTab(@StringRes val label: Int) {
+    EFFECTS(R.string.title_aod_dynamic_effects),
+    LYRICS(R.string.tab_aod_lyrics),
+    SONG_INFO(R.string.title_aod_song_info),
+    PLAYBACK(R.string.tab_aod_playback),
+}
+
+internal val AodSettingsSpec.tabs: List<AodSettingsTab>
+    get() = AodSettingsTab.entries.filter {
+        when (it) {
+            AodSettingsTab.SONG_INFO -> hasSongInfo
+            AodSettingsTab.EFFECTS -> hasDynamicEffects
+            else -> true
+        }
+    }
+
+/**
+ * 一个标签页的内容：
+ * 动态效果 → 歌词（显示哪些行、字号、对唱）→ 歌曲信息（仅自定义 AOD）→ 播放（暂停与切歌）。
+ * 依赖上一项的子项在上一项打开时才展开。
+ */
+@Composable
+internal fun AodSettingsTabContent(
+    tab: AodSettingsTab,
+    state: AodSettingsState,
+    textSizeActions: AodTextSizeActions,
+    onSongInfoDisplayStyleSelected: (Int) -> Unit,
+) {
+    Column {
+        when (tab) {
+            AodSettingsTab.EFFECTS -> {
+                SmallTitle(text = stringResource(R.string.title_aod_section_lyric_motion))
+                AodDynamicEffectsCard(state)
+            }
+            AodSettingsTab.LYRICS -> {
+                SmallTitle(text = stringResource(R.string.title_aod_section_content))
+                AodContentCard(state)
+                SmallTitle(text = stringResource(R.string.title_aod_section_text_size))
+                AodTextSizeCard(state, textSizeActions)
+                SmallTitle(text = stringResource(R.string.title_aod_section_duet))
+                AodDuetCard(state)
+            }
+            AodSettingsTab.SONG_INFO -> AodSongInfoGroups(
+                state,
+                textSizeActions.onSongInfoClick,
+                onSongInfoDisplayStyleSelected,
+            )
+            AodSettingsTab.PLAYBACK -> {
+                SmallTitle(text = stringResource(R.string.title_aod_section_playback))
+                AodPlaybackCard(state)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AodContentCard(state: AodSettingsState) {
+    WorkspaceCard {
+        OverlayDropdownPreference(
+            title = stringResource(R.string.title_translation_pronunciation_display),
+            items = listOf(
+                stringResource(R.string.option_translation_pronunciation_off),
+                stringResource(R.string.option_translation_pronunciation_translation),
+                stringResource(R.string.option_translation_pronunciation_pronunciation),
+            ),
+            selectedIndex = state.translationDisplayMode,
+            onSelectedIndexChange = state::updateTranslationDisplayMode,
+        )
+        // 翻译/发音关闭时这两项都不起作用，跟着收起。
+        AnimatedVisibility(visible = state.translationDisplayed, enter = SectionEnter, exit = SectionExit) {
+            Column {
+                SwitchPreference(
+                    title = stringResource(R.string.title_translation_pronunciation_fallback),
+                    checked = state.translationFallback,
+                    onCheckedChange = state::updateTranslationFallback,
+                )
+                SwitchPreference(
+                    title = stringResource(R.string.title_swap_translation),
+                    checked = state.swapTranslation,
+                    onCheckedChange = state::updateSwapTranslation,
+                )
+            }
+        }
+        SwitchPreference(
+            title = stringResource(R.string.title_next_lyric_line),
+            summary = stringResource(R.string.summary_aod_show_next_lyric),
+            checked = state.showNextLyric,
+            onCheckedChange = state::updateShowNextLyric,
+        )
+        AnimatedVisibility(visible = state.showNextLyric, enter = SectionEnter, exit = SectionExit) {
+            OverlayDropdownPreference(
+                title = stringResource(R.string.title_aod_next_lyric_style),
+                items = listOf(
+                    stringResource(R.string.option_aod_next_lyric_backing),
+                    stringResource(R.string.option_aod_next_lyric_translation),
+                ),
+                selectedIndex = state.nextLyricStyle,
+                onSelectedIndexChange = state::updateNextLyricStyle,
+            )
+        }
+        SwitchPreference(
+            title = stringResource(R.string.title_aod_hide_pure_music_placeholder),
+            checked = state.hidePureMusicPlaceholder,
+            onCheckedChange = state::updateHidePureMusicPlaceholder,
+        )
+    }
+}
+
+@Composable
+private fun AodSongInfoGroups(
+    state: AodSettingsState,
+    onTextSizeClick: () -> Unit,
+    onDisplayStyleSelected: (Int) -> Unit,
+) {
+    val positions = listOf(
+        RootConstants.AOD_SONG_INFO_POSITION_LEFT,
+        RootConstants.AOD_SONG_INFO_POSITION_CENTER,
+        RootConstants.AOD_SONG_INFO_POSITION_RIGHT,
+    )
+    SmallTitle(text = stringResource(R.string.title_aod_song_info_display_style))
+    WorkspaceCard {
+        CardOptionBlock {
+            VisualOptionGrid(
+                values = listOf(
+                    RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_NONE,
+                    RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION,
+                    RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_TEXT_EMBEDDED,
+                ),
+                labels = listOf(
+                    stringResource(R.string.option_aod_song_info_none),
+                    stringResource(R.string.option_aod_song_info_focus_notification),
+                    stringResource(R.string.option_aod_song_info_text_embedded),
+                ),
+                selected = state.songInfoDisplayStyle,
+                onSelect = {
+                    state.updateSongInfoDisplayStyle(it)
+                    onDisplayStyleSelected(it)
+                },
+            ) { AodSongInfoStyleGlyph(it) }
+            // 焦点通知样式要先完成系统侧设置，选中时在宫格下方提示。
+            AnimatedVisibility(
+                visible = state.songInfoDisplayStyle == RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION,
+                enter = SectionEnter,
+                exit = SectionExit,
+            ) {
+                Text(
+                    text = stringResource(R.string.summary_aod_song_info_focus_notification),
+                    fontSize = MiuixTheme.textStyles.body2.fontSize,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+    }
+    // 不显示歌曲信息时，下面这组都不起作用，整组收起。
+    AnimatedVisibility(
+        visible = state.songInfoDisplayStyle != RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_NONE,
+        enter = SectionEnter,
+        exit = SectionExit,
+    ) {
+        Column {
+            SmallTitle(text = stringResource(R.string.title_aod_song_info_layout))
+            WorkspaceCard {
+                OverlayDropdownPreference(
+                    title = stringResource(R.string.title_aod_song_info_format),
+                    items = listOf(
+                        stringResource(R.string.option_aod_song_info_title),
+                        stringResource(R.string.option_aod_song_info_title_artist),
+                        stringResource(R.string.option_aod_song_info_artist_title),
+                    ),
+                    selectedIndex = state.songInfoFormat - RootConstants.AOD_SONG_INFO_FORMAT_TITLE,
+                    onSelectedIndexChange = {
+                        state.updateSongInfoFormat(it + RootConstants.AOD_SONG_INFO_FORMAT_TITLE)
+                    },
+                )
+                // 字号、位置、音乐图标只作用于文本嵌入样式；焦点通知由系统排版。
+                AnimatedVisibility(
+                    visible = state.songInfoDisplayStyle == RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_TEXT_EMBEDDED,
+                    enter = SectionEnter,
+                    exit = SectionExit,
+                ) {
+                    Column {
+                        ArrowPreference(
+                            title = stringResource(R.string.title_aod_song_info_text_size),
+                            endActions = { AodTextSizeValue(value = state.songInfoTextSize) },
+                            onClick = onTextSizeClick,
+                        )
+                        SwitchPreference(
+                            title = stringResource(R.string.title_aod_song_info_icon),
+                            checked = state.showSongInfoIcon,
+                            onCheckedChange = state::updateShowSongInfoIcon,
+                        )
+                        CardOptionBlock(title = stringResource(R.string.title_aod_song_info_position)) {
+                            VisualOptionGrid(
+                                values = positions,
+                                labels = listOf(
+                                    stringResource(R.string.option_aod_song_info_position_left),
+                                    stringResource(R.string.option_aod_song_info_position_center),
+                                    stringResource(R.string.option_aod_song_info_position_right),
+                                ),
+                                selected = state.songInfoPosition,
+                                onSelect = state::updateSongInfoPosition,
+                            ) { AodAlignmentGlyph(position = it, songInfo = true) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AodTextSizeCard(state: AodSettingsState, actions: AodTextSizeActions) {
+    WorkspaceCard {
+        ArrowPreference(
+            title = stringResource(R.string.title_aod_main_text_size),
+            endActions = { AodTextSizeValue(value = state.mainTextSize) },
+            onClick = actions.onMainClick,
+        )
+        ArrowPreference(
+            title = stringResource(R.string.title_aod_backing_text_size),
+            endActions = { AodTextSizeValue(value = state.backingTextSize) },
+            onClick = actions.onBackingClick,
+        )
+        ArrowPreference(
+            title = stringResource(R.string.title_aod_translation_text_size),
+            endActions = { AodTextSizeValue(value = state.translationTextSize) },
+            onClick = actions.onTranslationClick,
+        )
+    }
+}
+
+@Composable
+private fun AodDuetCard(state: AodSettingsState) {
+    WorkspaceCard {
+        SwitchPreference(
+            title = stringResource(R.string.title_aod_duet_lyrics),
+            summary = stringResource(R.string.summary_aod_duet_lyrics),
+            checked = state.duetLyrics,
+            onCheckedChange = state::updateDuetLyrics,
+        )
+        AnimatedVisibility(visible = state.duetLyrics, enter = SectionEnter, exit = SectionExit) {
+            Column {
+                SwitchPreference(
+                    title = stringResource(R.string.title_aod_center_non_duet_song),
+                    checked = state.centerNonDuetSong,
+                    onCheckedChange = state::updateCenterNonDuetSong,
+                )
+                SwitchPreference(
+                    title = stringResource(R.string.title_center_group_vocals),
+                    checked = state.centerGroupVocals,
+                    onCheckedChange = state::updateCenterGroupVocals,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AodDynamicEffectsCard(state: AodSettingsState) {
+    WorkspaceCard {
+        if (state.spec.wordSyncEffectKey != null) {
+            SwitchPreference(
+                title = stringResource(R.string.title_aod_word_sync_effect),
+                summary = stringResource(R.string.summary_aod_word_sync_effect),
+                checked = state.wordSyncEffect,
+                onCheckedChange = state::updateWordSyncEffect,
+            )
+        }
+        if (state.spec.interludeDotsKey != null) {
+            SwitchPreference(
+                title = stringResource(R.string.title_aod_interlude_dots),
+                summary = stringResource(R.string.summary_aod_interlude_dots),
+                checked = state.interludeDots,
+                onCheckedChange = state::updateInterludeDots,
+            )
+        }
+        if (state.spec.lyricScrollKey != null) {
+            SwitchPreference(
+                title = stringResource(R.string.title_aod_lyric_scroll),
+                summary = stringResource(R.string.summary_aod_lyric_scroll),
+                checked = state.lyricScroll,
+                onCheckedChange = state::updateLyricScroll,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AodPlaybackCard(state: AodSettingsState) {
+    WorkspaceCard {
+        OverlayDropdownPreference(
+            title = stringResource(R.string.title_aod_pause_style),
+            items = listOf(
+                stringResource(R.string.option_aod_pause_style_restore),
+                stringResource(R.string.option_aod_pause_style_keep_lyrics),
+            ),
+            selectedIndex = state.pauseStyle,
+            onSelectedIndexChange = state::updatePauseStyle,
+        )
+        SwitchPreference(
+            title = stringResource(R.string.title_aod_next_song_preview),
+            summary = stringResource(R.string.summary_island_next_song_preview),
+            checked = state.nextSongPreview,
+            onCheckedChange = state::updateNextSongPreview,
+        )
+        AnimatedVisibility(visible = state.nextSongPreview, enter = SectionEnter, exit = SectionExit) {
+            CardOptionBlock(title = stringResource(R.string.title_aod_next_song_preview_position)) {
+                VisualOptionGrid(
+                    values = listOf(
+                        RootConstants.AOD_NEXT_SONG_PREVIEW_POSITION_LEFT,
+                        RootConstants.AOD_NEXT_SONG_PREVIEW_POSITION_CENTER,
+                        RootConstants.AOD_NEXT_SONG_PREVIEW_POSITION_RIGHT,
+                    ),
+                    labels = listOf(
+                        stringResource(R.string.option_aod_song_info_position_left),
+                        stringResource(R.string.option_aod_song_info_position_center),
+                        stringResource(R.string.option_aod_song_info_position_right),
+                    ),
+                    selected = state.nextSongPreviewPosition,
+                    onSelect = state::updateNextSongPreviewPosition,
+                ) { AodAlignmentGlyph(position = it, songInfo = false) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AodTextSizeValue(value: Int) {
+    Text(
+        text = value.toString(),
+        fontSize = MiuixTheme.textStyles.body2.fontSize,
+        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+    )
+}

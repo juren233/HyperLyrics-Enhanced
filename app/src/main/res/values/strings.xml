@@ -587,7 +587,6 @@
     <string name="option_aod_next_lyric_backing">伴唱</string>
     <string name="option_aod_next_lyric_translation">翻译</string>
     <string name="format_aod_text_size_placeholder">默认 %1$d（范围 %2$d-%3$d）</string>
-    <string name="title_aod_display_style">显示样式</string>
     <string name="title_aod_song_info">歌曲信息</string>
     <string name="title_aod_song_info_format">歌曲信息格式</string>
     <string name="title_aod_song_info_text_size">歌曲信息文字大小</string>
@@ -813,6 +812,19 @@
     <string name="title_island_pure_music_keywords">纯音乐判定关键词</string>
     <string name="title_aod_hide_pure_music_placeholder">纯音乐隐藏占位歌词</string>
     <string name="title_aod_dynamic_effects">动态效果</string>
+    <string name="title_aod_section_content">歌词内容</string>
+    <string name="title_aod_section_text_size">字号</string>
+    <string name="title_aod_section_duet">对唱</string>
+    <string name="title_aod_section_playback">暂停与切歌</string>
+    <string name="tab_aod_lyrics">歌词</string>
+    <string name="title_aod_section_lyric_motion">歌词动效</string>
+    <string name="tab_aod_playback">播放</string>
+    <string name="title_aod_song_info_layout">内容与排版</string>
+    <string name="title_aod_song_info_display_style">显示方式</string>
+    <string name="summary_aod_word_sync_effect">按逐字时间点亮正在唱的歌词</string>
+    <string name="summary_aod_interlude_dots">前奏和间奏时显示动态圆点</string>
+    <string name="summary_aod_lyric_scroll">显示下一句且不显示翻译时，换句向上滚动</string>
+    <string name="sample_aod_translation">在星星坠落的夜晚</string>
     <string name="title_aod_word_sync_effect">逐字效果</string>
     <string name="title_aod_interlude_dots">灵动圆点</string>
     <string name="title_aod_lyric_scroll">歌词滚动</string>
