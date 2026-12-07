@@ -20,9 +20,12 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Navigator
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.LocalNowPlayingOverride
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.NowPlayingOverride
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -68,11 +71,15 @@ class AodSettingsPageUiTest {
         controller = null
     }
 
-    private fun launch(page: @Composable () -> Unit) {
+    /** 默认按「没在播放」启动，预览显示示例内容；[nowPlaying] 是系统界面的当前快照。 */
+    private fun launch(nowPlaying: NowPlayingSnapshot? = null, page: @Composable () -> Unit) {
         controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller!!.get().setContent {
             ThemeUtils.MiuixThemeWrapper {
-                CompositionLocalProvider(LocalNavigator provides Navigator(mutableListOf())) { page() }
+                CompositionLocalProvider(
+                    LocalNavigator provides Navigator(mutableListOf()),
+                    LocalNowPlayingOverride provides NowPlayingOverride(nowPlaying),
+                ) { page() }
             }
         }
         compose.waitForIdle()
@@ -80,9 +87,21 @@ class AodSettingsPageUiTest {
 
     private fun count(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().size
 
-    private fun previewCount(text: String) = compose.onAllNodes(
-        hasText(text) and hasAnyAncestor(hasTestTag(AOD_PREVIEW_TEST_TAG)),
+    private fun previewCount(text: String, substring: Boolean = false) = compose.onAllNodes(
+        hasText(text, substring = substring) and hasAnyAncestor(hasTestTag(AOD_PREVIEW_TEST_TAG)),
     ).fetchSemanticsNodes().size
+
+    private fun playing(isPlaying: Boolean = true) = NowPlayingSnapshot(
+        packageName = "com.example.player",
+        isPlaying = isPlaying,
+        title = "测试歌名",
+        artist = "测试歌手",
+        lyric = "测试歌词第一句",
+        translation = "",
+        roma = "",
+        nextLyric = "测试歌词第二句",
+        coverKey = "key-1",
+    )
 
     @Test
     fun `dynamic effects come first and lock screen page has three tabs`() {
@@ -166,5 +185,47 @@ class AodSettingsPageUiTest {
         assertEquals(1, count("歌曲信息格式"))
         assertEquals(1, count("歌曲信息位置"))
         assertEquals(1, previewCount("星降る夜"))
+    }
+
+    @Test
+    fun `lock screen preview shows the playing song and falls back to the sample when paused`() {
+        launch(nowPlaying = playing()) { LockScreenAodSettingsPage(initialTab = 1) }
+        assertEquals(1, previewCount("测试歌名"))
+        assertEquals(1, previewCount("测试歌手"))
+        assertEquals(1, previewCount("测试歌词第一句"))
+        assertEquals(0, previewCount("星降る夜"))
+        assertEquals(0, previewCount("星が降る夜に"))
+        controller?.let(ComposeMainDispatcher::closeActivity)
+
+        launch(nowPlaying = playing(isPlaying = false)) { LockScreenAodSettingsPage(initialTab = 1) }
+        assertEquals(0, previewCount("测试歌名"))
+        assertEquals(0, previewCount("测试歌词第一句"))
+        assertEquals(1, previewCount("星降る夜"))
+        assertEquals(1, previewCount("星が降る夜に"))
+    }
+
+    @Test
+    fun `classic preview lyric and embedded song info follow the playing song`() {
+        prefs.edit(commit = true) {
+            putInt(
+                RootConstants.KEY_HOOK_CLASSIC_AOD_SONG_INFO_DISPLAY_STYLE,
+                RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_TEXT_EMBEDDED,
+            )
+            putBoolean(RootConstants.KEY_HOOK_CLASSIC_AOD_SHOW_NEXT_LYRIC, true)
+        }
+        launch(nowPlaying = playing()) { ClassicAodSettingsPage(initialTab = 1) }
+        assertEquals(1, previewCount("测试歌词第一句"))
+        assertEquals(1, previewCount("测试歌词第二句"))
+        assertEquals(1, previewCount("测试歌名", substring = true))
+        assertEquals(0, previewCount("星降る夜", substring = true))
+        assertEquals(0, previewCount("星が降る夜に"))
+        assertEquals(0, previewCount("君の名前を呼んだ"))
+        controller?.let(ComposeMainDispatcher::closeActivity)
+
+        launch { ClassicAodSettingsPage(initialTab = 1) }
+        assertEquals(0, previewCount("测试歌词第一句"))
+        assertEquals(1, previewCount("星が降る夜に"))
+        assertEquals(1, previewCount("君の名前を呼んだ"))
+        assertEquals(1, previewCount("星降る夜", substring = true))
     }
 }

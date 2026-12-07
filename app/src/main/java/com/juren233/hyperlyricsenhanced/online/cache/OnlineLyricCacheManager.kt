@@ -17,6 +17,7 @@ import android.os.Looper
 import android.os.ResultReceiver
 import android.os.SharedMemory
 import android.system.OsConstants
+import com.juren233.hyperlyricsenhanced.common.bridge.forIpc
 import com.juren233.hyperlyricsenhanced.common.bridge.sendBroadcastSharingIdentity
 import com.juren233.hyperlyricsenhanced.online.source.ttml.CatalogPlatform
 import com.juren233.hyperlyricsenhanced.online.source.ttml.TtmlCatalogSources
@@ -276,21 +277,6 @@ object OnlineLyricCacheIpc {
                     store.exitRequest()
                 }
             }
-        }
-    }
-
-    /**
-     * A [ResultReceiver] subclass cannot be unparcelled in another process; sending a plain one
-     * that forwards to it keeps only the framework class on the wire.
-     */
-    private fun ResultReceiver.forIpc(): ResultReceiver {
-        val parcel = android.os.Parcel.obtain()
-        return try {
-            writeToParcel(parcel, 0)
-            parcel.setDataPosition(0)
-            ResultReceiver.CREATOR.createFromParcel(parcel)
-        } finally {
-            parcel.recycle()
         }
     }
 }

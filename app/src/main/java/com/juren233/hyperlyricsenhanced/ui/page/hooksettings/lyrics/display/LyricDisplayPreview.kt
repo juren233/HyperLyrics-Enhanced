@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily as PlatformFontFamily
 import android.graphics.fonts.FontStyle
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -24,6 +25,11 @@ import androidx.compose.ui.unit.sp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.IslandFontWeightMode
 import com.juren233.hyperlyricsenhanced.root.utils.FontHelper
+import com.juren233.hyperlyricsenhanced.root.utils.LyricStyleHelper
+import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
+import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.PreviewSong
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.rememberPreviewSong
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.IslandPreviewCard
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.IslandSampleCover
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.systemMonetAccent
@@ -36,8 +42,9 @@ internal const val LYRIC_DISPLAY_PREVIEW_TEST_TAG = "lyric_display_preview"
 private const val SECONDARY_LINE_ALPHA = 0.6f
 
 /**
- * 「文字样式」顶部的实时字样预览：黑色胶囊里按当前字号、次要行比例、颜色来源与字体字形显示两行示例歌词。
- * 封面色与封面渐变色没有正在播放的封面可取，用示意图里那张示例封面的颜色。
+ * 「文字样式」顶部的实时字样预览：黑色胶囊里按当前字号、次要行比例、颜色来源与字体字形显示两行歌词。
+ * 有歌在播放时显示当前这句和它的翻译（没有翻译时只显示一行），封面色与封面渐变色按超级岛同一条取色代码从当前封面取；
+ * 没在播放时用示例歌词和示意图里那张示例封面的颜色。
  */
 @Composable
 internal fun LyricDisplayPreview(
@@ -52,15 +59,23 @@ internal fun LyricDisplayPreview(
     narrowLatinFont: Boolean,
 ) {
     val context = LocalContext.current
+    val samplePrimary = stringResource(R.string.sample_lyric_display_primary)
+    val sampleSecondary = stringResource(R.string.sample_lyric_display_secondary)
+    val sample = remember(samplePrimary, sampleSecondary) {
+        PreviewSong(title = "", artist = "", lyric = samplePrimary, translation = sampleSecondary)
+    }
+    val song = rememberPreviewSong(sample)
+    val secondaryText = song.translation.ifBlank { song.roma }
+    val coverColors = rememberLiveCoverColors(song, fontColorMode)
     val monet = systemMonetAccent(fallback = Color.White)
     val brush = when (fontColorMode) {
         FONT_COLOR_MODE_COVER_GRADIENT ->
-            Brush.horizontalGradient(IslandSampleCover.Colors)
+            Brush.horizontalGradient(coverColors?.takeIf { it.size >= 2 } ?: IslandSampleCover.Colors)
         else -> null
     }
     val color = when (fontColorMode) {
         FONT_COLOR_MODE_MONET -> monet
-        FONT_COLOR_MODE_COVER -> IslandSampleCover.Primary
+        FONT_COLOR_MODE_COVER -> coverColors?.firstOrNull() ?: IslandSampleCover.Primary
         FONT_COLOR_MODE_CUSTOM -> Color(customFontColor)
         // 默认与跟随状态栏颜色：超级岛深色底上为白字。
         else -> Color.White
@@ -80,23 +95,54 @@ internal fun LyricDisplayPreview(
     IslandPreviewCard(modifier = Modifier.testTag(LYRIC_DISPLAY_PREVIEW_TEST_TAG)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = stringResource(R.string.sample_lyric_display_primary),
+                text = song.lyric,
                 style = base,
                 fontSize = textSize.sp,
                 fontFamily = fontFamily,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = stringResource(R.string.sample_lyric_display_secondary),
-                style = base,
-                fontSize = (textSize * textSizeRatio).sp,
-                fontFamily = fontFamily,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alpha(SECONDARY_LINE_ALPHA),
-            )
+            // 隐藏时文字保留上一次的值，收起动画里不闪空行。
+            val shownSecondary = remember { mutableListOf(secondaryText) }
+            if (secondaryText.isNotEmpty()) shownSecondary[0] = secondaryText
+            AnimatedVisibility(visible = secondaryText.isNotEmpty(), enter = SectionEnter, exit = SectionExit) {
+                Text(
+                    text = shownSecondary[0],
+                    style = base,
+                    fontSize = (textSize * textSizeRatio).sp,
+                    fontFamily = fontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.alpha(SECONDARY_LINE_ALPHA),
+                )
+            }
         }
+    }
+}
+
+/**
+ * 当前封面的文字色：走超级岛注入端同一条取色代码（[LyricStyleHelper.resolveTextColors]）。
+ * 示例内容、非封面取色或取不到时为 null，调用方退回示例封面的颜色。
+ */
+@Composable
+private fun rememberLiveCoverColors(song: PreviewSong, fontColorMode: Int): List<Color>? {
+    val context = LocalContext.current
+    val cover = song.cover
+    return remember(cover, song.coverKey, fontColorMode) {
+        val source = when (fontColorMode) {
+            FONT_COLOR_MODE_COVER -> LyricStyleHelper.TextColorSource.COVER
+            FONT_COLOR_MODE_COVER_GRADIENT -> LyricStyleHelper.TextColorSource.COVER_GRADIENT
+            else -> null
+        }
+        if (cover == null || source == null) return@remember null
+        runCatching {
+            LyricStyleHelper.resolveTextColors(
+                source = source,
+                res = context.resources,
+                albumBitmap = cover,
+                mediaColorKey = song.coverKey,
+            ).takeIf { it.fallbackReason == null }?.primary?.map(::Color)
+        }.getOrNull()
     }
 }
 

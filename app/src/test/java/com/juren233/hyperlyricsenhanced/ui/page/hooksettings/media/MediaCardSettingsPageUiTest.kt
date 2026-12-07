@@ -14,12 +14,16 @@ import androidx.compose.ui.test.swipeUp
 import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Navigator
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.LocalNowPlayingOverride
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.NowPlayingOverride
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -52,7 +56,7 @@ class MediaCardSettingsPageUiTest {
         controller = null
     }
 
-    private fun launch() {
+    private fun launch(nowPlaying: NowPlayingSnapshot? = null) {
         val context = RuntimeEnvironment.getApplication()
         assumeTrue(runCatching { context.getString(R.string.title_media_cards) }.isSuccess)
         context.getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE).edit(commit = true) { clear() }
@@ -63,6 +67,7 @@ class MediaCardSettingsPageUiTest {
                     LocalNavigator provides Navigator(mutableListOf()),
                     // 没有系统界面代码：预览画系统默认底色，不去加载系统界面。
                     LocalMediaCardSystemCode provides MediaCardSystemCode(null, null, EmptyCoroutineContext),
+                    LocalNowPlayingOverride provides NowPlayingOverride(nowPlaying),
                 ) {
                     MediaCardSettingsPage(previewTimeMillis = 0L)
                 }
@@ -99,5 +104,39 @@ class MediaCardSettingsPageUiTest {
         assertEquals(0.25f, previewAlpha(0.25f, 1))
         assertEquals(1f, previewAlpha(1f, 1))
         assertEquals(0f, previewAlpha(1f, 0))
+    }
+
+    private fun count(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().size
+
+    @Test
+    fun `card preview shows the playing song and falls back to the sample when nothing plays`() {
+        val snapshot = NowPlayingSnapshot(
+            packageName = "com.example.player",
+            isPlaying = true,
+            title = "测试歌名",
+            artist = "测试歌手",
+            lyric = "测试歌词",
+            translation = "",
+            roma = "",
+            nextLyric = "",
+            coverKey = "key-1",
+        )
+        launch(nowPlaying = snapshot)
+        val context = RuntimeEnvironment.getApplication()
+        val sampleTitle = context.getString(R.string.media_card_preview_title)
+        val sampleArtist = context.getString(R.string.media_card_preview_artist)
+        // 页面里每个标签页各有一张卡片预览，只看示例文字是否全部换掉。
+        val liveCards = count("测试歌名")
+        assertTrue(liveCards > 0)
+        assertEquals(liveCards, count("测试歌手"))
+        assertEquals(0, count(sampleTitle))
+        assertEquals(0, count(sampleArtist))
+        controller?.let(ComposeMainDispatcher::closeActivity)
+
+        launch(nowPlaying = snapshot.copy(isPlaying = false))
+        assertEquals(0, count("测试歌名"))
+        assertEquals(0, count("测试歌手"))
+        assertEquals(liveCards, count(sampleTitle))
+        assertEquals(liveCards, count(sampleArtist))
     }
 }

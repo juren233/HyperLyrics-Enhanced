@@ -78,6 +78,26 @@ object LyriconDataBridge : StateResetter {
         songChangedListeners.remove(listener)
     }
 
+    /**
+     * 显示内容可能变了（换歌、换句、播放/暂停、换播放器、清空）时通知；只有设置页预览订阅当前播放时才有监听者。
+     * 回调在更新发生的线程上同步调用，监听者只能做投递这类轻量操作。
+     */
+    private val displayChangedListeners =
+        java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    fun addDisplayChangedListener(listener: () -> Unit) {
+        displayChangedListeners.addIfAbsent(listener)
+    }
+
+    fun removeDisplayChangedListener(listener: () -> Unit) {
+        displayChangedListeners.remove(listener)
+    }
+
+    private fun notifyDisplayChanged() {
+        if (displayChangedListeners.isEmpty()) return
+        displayChangedListeners.forEach { listener -> runCatching(listener) }
+    }
+
     fun updateLyricPackage(packageName: String?) {
         MediaCardDiagnosticLogger.log(
             stage = "bridge",
@@ -96,6 +116,7 @@ object LyriconDataBridge : StateResetter {
             event = "package_update_complete",
             details = "package=${MediaCardDiagnosticLogger.sanitize(packageName)}",
         )
+        notifyDisplayChanged()
     }
 
     @Volatile
@@ -185,6 +206,7 @@ object LyriconDataBridge : StateResetter {
         if (song != null) {
             songChangedListeners.forEach { listener -> listener() }
         }
+        notifyDisplayChanged()
     }
 
     fun replaceSameSongContent(song: Song): Boolean {
@@ -206,6 +228,7 @@ object LyriconDataBridge : StateResetter {
             result = "accepted",
             reason = "same_song_content_replaced",
         )
+        notifyDisplayChanged()
         return true
     }
 
@@ -216,6 +239,7 @@ object LyriconDataBridge : StateResetter {
         currentInterludeLine = null
         prepareSong(translatedSong)
         applyPosition(currentPosition)
+        notifyDisplayChanged()
     }
 
     /** 去掉占位标题行后的歌词行文本；null 表示当前没有歌曲，不参与纯音乐判定。 */
@@ -363,6 +387,7 @@ object LyriconDataBridge : StateResetter {
             result = "accepted",
             reason = "playback_state_updated",
         )
+        notifyDisplayChanged()
     }
 
     private fun monotonicTimeMs(): Long = try {
@@ -448,6 +473,7 @@ object LyriconDataBridge : StateResetter {
                 result = if (displayLine == null) "skipped" else "accepted",
                 reason = if (displayLine == null) "no_line_for_position" else "line_changed",
             )
+            notifyDisplayChanged()
         }
         return changed
     }
@@ -474,6 +500,7 @@ object LyriconDataBridge : StateResetter {
         }
         currentUnmergedLyricLine = currentLyricLine
         currentNextLyricLine = null
+        notifyDisplayChanged()
     }
 
     fun updateLyricLine(line: IRichLyricLine) {
@@ -540,6 +567,7 @@ object LyriconDataBridge : StateResetter {
             reason = if (preparedLine == null) "callback_line_unmatched" else "callback_line_matched",
             details = "currentBegin=${currentLyricLine?.begin},currentEnd=${currentLyricLine?.end}",
         )
+        notifyDisplayChanged()
     }
 
     override fun clearState() {
@@ -576,6 +604,7 @@ object LyriconDataBridge : StateResetter {
             event = "clear_complete",
             details = "version=${versionCounter.get()}",
         )
+        notifyDisplayChanged()
     }
 
     private fun findPreparedLine(line: IRichLyricLine): TimedLine? {

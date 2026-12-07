@@ -190,6 +190,26 @@ object MediaMetadataHelper {
     }
 
     /**
+     * 某个播放器的会话有变化（元数据、播放态翻转、会话结束、封面解析完）时通知，参数是包名，封面解析完时为 null。
+     * 只有设置页预览订阅当前播放时才有监听者；回调在媒体回调所在线程同步调用，监听者只能做投递这类轻量操作。
+     */
+    private val sessionChangedListeners =
+        java.util.concurrent.CopyOnWriteArrayList<(String?) -> Unit>()
+
+    fun addSessionChangedListener(listener: (String?) -> Unit) {
+        sessionChangedListeners.addIfAbsent(listener)
+    }
+
+    fun removeSessionChangedListener(listener: (String?) -> Unit) {
+        sessionChangedListeners.remove(listener)
+    }
+
+    private fun notifySessionChanged(packageName: String?) {
+        if (sessionChangedListeners.isEmpty()) return
+        sessionChangedListeners.forEach { listener -> runCatching { listener(packageName) } }
+    }
+
+    /**
      * Hot reload only, after every consumer of this helper has been released: drop the session
      * observers (a query from any earlier teardown step would have registered them again) and stop
      * the artwork pool for good. `shutdown()` also unregisters the libcore Cleaner action that would
@@ -652,6 +672,7 @@ object MediaMetadataHelper {
             mediaInfoCache.remove(packageName)
             mediaInfoGeneration += 1
         }
+        notifySessionChanged(packageName)
     }
 
     private fun clearMediaInfoCache() {
@@ -997,6 +1018,7 @@ object MediaMetadataHelper {
 
     private fun notifyArtworkResolved() {
         clearMediaInfoCache()
+        notifySessionChanged(null)
         val listener = artworkResolvedListener ?: return
         mainHandler.post {
             runCatching(listener)

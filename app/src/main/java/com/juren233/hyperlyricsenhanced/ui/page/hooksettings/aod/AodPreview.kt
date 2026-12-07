@@ -33,10 +33,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -62,9 +63,11 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.CoverRadius
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.CoverSize
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.DeviceSwitchGlyph
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.MediaCardPreviewArt
-import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.SampleAppIcon
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.TitleFont
-import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.drawSampleAppNote
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.PreviewAppIcon
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.PreviewSong
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.rememberPreviewCover
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.rememberPreviewSong
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.squircle.squircleBackground
@@ -101,12 +104,26 @@ private class AodLyricLook(
 )
 
 /**
- * 锁屏 AOD / 自定义 AOD 设置页里随标签栏吸顶的实时预览：在黑色息屏画面上按真机的布局、字体、配色排出示例歌词，
+ * 锁屏 AOD / 自定义 AOD 设置页里随标签栏吸顶的实时预览：在黑色息屏画面上按真机的布局、字体、配色排出歌词，
+ * 有歌在播放时用当前播放的歌词、歌名、封面和播放器图标，没在播放时用示例歌曲；
  * 行的增减走全 App 统一的展开收起动画；逐字效果只画一帧静态进度，不放无限动画。
  * 行内容由 [AodMediaLyricPolicy.assembleContent] 算出，和真机同一套取舍（显示翻译时不显示下一句等）。
  */
 @Composable
 internal fun AodPreview(state: AodSettingsState) {
+    val sampleTranslation = stringResource(R.string.sample_aod_translation)
+    val sample = remember(sampleTranslation) {
+        PreviewSong(
+            title = SAMPLE_TITLE,
+            artist = SAMPLE_ARTIST,
+            lyric = SAMPLE_MAIN,
+            translation = sampleTranslation,
+            roma = SAMPLE_ROMA,
+            nextLyric = SAMPLE_NEXT,
+        )
+    }
+    // 有歌在播放时换成系统界面正在显示的歌词、歌名、封面和播放器图标，没在播放时用示例。
+    val song = rememberPreviewSong(sample)
     Card(modifier = Modifier.settingsCard()) {
         BoxWithConstraints(modifier = Modifier.padding(16.dp).fillMaxWidth()) {
             val outer = LocalDensity.current
@@ -119,7 +136,7 @@ internal fun AodPreview(state: AodSettingsState) {
                         .squircleBackground(color = AodScreenColor, cornerRadius = AodScreenCorner)
                         .testTag(AOD_PREVIEW_TEST_TAG),
                 ) {
-                    if (state.spec.hasSongInfo) ClassicAodScreen(state) else LockScreenAodScreen(state)
+                    if (state.spec.hasSongInfo) ClassicAodScreen(state, song) else LockScreenAodScreen(state, song)
                 }
             }
         }
@@ -147,7 +164,7 @@ private val LockTextEnd = 65.dp
 private val LockSwitchSize = 34.dp
 
 @Composable
-private fun LockScreenAodScreen(state: AodSettingsState) {
+private fun LockScreenAodScreen(state: AodSettingsState, song: PreviewSong) {
     val look = AodLyricLook(
         mainFont = TitleFont,
         mainColor = LockTitleColor,
@@ -155,7 +172,7 @@ private fun LockScreenAodScreen(state: AodSettingsState) {
         secondaryColor = LockArtistColor,
         lineGap = NotificationMediaAodLyricHooker.LOCK_SCREEN_AOD_LINE_GAP_DP.dp,
     )
-    val cover = remember { MediaCardPreviewArt.sampleCover().asImageBitmap() }
+    val cover = rememberPreviewCover(song, MediaCardPreviewArt::sampleCover)
     Box(modifier = Modifier.fillMaxWidth().padding(horizontal = LockCardMargin, vertical = 28.dp)) {
         Box(
             modifier = Modifier
@@ -173,11 +190,15 @@ private fun LockScreenAodScreen(state: AodSettingsState) {
                         .clip(RoundedCornerShape(CoverRadius))
                         .border(1.dp, CoverBorder, RoundedCornerShape(CoverRadius)),
                 )
-                AppBadge(visible = true, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp))
+                AppBadge(
+                    visible = true,
+                    packageName = song.packageName,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp),
+                )
             }
             Column(modifier = Modifier.offset(LockTextStart, 21.dp).width(LockCardWidth - LockTextStart - LockTextEnd)) {
                 Text(
-                    text = SAMPLE_TITLE,
+                    text = song.title,
                     color = LockTitleColor,
                     fontSize = 18.sp,
                     fontFamily = TitleFont,
@@ -185,7 +206,7 @@ private fun LockScreenAodScreen(state: AodSettingsState) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = SAMPLE_ARTIST,
+                    text = song.artist,
                     color = LockArtistColor.copy(alpha = LockArtistColor.alpha * 0.8f),
                     fontSize = 12.sp,
                     fontFamily = ArtistFont,
@@ -209,7 +230,7 @@ private fun LockScreenAodScreen(state: AodSettingsState) {
                     bottom = NotificationMediaAodLyricHooker.LOCK_SCREEN_AOD_BOTTOM_GAP_DP.dp,
                 ),
             ) {
-                AodLyricRows(state, look)
+                AodLyricRows(state, look, song)
             }
         }
     }
@@ -232,7 +253,7 @@ private val ClassicMainColor = Color(0xFFFFFFFF)
 private val ClassicSecondaryColor = Color(0xCCFFFFFF)
 
 @Composable
-private fun ClassicAodScreen(state: AodSettingsState) {
+private fun ClassicAodScreen(state: AodSettingsState, song: PreviewSong) {
     val look = AodLyricLook(
         mainFont = FontFamily.Default,
         mainColor = ClassicMainColor,
@@ -241,7 +262,7 @@ private fun ClassicAodScreen(state: AodSettingsState) {
         // 主句单行时第二行贴近（AOD_PLUGIN_SINGLE_LINE_LYRIC_GAP_DP），预览每行都是单行。
         lineGap = NotificationMediaAodLyricHooker.AOD_PLUGIN_SINGLE_LINE_LYRIC_GAP_DP.dp,
     )
-    val songInfo = ClassicAodSongInfoConfig.formatSongInfo(SAMPLE_TITLE, SAMPLE_ARTIST, state.songInfoFormat)
+    val songInfo = ClassicAodSongInfoConfig.formatSongInfo(song.title, song.artist, state.songInfoFormat)
     val shownSongInfo = remember { mutableListOf(songInfo) }
     if (songInfo.isNotEmpty()) shownSongInfo[0] = songInfo
     Column(
@@ -257,17 +278,20 @@ private fun ClassicAodScreen(state: AodSettingsState) {
                 enter = SectionEnter,
                 exit = SectionExit,
             ) {
-                FocusNotificationPill(text = shownSongInfo[0])
+                FocusNotificationPill(text = shownSongInfo[0], packageName = song.packageName)
             }
-            // 通知图标行：播放时音乐应用的通知图标会出现在这里（单色白图标，示意）。
-            Canvas(modifier = Modifier.size(ClassicIconSize)) {
-                drawSampleAppNote(Color.White, size.minDimension)
-            }
+            // 通知图标行：放的是模块自己通知的小图标（NotificationBuilder 用的 lyrictile），息屏上为白色单色图标。
+            Image(
+                painter = painterResource(R.drawable.lyrictile),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(Color.White),
+                modifier = Modifier.size(ClassicIconSize),
+            )
         }
         Spacer(modifier = Modifier.height(NotificationMediaAodLyricHooker.AOD_PLUGIN_GAP_DP.dp - ClassicIconContainerPadding))
         Column(modifier = Modifier.width(ClassicOverlayWidth).padding(horizontal = 8.dp)) {
-            EmbeddedSongInfo(state, shownSongInfo[0])
-            AodLyricRows(state, look)
+            EmbeddedSongInfo(state, shownSongInfo[0], song.packageName)
+            AodLyricRows(state, look, song)
         }
     }
 }
@@ -278,14 +302,15 @@ private fun ClassicAodScreen(state: AodSettingsState) {
  * 右侧标题 16dp 白字（FocusNotifyAODTitleStyleV2，单行，最多 8 个字宽）。
  */
 @Composable
-private fun FocusNotificationPill(text: String) {
+private fun FocusNotificationPill(text: String, packageName: String?) {
     val shape = RoundedCornerShape(15.dp)
     val titleSize = with(LocalDensity.current) { 16.dp.toSp() }
     Row(
         modifier = Modifier.border(1.4.dp, Color(0x33FFFFFF), shape),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SampleAppIcon(
+        PreviewAppIcon(
+            packageName = packageName,
             size = 24.dp,
             cornerRadius = 7.dp,
             modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 10.dp),
@@ -306,7 +331,7 @@ private fun FocusNotificationPill(text: String) {
 
 /** 文本嵌入：歌词上方一行「图标 + 歌曲信息」，图标与间距随字号等比缩放，按位置靠左、居中或靠右。 */
 @Composable
-private fun EmbeddedSongInfo(state: AodSettingsState, text: String) {
+private fun EmbeddedSongInfo(state: AodSettingsState, text: String, packageName: String?) {
     val visible = state.songInfoDisplayStyle == RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_TEXT_EMBEDDED && text.isNotEmpty()
     val positionBias = when (state.songInfoPosition) {
         RootConstants.AOD_SONG_INFO_POSITION_LEFT -> -1f
@@ -325,7 +350,8 @@ private fun EmbeddedSongInfo(state: AodSettingsState, text: String) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AnimatedVisibility(visible = state.showSongInfoIcon, enter = SectionEnter, exit = SectionExit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        SampleAppIcon(
+                        PreviewAppIcon(
+                            packageName = packageName,
                             size = NotificationMediaAodLyricHooker.AOD_PLUGIN_SONG_INFO_ICON_DP.dp * scale,
                             cornerRadius = 5.dp * scale,
                         )
@@ -349,18 +375,18 @@ private fun EmbeddedSongInfo(state: AodSettingsState, text: String) {
 // ============================================================================
 
 @Composable
-private fun AodLyricRows(state: AodSettingsState, look: AodLyricLook) {
-    val translation = stringResource(R.string.sample_aod_translation)
+private fun AodLyricRows(state: AodSettingsState, look: AodLyricLook, song: PreviewSong) {
     val content = AodMediaLyricPolicy.assembleContent(
-        main = SAMPLE_MAIN,
-        translation = translation,
+        main = song.lyric,
+        translation = song.translation,
         backing = null,
         backingTranslation = null,
-        roma = SAMPLE_ROMA,
-        next = SAMPLE_NEXT,
+        roma = song.roma,
+        next = song.nextLyric,
         showNext = state.showNextLyric,
         mainAlignedRight = false,
-        nextAlignedRight = true,
+        // 示例的下一句是对唱的另一位歌手，用来展示「对唱歌词」；当前播放不知道对唱方向，按单人排。
+        nextAlignedRight = !song.isLive,
         duetLyrics = state.duetLyrics,
         centerNonDuetSong = false,
         centerGroupVocals = state.centerGroupVocals,
@@ -368,7 +394,7 @@ private fun AodLyricRows(state: AodSettingsState, look: AodLyricLook) {
         translationFallback = state.translationFallback,
     )
     // 隐藏时文字保留上一次的值，收起动画里不闪空行。
-    val shownTranslation = remember { mutableListOf(translation) }
+    val shownTranslation = remember { mutableListOf(song.translation) }
     if (content.translation.isNotEmpty()) shownTranslation[0] = content.translation
     val nextAsBacking = state.nextLyricStyle == RootConstants.AOD_NEXT_LYRIC_STYLE_BACKING
     val mainBias = alignmentBias(content.mainAlignment)
@@ -388,7 +414,7 @@ private fun AodLyricRows(state: AodSettingsState, look: AodLyricLook) {
             val topGap = if (row == firstVisible) 0.dp else look.lineGap
             when (row) {
                 AodLyricRow.MAIN -> PreviewLine(
-                    text = SAMPLE_MAIN,
+                    text = content.main.ifEmpty { song.lyric },
                     visible = true,
                     bias = mainBias,
                     topGap = topGap,
@@ -406,7 +432,7 @@ private fun AodLyricRows(state: AodSettingsState, look: AodLyricLook) {
                     ),
                 )
                 AodLyricRow.NEXT -> PreviewLine(
-                    text = SAMPLE_NEXT,
+                    text = content.next.ifEmpty { song.nextLyric },
                     visible = visible[row] == true,
                     bias = nextBias,
                     topGap = topGap,

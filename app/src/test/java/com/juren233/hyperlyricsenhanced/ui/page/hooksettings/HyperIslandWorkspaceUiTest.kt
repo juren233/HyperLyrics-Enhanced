@@ -88,6 +88,8 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.NextLyricPos
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.NextSongPreviewSchematic
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.PureMusicModeSchematic
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.display.LYRIC_DISPLAY_PREVIEW_TEST_TAG
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.LocalNowPlayingOverride
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.NowPlayingOverride
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.display.LyricDisplayPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.scroll.LyricScrollPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.translation.LyricTranslationPage
@@ -152,7 +154,12 @@ class HyperIslandWorkspaceUiTest {
         controller = activityController
         activityController.get().setContent {
             ThemeUtils.MiuixThemeWrapper {
-                CompositionLocalProvider(LocalNavigator provides Navigator(backStack), content = content)
+                CompositionLocalProvider(
+                    LocalNavigator provides Navigator(backStack),
+                    // 预览一律按「没在播放」显示示例内容，不向系统界面请求当前播放。
+                    LocalNowPlayingOverride provides NowPlayingOverride(null),
+                    content = content,
+                )
             }
         }
         compose.waitForIdle()

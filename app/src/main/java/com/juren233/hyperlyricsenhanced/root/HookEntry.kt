@@ -68,6 +68,7 @@ import com.juren233.hyperlyricsenhanced.lyric.model.Song
 import com.juren233.hyperlyricsenhanced.timeline.model.TrackIdentity
 import com.juren233.hyperlyricsenhanced.root.aitrans.AITranslator
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
+import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshotIpc
 import com.juren233.hyperlyricsenhanced.root.utils.LyricRuntimeDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.IslandSystemFontWeight
 import com.juren233.hyperlyricsenhanced.root.utils.RuntimePerfDiagnostics
@@ -203,6 +204,7 @@ class HookEntry : XposedModule() {
     private var prefListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
     private var preferenceBroadcastReceiver: BroadcastReceiver? = null
     private var onlineLyricCacheReceiver: BroadcastReceiver? = null
+    private var nowPlayingSnapshotPublisher: NowPlayingSnapshotPublisher? = null
     private var runtimeApp: Application? = null
     @Volatile private var runtimeReady = false
     @Volatile private var runtimeEpoch = 0L
@@ -645,6 +647,7 @@ class HookEntry : XposedModule() {
             }
             registerPreferenceBroadcastReceiver(app)
             optionalRuntime("online_lyric_cache_receiver") { registerOnlineLyricCacheReceiver(app) }
+            optionalRuntime("now_playing_snapshot_receiver") { registerNowPlayingSnapshotReceiver(app) }
 
             optionalRuntime("preference_diagnostics") {
                 PreferenceDiagnostics.logSnapshot("systemui_remote_init", prefs) { message ->
@@ -1210,6 +1213,14 @@ class HookEntry : XposedModule() {
         cleanup.attempt("online_lyric_cache_receiver") {
             if (cacheReceiver != null) runtimeApp?.unregisterReceiver(cacheReceiver)
         }
+        val snapshotPublisher = nowPlayingSnapshotPublisher
+        nowPlayingSnapshotPublisher = null
+        cleanup.attempt("now_playing_snapshot_receiver") {
+            if (snapshotPublisher != null) {
+                runCatching { runtimeApp?.unregisterReceiver(snapshotPublisher.receiver) }
+                snapshotPublisher.release()
+            }
+        }
         cleanup.attempt("preference_overrides") { IslandRuntimePreferenceOverrides.clear() }
         cleanup.attempt("lyrics_availability_probes") {
             LyricsAvailability.removeThirdPartyProbe(mediaSessionFallbackProbe)
@@ -1254,6 +1265,26 @@ class HookEntry : XposedModule() {
             receiver,
             IntentFilter(OnlineLyricCacheIpc.ACTION),
             OnlineLyricCacheIpc.PERMISSION,
+            null,
+            Context.RECEIVER_EXPORTED,
+        )
+    }
+
+    /** 设置页预览要「当前播放」快照；广播权限为签名级，只有 HyperLyrics 本身能发送。 */
+    private fun registerNowPlayingSnapshotReceiver(app: Application) {
+        nowPlayingSnapshotPublisher?.let { previous ->
+            runCatching { app.unregisterReceiver(previous.receiver) }
+            previous.release()
+        }
+        val receiverEpoch = runtimeEpoch
+        val publisher = NowPlayingSnapshotPublisher(
+            isAlive = { !SystemUiHookLifetime.retired && receiverEpoch == runtimeEpoch && runtimeReady },
+        )
+        nowPlayingSnapshotPublisher = publisher
+        app.registerReceiver(
+            publisher.receiver,
+            IntentFilter(NowPlayingSnapshotIpc.ACTION),
+            NowPlayingSnapshotIpc.PERMISSION,
             null,
             Context.RECEIVER_EXPORTED,
         )

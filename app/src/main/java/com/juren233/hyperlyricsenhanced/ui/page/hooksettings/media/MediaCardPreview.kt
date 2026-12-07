@@ -65,6 +65,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.createBitmap
 import com.juren233.hyperlyricsenhanced.R
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.PreviewAppIcon
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.PreviewSong
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.rememberPreviewSong
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.AppleLyricsFlowRenderer
@@ -95,7 +98,16 @@ import kotlin.math.roundToInt
 @Composable
 internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Long?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val artwork = remember { MediaCardPreviewArt.Artwork(MediaCardPreviewArt.sampleCover()) }
+    val sampleTitle = stringResource(R.string.media_card_preview_title)
+    val sampleArtist = stringResource(R.string.media_card_preview_artist)
+    val sample = remember(sampleTitle, sampleArtist) {
+        PreviewSong(title = sampleTitle, artist = sampleArtist, lyric = "")
+    }
+    // 有歌在播放时换成当前播放的歌名、歌手、封面和播放器图标，没在播放时用示例。
+    val song = rememberPreviewSong(sample)
+    val artwork = remember(song.cover) {
+        MediaCardPreviewArt.Artwork(song.cover ?: MediaCardPreviewArt.sampleCover())
+    }
     val coverImage = remember(artwork) { artwork.cover.asImageBitmap() }
     val appDark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
     val surface = state.surface
@@ -281,6 +293,7 @@ internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Lo
                 ) {
                     PreviewCardContent(
                         state = state,
+                        song = song,
                         cover = { modifier ->
                             val circle = coverStyle == COVER_CIRCLE || coverStyle == COVER_ROTATING
                             Box(
@@ -370,6 +383,7 @@ private class CardPalette(
 @Composable
 private fun PreviewCardContent(
     state: MediaCardSurfaceState,
+    song: PreviewSong,
     cover: @Composable (Modifier) -> Unit,
     palette: CardPalette,
 ) {
@@ -393,12 +407,13 @@ private fun PreviewCardContent(
                 cover(Modifier.size(CoverSize))
                 AppBadge(
                     visible = !state.hideCoverSource,
+                    packageName = song.packageName,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp),
                 )
             }
         }
         Text(
-            text = stringResource(R.string.media_card_preview_title),
+            text = song.title,
             color = palette.title,
             fontSize = 18.sp,
             fontFamily = TitleFont,
@@ -407,7 +422,7 @@ private fun PreviewCardContent(
             modifier = Modifier.offset(textStart, 21.dp).width(CardWidth - textStart - textEnd),
         )
         Text(
-            text = stringResource(R.string.media_card_preview_artist),
+            text = song.artist,
             color = palette.artist,
             fontSize = 12.sp,
             fontFamily = ArtistFont,
@@ -459,11 +474,11 @@ private fun TimeText(text: String, color: Color, modifier: Modifier) {
     }
 }
 
-/** 封面右下角的来源应用图标：media_app_icon_width 16dp，圆角 media_app_icon_bg_radius 5dp。 */
+/** 封面右下角的来源应用图标：media_app_icon_width 16dp，圆角 media_app_icon_bg_radius 5dp；有歌在播放时是播放器的图标。 */
 @Composable
-internal fun AppBadge(visible: Boolean, modifier: Modifier) {
+internal fun AppBadge(visible: Boolean, packageName: String?, modifier: Modifier) {
     AnimatedVisibility(visible = visible, enter = SectionEnter, exit = SectionExit, modifier = modifier) {
-        SampleAppIcon(size = 16.dp, cornerRadius = 5.dp)
+        PreviewAppIcon(packageName = packageName, size = 16.dp, cornerRadius = 5.dp)
     }
 }
 
