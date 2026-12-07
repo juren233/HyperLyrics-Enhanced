@@ -35,12 +35,17 @@ class NowPlayingSnapshotPublisherTest {
     private var clock = 1_000L
     private var current: NowPlayingSnapshot? = snapshot("第一句")
     private val cover = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+    /** 透明底上一块白色：岛上「应用 logo」用的单色剪影。 */
+    private val logo = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+        eraseColor(Color.TRANSPARENT)
+        for (x in 8 until 24) for (y in 8 until 24) setPixel(x, y, Color.WHITE)
+    }
     private var captures = 0
     private var alive = true
 
     private val publisher = NowPlayingSnapshotPublisher(
         isAlive = { alive },
-        capture = { captures++; current?.let { it to cover } },
+        capture = { captures++; current?.let { NowPlayingCapture(it, cover, logo) } },
         now = { clock },
         workerFactory = { Handler(Looper.getMainLooper()) },
     )
@@ -69,6 +74,8 @@ class NowPlayingSnapshotPublisherTest {
         roma = "",
         nextLyric = "",
         coverKey = "com.example.player#cover",
+        logoKey = "com.example.player#logo",
+        hasLogo = true,
     )
 
     private fun subscribe() =
@@ -99,6 +106,27 @@ class NowPlayingSnapshotPublisherTest {
         assertEquals("第一句", first.lyric)
         assertNotNull(first.cover)
         assertNotNull(NowPlayingSnapshotIpc.hostToken(pushes.single()))
+    }
+
+    @Test
+    fun theIslandAppLogoIsPushedOnceWithItsTransparency() {
+        subscribe()
+
+        val first = NowPlayingSnapshotIpc.decode(pushes.single())!!
+        assertTrue(first.hasLogo)
+        assertNotNull(first.logo)
+        val pushedLogo = first.logo!!
+        assertEquals(Color.TRANSPARENT, pushedLogo.getPixel(0, 0))
+        assertEquals(Color.WHITE, pushedLogo.getPixel(pushedLogo.width / 2, pushedLogo.height / 2))
+
+        current = snapshot("第二句")
+        displayChanged()
+        settle()
+
+        val second = NowPlayingSnapshotIpc.decode(pushes.last())!!
+        assertEquals("第二句", second.lyric)
+        assertNull(second.logo)
+        assertTrue(second.hasLogo)
     }
 
     @Test

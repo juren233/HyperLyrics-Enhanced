@@ -31,11 +31,13 @@ import com.juren233.hyperlyricsenhanced.ui.component.TopBarTabsContentSpacing
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.HyperIslandWorkspaceState
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.HyperIslandWorkspaceTab
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.LocalIslandLiveSong
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandComponentsTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandLayoutTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandLyricsTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandScenesTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.rememberHyperIslandWorkspaceState
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.rememberIslandLiveSong
 import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBar
 import com.juren233.hyperlyricsenhanced.ui.utils.LocalPageBlurBackdrop
 import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
@@ -96,7 +98,12 @@ fun HookSettingsPage() {
         val contentPadding = remember(top, bottom) {
             PaddingValues(top = top + TopBarTabsContentSpacing, bottom = bottom + 16.dp)
         }
-        CompositionLocalProvider(LocalPageBlurBackdrop provides backdrop) {
+        // 各标签的小岛示意图在有歌播放时画当前这首（封面、歌词、播放器图标与 logo、封面取色）。
+        val liveSong = rememberIslandLiveSong()
+        CompositionLocalProvider(
+            LocalPageBlurBackdrop provides backdrop,
+            LocalIslandLiveSong provides liveSong,
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

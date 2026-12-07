@@ -30,6 +30,7 @@ import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshotIpc
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.InstalledAppRepository
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.SampleAppIcon
+import com.juren233.hyperlyricsenhanced.utils.LogManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
@@ -46,6 +47,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * 预览里显示的一首歌。[packageName] 为 null 表示示例内容（示例应用图标、示例封面）；
  * 真实内容的 [cover] 为 null 时预览仍画示例封面。
+ * [logo] 是超级岛「应用 logo」此刻会用的单色 logo（[logoColorful] 时不染色）；真实内容的 [hasLogo] 为 false 时岛上显示彩色应用图标。
  */
 @Immutable
 data class PreviewSong(
@@ -58,6 +60,9 @@ data class PreviewSong(
     val packageName: String? = null,
     val cover: Bitmap? = null,
     val coverKey: String? = null,
+    val hasLogo: Boolean = false,
+    val logoColorful: Boolean = false,
+    val logo: Bitmap? = null,
 ) {
     val isLive: Boolean get() = packageName != null
 }
@@ -78,6 +83,9 @@ object PreviewSongResolver {
             packageName = snapshot.packageName,
             cover = snapshot.cover,
             coverKey = snapshot.coverKey,
+            hasLogo = snapshot.hasLogo && snapshot.logo != null,
+            logoColorful = snapshot.logoColorful,
+            logo = snapshot.logo,
         )
     }
 }
@@ -95,7 +103,7 @@ val LocalNowPlayingOverride = staticCompositionLocalOf<NowPlayingOverride?> { nu
  * 进程内唯一的订阅：有预览在前台（页面至少 STARTED）时向系统界面订阅一次，系统界面只在显示内容变了时推过来；
  * 最后一个预览离开前台立刻退订。可见期间每 [NowPlayingSnapshotIpc.RENEW_INTERVAL_MS] 续订一次，
  * 系统界面重启（推送里带的令牌死掉）时马上回到示例内容并重新订阅。
- * 封面只在换封面时随推送传来，这里按 [NowPlayingSnapshot.coverKey] 记住上一张。
+ * 封面、应用 logo 只在换了时随推送传来，这里按 [NowPlayingSnapshot.coverKey]、[NowPlayingSnapshot.logoKey] 记住上一张。
  */
 internal object NowPlayingPreviewRepository {
     private val scope = CoroutineScope(SupervisorJob() + ModuleDispatchers.IO)
@@ -126,7 +134,8 @@ internal object NowPlayingPreviewRepository {
         }
         val renewal = launch {
             while (true) {
-                NowPlayingSnapshotIpc.subscribe(context, token, receiver, tracker.coverKey)
+                NowPlayingSnapshotIpc.subscribe(context, token, receiver, tracker.coverKey, tracker.logoKey)
+                LogManager.d(TAG, "向系统界面订阅当前播放")
                 withTimeoutOrNull(NowPlayingSnapshotIpc.RENEW_INTERVAL_MS) { hostDied.receive() }
                     ?.let { delay(RESUBSCRIBE_AFTER_HOST_DEATH_MS) }
             }
@@ -134,9 +143,12 @@ internal object NowPlayingPreviewRepository {
         awaitClose {
             renewal.cancel()
             NowPlayingSnapshotIpc.unsubscribe(context, token)
+            LogManager.d(TAG, "退订当前播放")
             tracker.release()
         }
     }
+
+    private const val TAG = "NowPlayingPreview"
 
     /** 系统界面重启后要等它重新注册接收器。 */
     private const val RESUBSCRIBE_AFTER_HOST_DEATH_MS = 3_000L
@@ -150,6 +162,9 @@ internal class PushTracker(
     @Volatile var coverKey: String? = null
         private set
     private var cover: Bitmap? = null
+    @Volatile var logoKey: String? = null
+        private set
+    private var logo: Bitmap? = null
     private var host: IBinder? = null
     private val deathRecipient = IBinder.DeathRecipient {
         synchronized(this) { host = null }
@@ -169,14 +184,31 @@ internal class PushTracker(
                 coverKey = snapshot.coverKey
                 cover = snapshot.cover
             }
-            snapshot?.copy(cover = cover.takeIf { snapshot.coverKey == coverKey })
+            if (snapshot != null && snapshot.logo != null) {
+                logoKey = snapshot.logoKey
+                logo = snapshot.logo
+            }
+            snapshot?.copy(
+                cover = cover.takeIf { snapshot.coverKey == coverKey },
+                logo = logo.takeIf { snapshot.hasLogo && snapshot.logoKey == logoKey },
+            )
         }
+        LogManager.d(
+            TAG,
+            "收到当前播放推送: pkg=${resolved?.packageName}, playing=${resolved?.isPlaying}, " +
+                "lyric=${resolved?.lyric?.take(LOG_TEXT_LIMIT)}, cover=${resolved?.cover != null}, logo=${resolved?.logo != null}",
+        )
         onSnapshot(resolved)
     }
 
     fun release() = synchronized(this) {
         host?.let { runCatching { it.unlinkToDeath(deathRecipient, 0) } }
         host = null
+    }
+
+    private companion object {
+        const val TAG = "NowPlayingPreview"
+        const val LOG_TEXT_LIMIT = 24
     }
 }
 
@@ -230,7 +262,7 @@ fun PreviewAppIcon(
 }
 
 @Composable
-private fun rememberAppIcon(packageName: String?): State<ImageBitmap?> {
+internal fun rememberAppIcon(packageName: String?): State<ImageBitmap?> {
     val context = LocalContext.current
     return produceState(
         initialValue = packageName?.let(InstalledAppRepository::cachedIcon)?.asImageBitmap(),

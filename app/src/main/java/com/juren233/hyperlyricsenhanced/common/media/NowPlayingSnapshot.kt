@@ -16,8 +16,10 @@ import com.juren233.hyperlyricsenhanced.utils.LogManager
 import java.io.ByteArrayOutputStream
 
 /**
- * 系统界面此刻正在显示的那首歌：AOD 与超级岛实际用的歌词行、歌名、歌手和播放器，加上系统媒体会话里的封面。
- * 设置页的预览拿它代替示例内容；[cover] 只在封面换了（[coverKey] 变了）时随推送传过来。
+ * 系统界面此刻正在显示的那首歌：AOD 与超级岛实际用的歌词行、歌名、歌手和播放器，加上系统媒体会话里的封面，
+ * 以及超级岛「应用 logo」样式此刻会用的那张 logo。
+ * 设置页的预览拿它代替示例内容；[cover] 只在封面换了（[coverKey] 变了）时随推送传过来，[logo] 同理按 [logoKey]。
+ * [logoKey] 不为空而系统界面取不到单色 logo 时，岛上改显示彩色应用图标（[hasLogo] 为 false）。
  */
 data class NowPlayingSnapshot(
     val packageName: String,
@@ -30,6 +32,10 @@ data class NowPlayingSnapshot(
     val nextLyric: String,
     val coverKey: String,
     val cover: Bitmap? = null,
+    val logoKey: String = "",
+    val hasLogo: Boolean = false,
+    val logoColorful: Boolean = false,
+    val logo: Bitmap? = null,
 )
 
 /**
@@ -40,7 +46,8 @@ data class NowPlayingSnapshot(
  *   令牌所在进程死掉时系统界面收到死亡通知即删掉订阅；另有 [LEASE_MS] 租期兜底，设置页可见期间每 [RENEW_INTERVAL_MS] 续一次。
  * - 退订：同一令牌，系统界面删掉订阅。
  * - 每次推送带系统界面自己的令牌，设置页据此发现系统界面重启并重新订阅。
- * - 封面只在 [NowPlayingSnapshot.coverKey] 变了时推一次不超过 [COVER_MAX_SIDE] 像素的 JPEG。
+ * - 封面只在 [NowPlayingSnapshot.coverKey] 变了时推一次不超过 [COVER_MAX_SIDE] 像素的 JPEG；
+ *   「应用 logo」只在 [NowPlayingSnapshot.logoKey] 变了时推一次不超过 [LOGO_MAX_SIDE] 像素的 PNG（要保留透明）。
  */
 object NowPlayingSnapshotIpc {
     const val ACTION = "com.juren233.hyperlyricsenhanced.action.NOW_PLAYING_SNAPSHOT"
@@ -57,6 +64,7 @@ object NowPlayingSnapshotIpc {
     private const val EXTRA_TOKEN = "token"
     private const val EXTRA_RECEIVER = "receiver"
     private const val EXTRA_KNOWN_COVER_KEY = "known_cover_key"
+    private const val EXTRA_KNOWN_LOGO_KEY = "known_logo_key"
     private const val OP_SUBSCRIBE = "subscribe"
     private const val OP_UNSUBSCRIBE = "unsubscribe"
     private const val KEY_BINDER = "binder"
@@ -72,9 +80,14 @@ object NowPlayingSnapshotIpc {
     private const val KEY_NEXT = "next"
     private const val KEY_COVER_KEY = "cover_key"
     private const val KEY_COVER_JPEG = "cover_jpeg"
+    private const val KEY_LOGO_KEY = "logo_key"
+    private const val KEY_HAS_LOGO = "has_logo"
+    private const val KEY_LOGO_COLORFUL = "logo_colorful"
+    private const val KEY_LOGO_PNG = "logo_png"
     const val RESULT_SNAPSHOT = 1
     private const val COVER_JPEG_QUALITY = 90
     internal const val COVER_MAX_SIDE = 256
+    internal const val LOGO_MAX_SIDE = 96
     private const val FINGERPRINT_SIDE = 16
     private const val TAG = "NowPlayingSnapshotIpc"
 
@@ -86,6 +99,7 @@ object NowPlayingSnapshotIpc {
             override val token: IBinder,
             val receiver: ResultReceiver,
             val knownCoverKey: String?,
+            val knownLogoKey: String? = null,
         ) : Request
 
         data class Unsubscribe(override val token: IBinder) : Request
@@ -93,20 +107,32 @@ object NowPlayingSnapshotIpc {
 
     // ---- 设置页一侧 ----
 
-    fun subscribe(context: Context, token: IBinder, receiver: ResultReceiver, knownCoverKey: String?) {
-        send(context, subscribeIntent(token, receiver.forIpc(), knownCoverKey))
+    fun subscribe(
+        context: Context,
+        token: IBinder,
+        receiver: ResultReceiver,
+        knownCoverKey: String?,
+        knownLogoKey: String? = null,
+    ) {
+        send(context, subscribeIntent(token, receiver.forIpc(), knownCoverKey, knownLogoKey))
     }
 
     fun unsubscribe(context: Context, token: IBinder) {
         send(context, unsubscribeIntent(token))
     }
 
-    internal fun subscribeIntent(token: IBinder, receiver: ResultReceiver, knownCoverKey: String?): Intent =
+    internal fun subscribeIntent(
+        token: IBinder,
+        receiver: ResultReceiver,
+        knownCoverKey: String?,
+        knownLogoKey: String? = null,
+    ): Intent =
         Intent(ACTION)
             .putExtra(EXTRA_OP, OP_SUBSCRIBE)
             .putExtra(EXTRA_TOKEN, binderBundle(token))
             .putExtra(EXTRA_RECEIVER, receiver)
             .putExtra(EXTRA_KNOWN_COVER_KEY, knownCoverKey)
+            .putExtra(EXTRA_KNOWN_LOGO_KEY, knownLogoKey)
 
     internal fun unsubscribeIntent(token: IBinder): Intent =
         Intent(ACTION)
@@ -132,7 +158,12 @@ object NowPlayingSnapshotIpc {
             OP_SUBSCRIBE -> {
                 @Suppress("DEPRECATION")
                 val receiver = intent.getParcelableExtra<ResultReceiver>(EXTRA_RECEIVER) ?: return null
-                Request.Subscribe(token, receiver, intent.getStringExtra(EXTRA_KNOWN_COVER_KEY))
+                Request.Subscribe(
+                    token,
+                    receiver,
+                    intent.getStringExtra(EXTRA_KNOWN_COVER_KEY),
+                    intent.getStringExtra(EXTRA_KNOWN_LOGO_KEY),
+                )
             }
             OP_UNSUBSCRIBE -> Request.Unsubscribe(token)
             else -> null
@@ -140,7 +171,12 @@ object NowPlayingSnapshotIpc {
     }
 
     /** [snapshot] 为 null 表示没有播放器，只带系统界面令牌。 */
-    internal fun encode(snapshot: NowPlayingSnapshot?, coverJpeg: ByteArray?, host: IBinder?): Bundle = Bundle().apply {
+    internal fun encode(
+        snapshot: NowPlayingSnapshot?,
+        coverJpeg: ByteArray?,
+        host: IBinder?,
+        logoPng: ByteArray? = null,
+    ): Bundle = Bundle().apply {
         if (host != null) putBinder(KEY_HOST, host)
         if (snapshot == null) return@apply
         putString(KEY_PACKAGE, snapshot.packageName)
@@ -153,12 +189,19 @@ object NowPlayingSnapshotIpc {
         putString(KEY_NEXT, snapshot.nextLyric)
         putString(KEY_COVER_KEY, snapshot.coverKey)
         if (coverJpeg != null) putByteArray(KEY_COVER_JPEG, coverJpeg)
+        putString(KEY_LOGO_KEY, snapshot.logoKey)
+        putBoolean(KEY_HAS_LOGO, snapshot.hasLogo)
+        putBoolean(KEY_LOGO_COLORFUL, snapshot.logoColorful)
+        if (logoPng != null) putByteArray(KEY_LOGO_PNG, logoPng)
     }
 
-    /** 没有播放器时为 null；封面没随这次推送传来时 [NowPlayingSnapshot.cover] 为 null。 */
+    /** 没有播放器时为 null；封面、logo 没随这次推送传来时 [NowPlayingSnapshot.cover]、[NowPlayingSnapshot.logo] 为 null。 */
     internal fun decode(bundle: Bundle): NowPlayingSnapshot? {
         val packageName = bundle.getString(KEY_PACKAGE)?.takeIf { it.isNotBlank() } ?: return null
         val cover = bundle.getByteArray(KEY_COVER_JPEG)?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        }
+        val logo = bundle.getByteArray(KEY_LOGO_PNG)?.let { bytes ->
             runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
         }
         return NowPlayingSnapshot(
@@ -172,6 +215,10 @@ object NowPlayingSnapshotIpc {
             nextLyric = bundle.getString(KEY_NEXT).orEmpty(),
             coverKey = bundle.getString(KEY_COVER_KEY).orEmpty(),
             cover = cover,
+            logoKey = bundle.getString(KEY_LOGO_KEY).orEmpty(),
+            hasLogo = bundle.getBoolean(KEY_HAS_LOGO),
+            logoColorful = bundle.getBoolean(KEY_LOGO_COLORFUL),
+            logo = logo,
         )
     }
 
@@ -180,6 +227,16 @@ object NowPlayingSnapshotIpc {
         withScaledSoftware(bitmap, COVER_MAX_SIDE, exact = false) { scaled ->
             ByteArrayOutputStream().use { out ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, COVER_JPEG_QUALITY, out)
+                out.toByteArray()
+            }
+        }
+    }.getOrNull()
+
+    /** logo 缩到 [LOGO_MAX_SIDE] 以内再压成 PNG，保留透明背景。 */
+    internal fun compressLogo(bitmap: Bitmap): ByteArray? = runCatching {
+        withScaledSoftware(bitmap, LOGO_MAX_SIDE, exact = false) { scaled ->
+            ByteArrayOutputStream().use { out ->
+                scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
                 out.toByteArray()
             }
         }

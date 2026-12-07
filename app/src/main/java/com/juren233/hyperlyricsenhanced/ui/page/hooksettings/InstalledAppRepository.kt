@@ -6,7 +6,6 @@
 
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings
 
-import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -14,9 +13,11 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.LruCache
+import androidx.annotation.VisibleForTesting
 import androidx.core.graphics.drawable.toBitmap
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.IslandMusicAppCatalog
+import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.ui.utils.LocaleUtils
 import com.juren233.hyperlyricsenhanced.utils.LogManager
 import java.util.concurrent.ConcurrentHashMap
@@ -84,6 +85,13 @@ internal object InstalledAppRepository {
         }
 
     fun cachedIcon(packageName: String): Bitmap? = icons.get(packageName)
+
+    /** 测试之间共用进程，清掉图标缓存免得读到上一个测试装的图标。 */
+    @VisibleForTesting
+    internal fun clearIconCache() {
+        icons.evictAll()
+        missingIcons.clear()
+    }
 
     fun isIconMissing(packageName: String): Boolean = packageName in missingIcons
 

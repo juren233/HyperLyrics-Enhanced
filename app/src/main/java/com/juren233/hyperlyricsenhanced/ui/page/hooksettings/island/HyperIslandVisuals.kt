@@ -43,6 +43,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
@@ -434,6 +436,44 @@ private fun DrawScope.drawSampleCover(
     }
 }
 
+/** 小岛封面：有当前播放的封面时画它（居中裁成正方形），否则画示例封面。 */
+private fun DrawScope.drawIslandCover(
+    bounds: Rect,
+    image: ImageBitmap?,
+    circle: Boolean = false,
+) {
+    if (image == null) {
+        drawSampleCover(bounds, circle)
+        return
+    }
+    val side = bounds.width
+    val shape = Path().apply {
+        if (circle) {
+            addOval(Rect(Offset.Zero, Size(side, side)))
+        } else {
+            addSquircleRect(side, side, side * COVER_CORNER)
+        }
+    }
+    translate(bounds.left, bounds.top) {
+        clipPath(shape) {
+            drawLiveCoverContent(image, side)
+        }
+    }
+}
+
+/** 当前播放的封面铺满边长为 [side] 的正方形，长边居中裁掉。 */
+private fun DrawScope.drawLiveCoverContent(image: ImageBitmap, side: Float) {
+    val crop = minOf(image.width, image.height).coerceAtLeast(1)
+    val px = side.roundToInt().coerceAtLeast(1)
+    drawImage(
+        image = image,
+        srcOffset = IntOffset((image.width - crop) / 2, (image.height - crop) / 2),
+        srcSize = IntSize(crop, crop),
+        dstSize = IntSize(px, px),
+        filterQuality = FilterQuality.Medium,
+    )
+}
+
 internal fun DrawScope.drawSampleCoverContent(side: Float) {
     val horizon = side * COVER_HORIZON
     drawRect(
@@ -523,6 +563,7 @@ private class MiniIsland(
     private val scope: DrawScope,
     private val measurer: TextMeasurer,
     val width: Float,
+    private val liveCover: ImageBitmap?,
 ) {
     private val unit = scope.size.height / ISLAND_HEIGHT
     private var left = 0f
@@ -547,12 +588,14 @@ private class MiniIsland(
         scope.drawCircle(PunchHoleColor, PUNCH_HOLE_RADIUS * unit, Offset(center * unit, ISLAND_HEIGHT / 2f * unit))
     }
 
+    /** 封面位：有当前播放的封面时画它，否则画示例封面。 */
     fun cover() {
-        scope.drawSampleCover(
+        scope.drawIslandCover(
             Rect(
                 Offset((left + ISLAND_COVER_LEFT) * unit, ISLAND_COVER_LEFT * unit),
                 Size(ISLAND_COVER_SIZE * unit, ISLAND_COVER_SIZE * unit),
             ),
+            liveCover,
         )
     }
 
@@ -622,20 +665,24 @@ private class MiniIsland(
 
     /**
      * 对半分离：当前句拆成两半，各自独立显示在挖孔两侧。左半句靠右贴着挖孔收尾，放不下时从左边裁掉并渐隐，
-     * 不碰封面；右半句整体向左偏移以表现滚动状态，开头在挖孔右侧被裁掉并渐隐，结尾在右端裁掉并渐隐，
-     * 已唱进度停在右半句中间。
+     * 不碰封面；右半句放不下时整体向左偏移以表现滚动状态，开头在挖孔右侧被裁掉并渐隐，结尾在右端裁掉并渐隐；
+     * 放得下的一半完整显示。已唱进度停在右半句中间。
      */
     fun separatedLyric(first: String, second: String) {
         val start = left + TEXT_START_AFTER_COVER
         val tailStart = holeRight + TEXT_HOLE_GAP
-        fadedAt(start, holeLeft, leftFade = SPLIT_FADE_WIDTH) {
+        // 放得下的一半（正在播放的短句）完整显示，不裁不渐隐、不偏移。
+        val firstOverflows = widthOf(first, LYRIC_TEXT_SIZE) > holeLeft - start
+        val secondOverflows = widthOf(second, LYRIC_TEXT_SIZE) > rightEnd - tailStart
+        fadedAt(start, holeLeft, leftFade = if (firstOverflows) SPLIT_FADE_WIDTH else 0f) {
             val layout = measureLine(first, LYRIC_TEXT_SIZE, 1f)
             drawLine(layout, holeLeft - layout.size.width / unit, SINGLE_BASELINE)
         }
-        fadedAt(tailStart, rightEnd, leftFade = SPLIT_FADE_WIDTH, rightFade = SPLIT_FADE_WIDTH) {
+        val tailFade = if (secondOverflows) SPLIT_FADE_WIDTH else 0f
+        fadedAt(tailStart, rightEnd, leftFade = tailFade, rightFade = tailFade) {
             drawWordSynced(
                 text = second,
-                start = tailStart - SPLIT_RIGHT_SCROLL_OFFSET,
+                start = tailStart - if (secondOverflows) SPLIT_RIGHT_SCROLL_OFFSET else 0f,
                 baseline = SINGLE_BASELINE,
                 progressX = (tailStart + rightEnd) * WORD_SYNC_MID_FRACTION,
             )
@@ -785,6 +832,7 @@ private fun MiniIslandCanvas(
     draw: MiniIsland.() -> Unit,
 ) {
     val measurer = rememberTextMeasurer()
+    val liveCover = LocalIslandLiveSong.current?.cover
     Canvas(
         modifier = modifier
             .padding(horizontal = 2.dp)
@@ -792,7 +840,7 @@ private fun MiniIslandCanvas(
             .fillMaxWidth()
             .aspectRatio(width / ISLAND_HEIGHT),
     ) {
-        MiniIsland(this, measurer, width).draw()
+        MiniIsland(this, measurer, width, liveCover).draw()
     }
 }
 
@@ -805,13 +853,16 @@ internal fun LyricModeSchematic(
     mode: Int,
     modifier: Modifier = Modifier,
 ) {
-    val title = stringResource(R.string.sample_island_song_title)
-    val artist = stringResource(R.string.sample_island_song_artist)
-    val lyric = stringResource(R.string.sample_island_lyric)
-    // 全岛用长句画出一条连续的文字带；对半分离的两半都放不下，画出各自裁断渐隐。
-    val longLyric = stringResource(R.string.sample_island_long_lyric)
-    val splitLeft = stringResource(R.string.sample_island_split_left)
-    val splitRight = stringResource(R.string.sample_island_split_right)
+    val live = LocalIslandLiveSong.current
+    val title = live?.title ?: stringResource(R.string.sample_island_song_title)
+    val artist = live?.artist ?: stringResource(R.string.sample_island_song_artist)
+    val lyric = live?.lyric ?: stringResource(R.string.sample_island_lyric)
+    // 示例：全岛用长句画出一条连续的文字带；对半分离的两半都放不下，画出各自裁断渐隐。
+    // 正在播放时全岛画当前这句，对半分离把当前这句在挖孔两侧分开。
+    val longLyric = live?.lyric ?: stringResource(R.string.sample_island_long_lyric)
+    val liveSplit = remember(live?.lyric) { live?.lyric?.let(::splitAcrossHole) }
+    val splitLeft = liveSplit?.first ?: stringResource(R.string.sample_island_split_left)
+    val splitRight = liveSplit?.second ?: stringResource(R.string.sample_island_split_right)
     MiniIslandCanvas(modifier, LYRIC_MODE_ISLAND_WIDTH) {
         capsule(LYRIC_MODE_ISLAND_WIDTH)
         cover()
@@ -839,7 +890,12 @@ private const val SHAPE_INSET = 4.4f
 private const val SHAPE_SIDE = 15.2f
 private const val ROTATING_COVER_DURATION_MS = 20_000
 
-/** 封面样式图形：默认/圆形/旋转圆形使用小岛同款示例封面，渐变封面还原真机左圆角贴边并向右扩散透明渐隐（无黑底），应用图标用主题色浅底圆角方块加实心音符，应用 logo 只画不带底的单色音符。 */
+/**
+ * 封面样式图形：默认/圆形/旋转圆形用小岛同款封面，渐变封面还原真机左圆角贴边并向右扩散透明渐隐（无黑底）。
+ * 正在播放时：封面画当前这首的封面，应用图标画当前播放器的图标，应用 logo 画岛上此刻会用的 logo
+ *（取不到单色 logo 时岛上显示彩色应用图标，这里也一样）。
+ * 没在播放时：封面画示例封面，应用图标画主题色浅底圆角方块加实心音符，应用 logo 只画不带底的单色音符。
+ */
 @Composable
 internal fun CoverStyleGlyph(
     style: Int,
@@ -847,6 +903,8 @@ internal fun CoverStyleGlyph(
 ) {
     val color = MiuixTheme.colorScheme.primary
     val note = remember { PathParser().parsePathString(MUSIC_NOTE_PATH).toPath() }
+    val live = LocalIslandLiveSong.current
+    val liveCover = live?.cover
     if (style == RootConstants.ISLAND_ALBUM_COVER_STYLE_ROTATING_CIRCLE) {
         val transition = rememberInfiniteTransition(label = "coverStyleRotation")
         val rotationDegrees = transition.animateFloat(
@@ -866,7 +924,7 @@ internal fun CoverStyleGlyph(
         ) {
             val u = size.minDimension / 24f
             val squareBounds = Rect(Offset(SHAPE_INSET * u, SHAPE_INSET * u), Size(SHAPE_SIDE * u, SHAPE_SIDE * u))
-            drawSampleCover(squareBounds, circle = true)
+            drawIslandCover(squareBounds, liveCover, circle = true)
         }
         return
     }
@@ -874,8 +932,9 @@ internal fun CoverStyleGlyph(
         val density = LocalDensity.current
         val widthPx = with(density) { GradientCoverGlyphWidth.roundToPx() }.coerceAtLeast(1)
         val heightPx = with(density) { GradientCoverHeight.roundToPx() }.coerceAtLeast(1)
-        val extensionBitmap = remember(widthPx, heightPx) {
-            buildGradientCoverExtensionBitmap(widthPx, heightPx)
+        val extensionBitmap = remember(widthPx, heightPx, live?.cover) {
+            val edgeColumn = live?.cover?.let { live.coverEdgeColumn(heightPx) } ?: sampleCoverEdgeColumn(heightPx)
+            buildGradientCoverExtensionBitmap(widthPx, heightPx, edgeColumn)
         }
         Canvas(modifier = modifier.size(width = GradientCoverGlyphWidth, height = CoverStyleGlyphSize)) {
             val coverHeight = GradientCoverHeight.toPx()
@@ -883,6 +942,7 @@ internal fun CoverStyleGlyph(
             drawGradientIslandCover(
                 bounds = Rect(Offset(0f, coverTop), Size(size.width, coverHeight)),
                 extensionBitmap = extensionBitmap,
+                liveCover = liveCover,
             )
         }
         return
@@ -890,11 +950,19 @@ internal fun CoverStyleGlyph(
     Canvas(modifier = modifier.size(CoverStyleGlyphSize)) {
         val u = size.minDimension / 24f
         val squareBounds = Rect(Offset(SHAPE_INSET * u, SHAPE_INSET * u), Size(SHAPE_SIDE * u, SHAPE_SIDE * u))
+        val appIcon = live?.appIcon
         when (style) {
-            RootConstants.ISLAND_ALBUM_COVER_STYLE_CIRCLE -> drawSampleCover(squareBounds, circle = true)
-            RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_ICON -> drawAppIcon(color, note, u)
-            RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO -> drawAppLogo(color, note, u)
-            else -> drawSampleCover(squareBounds)
+            RootConstants.ISLAND_ALBUM_COVER_STYLE_CIRCLE -> drawIslandCover(squareBounds, liveCover, circle = true)
+            RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_ICON -> when {
+                appIcon != null -> drawFitted(appIcon, squareBounds, tint = null)
+                else -> drawAppIcon(color, note, u)
+            }
+            RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO -> when {
+                live?.logo != null -> drawFitted(live.logo, squareBounds, tint = color.takeUnless { live.logoColorful })
+                appIcon != null -> drawFitted(appIcon, squareBounds, tint = null)
+                else -> drawAppLogo(color, note, u)
+            }
+            else -> drawIslandCover(squareBounds, liveCover)
         }
     }
 }
@@ -920,6 +988,7 @@ private val CoverStyleRowSlotHeight = 28.dp
 private fun DrawScope.drawGradientIslandCover(
     bounds: Rect,
     extensionBitmap: ImageBitmap,
+    liveCover: ImageBitmap?,
 ) {
     val side = bounds.height
     val leftRoundedShape = islandCapsulePath(
@@ -939,7 +1008,7 @@ private fun DrawScope.drawGradientIslandCover(
             drawIntoCanvas { canvas ->
                 canvas.saveLayer(layerBounds, Paint())
                 translate(bounds.left, bounds.top) {
-                    drawSampleCoverContent(side)
+                    if (liveCover != null) drawLiveCoverContent(liveCover, side) else drawSampleCoverContent(side)
                 }
                 drawRect(
                     brush = Brush.horizontalGradient(
@@ -961,10 +1030,11 @@ private fun DrawScope.drawGradientIslandCover(
  * 预生成「渐变封面」的边缘扩散过渡位图：复用真实大岛封面的高斯扩散 [IslandCoverEdgeDiffusion]
  *（最大扩散半径按高度 0.26 比例，与 `IslandGradientCoverLayout` 一致）与 `smootherStep` 溶解曲线。
  */
-private fun buildGradientCoverExtensionBitmap(widthPx: Int, heightPx: Int): ImageBitmap {
+/** 示例封面最右一列的颜色：天空与海面两段竖直渐变。 */
+private fun sampleCoverEdgeColumn(heightPx: Int): IntArray {
     val side = heightPx.toFloat()
     val horizon = side * COVER_HORIZON
-    val edgeColumn = IntArray(heightPx) { py ->
+    return IntArray(heightPx) { py ->
         val y = py + 0.5f
         val color = if (y < horizon) {
             lerp(IslandSampleCover.Primary, IslandSampleCover.SkyHorizon, (y / horizon).coerceIn(0f, 1f))
@@ -974,6 +1044,10 @@ private fun buildGradientCoverExtensionBitmap(widthPx: Int, heightPx: Int): Imag
         }
         color.toArgb()
     }
+}
+
+private fun buildGradientCoverExtensionBitmap(widthPx: Int, heightPx: Int, edgeColumn: IntArray): ImageBitmap {
+    val side = heightPx.toFloat()
     val edgeDiffusion = IslandCoverEdgeDiffusion(edgeColumn)
     val pixels = IntArray(widthPx * heightPx)
     val overlapStart = side * 0.76f
@@ -1021,6 +1095,23 @@ private const val MUSIC_NOTE_HEIGHT = 720f
 private const val APP_ICON_NOTE_SIZE = 13f
 /** 应用 logo 的音符与示例封面同高（15.2 单位），不带底时看起来与其他样式一样大。 */
 private const val APP_LOGO_NOTE_SIZE = 15.2f
+
+/** 当前播放器的图标或 logo：按比例放进 [bounds] 居中；[tint] 不为 null 时整张染成这个颜色（单色 logo）。 */
+private fun DrawScope.drawFitted(image: ImageBitmap, bounds: Rect, tint: Color?) {
+    val scale = minOf(bounds.width / image.width, bounds.height / image.height)
+    val width = (image.width * scale).roundToInt().coerceAtLeast(1)
+    val height = (image.height * scale).roundToInt().coerceAtLeast(1)
+    drawImage(
+        image = image,
+        dstOffset = IntOffset(
+            (bounds.center.x - width / 2f).roundToInt(),
+            (bounds.center.y - height / 2f).roundToInt(),
+        ),
+        dstSize = IntSize(width, height),
+        filterQuality = FilterQuality.Medium,
+        colorFilter = tint?.let { ColorFilter.tint(it) },
+    )
+}
 
 /** 「应用图标」：状态图标家族的双色画法，浅底与实色都取自同一个主题色。 */
 private fun DrawScope.drawAppIcon(color: Color, note: Path, u: Float) {
@@ -1076,10 +1167,12 @@ private const val CUSTOM_SWATCH_START_DEGREES = 200f - 90f
 @Composable
 internal fun glowColors(mode: Int, customColor: Int): List<Color> {
     val blue = Color(IslandSystemColors.PROGRESS_BLUE)
+    // 正在播放时用岛上光效从当前封面取出的颜色。
+    val live = LocalIslandLiveSong.current
     return when (mode) {
         RootConstants.ISLAND_PROGRESS_COLOR_MODE_MONET -> listOf(systemMonetAccent(fallback = blue))
-        RootConstants.ISLAND_PROGRESS_COLOR_MODE_COVER -> listOf(IslandSampleCover.Primary)
-        RootConstants.ISLAND_PROGRESS_COLOR_MODE_COVER_GRADIENT -> IslandSampleCover.Colors
+        RootConstants.ISLAND_PROGRESS_COLOR_MODE_COVER -> listOf(live?.coverColor ?: IslandSampleCover.Primary)
+        RootConstants.ISLAND_PROGRESS_COLOR_MODE_COVER_GRADIENT -> live?.coverGradient ?: IslandSampleCover.Colors
         RootConstants.ISLAND_PROGRESS_COLOR_MODE_CUSTOM -> listOf(Color(customColor))
         else -> listOf(blue)
     }
@@ -1118,8 +1211,16 @@ internal fun GlowColorSwatchDot(
                     cap = StrokeCap.Round,
                 )
             }
-            RootConstants.ISLAND_PROGRESS_COLOR_MODE_COVER_GRADIENT ->
-                drawCircle(IslandSampleCover.brush(Rect(center, radius)), radius, center)
+            RootConstants.ISLAND_PROGRESS_COLOR_MODE_COVER_GRADIENT -> {
+                val bounds = Rect(center, radius)
+                val brush = if (colors.size > 1) {
+                    Brush.linearGradient(colors, start = bounds.bottomLeft, end = bounds.topRight)
+                } else {
+                    // 示例与真实封面取出多色时都走渐变；只取出一个颜色时画实心。
+                    SolidColor(colors.first())
+                }
+                drawCircle(brush, radius, center)
+            }
             RootConstants.ISLAND_PROGRESS_COLOR_MODE_CUSTOM -> rotate(CUSTOM_SWATCH_START_DEGREES, center) {
                 drawCircle(Brush.sweepGradient(CustomSwatchColors, center), radius, center)
             }
@@ -1242,12 +1343,16 @@ internal fun NextLyricPositionSchematic(
     position: Int,
     modifier: Modifier = Modifier,
 ) {
-    val start = stringResource(R.string.sample_island_next_line_second_upper_left)
-    val end = stringResource(R.string.sample_island_next_line_second_upper_right)
-    val nextStart = stringResource(R.string.sample_island_next_line_second_lower_left)
-    val nextEnd = stringResource(R.string.sample_island_next_line_second_lower_right)
-    val rightCur = stringResource(R.string.sample_island_next_line_right_cur)
-    val rightNext = stringResource(R.string.sample_island_next_line_right_next)
+    // 正在播放且有下一句时画当前这句和下一句；没有下一句时两种位置看不出区别，仍画示例。
+    val live = LocalIslandLiveSong.current?.takeIf { it.lyric.isNotBlank() && it.nextLyric.isNotBlank() }
+    val currentSplit = remember(live?.lyric) { live?.lyric?.let(::splitAcrossHole) }
+    val nextSplit = remember(live?.nextLyric) { live?.nextLyric?.let(::splitAcrossHole) }
+    val start = currentSplit?.first ?: stringResource(R.string.sample_island_next_line_second_upper_left)
+    val end = currentSplit?.second ?: stringResource(R.string.sample_island_next_line_second_upper_right)
+    val nextStart = nextSplit?.first ?: stringResource(R.string.sample_island_next_line_second_lower_left)
+    val nextEnd = nextSplit?.second ?: stringResource(R.string.sample_island_next_line_second_lower_right)
+    val rightCur = live?.lyric ?: stringResource(R.string.sample_island_next_line_right_cur)
+    val rightNext = live?.nextLyric ?: stringResource(R.string.sample_island_next_line_right_next)
     MiniIslandCanvas(modifier, NEXT_LINE_ISLAND_WIDTH) {
         capsule(NEXT_LINE_ISLAND_WIDTH)
         cover()
@@ -1295,8 +1400,9 @@ internal fun PureMusicModeSchematic(
     mode: Int,
     modifier: Modifier = Modifier,
 ) {
-    val title = stringResource(R.string.sample_island_song_title)
-    val artist = stringResource(R.string.sample_island_song_artist)
+    val live = LocalIslandLiveSong.current
+    val title = live?.title ?: stringResource(R.string.sample_island_song_title)
+    val artist = live?.artist ?: stringResource(R.string.sample_island_song_artist)
     val placeholder = stringResource(R.string.sample_island_pure_music)
     MiniIslandCanvas(modifier) {
         when (mode) {
@@ -1327,8 +1433,11 @@ internal fun NextSongPreviewSchematic(
     style: Int,
     modifier: Modifier = Modifier,
 ) {
-    val lyric = stringResource(R.string.sample_island_lyric)
-    val lyricStart = stringResource(R.string.sample_island_lyric_start)
+    // 下一首歌名、歌手要到切歌时才知道，一直画示例；当前这句和封面跟着当前播放走。
+    val live = LocalIslandLiveSong.current
+    val lyric = live?.lyric ?: stringResource(R.string.sample_island_lyric)
+    val liveStart = remember(live?.lyric) { live?.lyric?.let { splitAcrossHole(it).first } }
+    val lyricStart = liveStart ?: stringResource(R.string.sample_island_lyric_start)
     val label = stringResource(R.string.sample_island_next_song_label)
     val nextTitle = stringResource(R.string.sample_island_next_song_title)
     val nextArtist = stringResource(R.string.sample_island_next_song_artist)

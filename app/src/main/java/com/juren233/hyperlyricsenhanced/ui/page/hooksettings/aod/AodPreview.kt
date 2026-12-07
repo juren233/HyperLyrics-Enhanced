@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,10 +35,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -66,6 +70,7 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.MediaCardPrev
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.TitleFont
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.PreviewAppIcon
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.PreviewSong
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.rememberAppIcon
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.rememberPreviewCover
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.rememberPreviewSong
 import top.yukonga.miuix.kmp.basic.Card
@@ -75,6 +80,8 @@ import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal const val AOD_PREVIEW_TEST_TAG = "aod_preview"
+internal const val AOD_APP_ICON_TEST_TAG = "aod_app_icon"
+internal const val AOD_FOCUS_PILL_TEST_TAG = "aod_focus_pill"
 
 /** 示例歌曲：原句、罗马音、下一句为日文，只有翻译随界面语言变化。 */
 private const val SAMPLE_TITLE = "星降る夜"
@@ -239,11 +246,17 @@ private fun LockScreenAodScreen(state: AodSettingsState, song: PreviewSong) {
 // ============================================================================
 // 自定义 AOD：歌词挂在 AOD 时钟下方的通知图标行（MIUIAod layout/aod_icons.xml 的 id/icons）下面
 // 图标行容器内边距 icon_container_margin_start 10dp、图标 icon_size 26dp；焦点通知胶囊在同一容器的
-// fn_container 里，排在图标行上方。时钟随主题样式变化，预览不画。
+// fn_container 里，排在图标行上方，每条焦点通知带 focus_notification_gap 8dp 的下边距
+//（DiffDispatch.initLayoutParams）。时钟随主题样式变化，预览不画。
 // ============================================================================
 
 private val ClassicIconContainerPadding = 10.dp
 private val ClassicIconSize = 26.dp
+private val ClassicFocusNotificationGap = 8.dp
+/** 自适应图标的可见区：108dp 画布里中间的 72dp。 */
+private const val ADAPTIVE_ICON_VISIBLE_FRACTION = 72f / 108f
+/** 读不到已安装图标时自己拼的启动图标圆角，取 MIUI 图标常见的约 23% 边长。 */
+private const val LAUNCHER_ICON_CORNER_FRACTION = 0.23f
 private val ClassicOverlayWidth = minOf(
     NotificationMediaAodLyricHooker.AOD_PLUGIN_MAX_WIDTH_DP.dp,
     ScreenWidth - NotificationMediaAodLyricHooker.AOD_PLUGIN_SIDE_MARGIN_DP.dp * 2,
@@ -278,15 +291,15 @@ private fun ClassicAodScreen(state: AodSettingsState, song: PreviewSong) {
                 enter = SectionEnter,
                 exit = SectionExit,
             ) {
-                FocusNotificationPill(text = shownSongInfo[0], packageName = song.packageName)
+                FocusNotificationPill(
+                    text = shownSongInfo[0],
+                    packageName = song.packageName,
+                    modifier = Modifier.padding(bottom = ClassicFocusNotificationGap),
+                )
             }
-            // 通知图标行：放的是模块自己通知的小图标（NotificationBuilder 用的 lyrictile），息屏上为白色单色图标。
-            Image(
-                painter = painterResource(R.drawable.lyrictile),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(Color.White),
-                modifier = Modifier.size(ClassicIconSize),
-            )
+            // 通知图标行：放 HyperLyrics 的 App 图标。息屏图标行用的是彩色应用图标
+            //（MIUIAod NotificationUtils.getAppIconByPackageName），26dp、fitCenter。
+            HyperLyricsAppIcon(modifier = Modifier.size(ClassicIconSize).testTag(AOD_APP_ICON_TEST_TAG))
         }
         Spacer(modifier = Modifier.height(NotificationMediaAodLyricHooker.AOD_PLUGIN_GAP_DP.dp - ClassicIconContainerPadding))
         Column(modifier = Modifier.width(ClassicOverlayWidth).padding(horizontal = 8.dp)) {
@@ -302,11 +315,11 @@ private fun ClassicAodScreen(state: AodSettingsState, song: PreviewSong) {
  * 右侧标题 16dp 白字（FocusNotifyAODTitleStyleV2，单行，最多 8 个字宽）。
  */
 @Composable
-private fun FocusNotificationPill(text: String, packageName: String?) {
+private fun FocusNotificationPill(text: String, packageName: String?, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(15.dp)
     val titleSize = with(LocalDensity.current) { 16.dp.toSp() }
     Row(
-        modifier = Modifier.border(1.4.dp, Color(0x33FFFFFF), shape),
+        modifier = modifier.testTag(AOD_FOCUS_PILL_TEST_TAG).border(1.4.dp, Color(0x33FFFFFF), shape),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PreviewAppIcon(
@@ -326,6 +339,35 @@ private fun FocusNotificationPill(text: String, packageName: String?) {
                 .padding(vertical = 5.5.dp)
                 .widthIn(max = 16.dp * 8),
         )
+    }
+}
+
+/**
+ * HyperLyrics 自己的彩色应用图标：优先用系统给的已安装图标（和息屏一样已裁好形状），
+ * 还没读到时用启动图标的背景层和前景层拼出来，自适应图标 108dp 里只露出中间 72dp。
+ */
+@Composable
+private fun HyperLyricsAppIcon(modifier: Modifier = Modifier) {
+    val installed = rememberAppIcon(LocalContext.current.packageName).value
+    if (installed != null) {
+        Image(bitmap = installed, contentDescription = null, contentScale = ContentScale.Fit, modifier = modifier)
+        return
+    }
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        val side = maxWidth
+        Box(
+            modifier = Modifier
+                .size(side)
+                .squircleClip(cornerRadius = side * LAUNCHER_ICON_CORNER_FRACTION)
+                .background(colorResource(R.color.ic_launcher_background)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = null,
+                modifier = Modifier.requiredSize(side / ADAPTIVE_ICON_VISIBLE_FRACTION),
+            )
+        }
     }
 }
 

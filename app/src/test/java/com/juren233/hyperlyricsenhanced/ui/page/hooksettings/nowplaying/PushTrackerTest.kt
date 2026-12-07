@@ -24,7 +24,7 @@ class PushTrackerTest {
     private val tracker = PushTracker(onSnapshot = { received += it }, onHostDied = {})
     private val host = Binder()
 
-    private fun snapshot(lyric: String, coverKey: String) = NowPlayingSnapshot(
+    private fun snapshot(lyric: String, coverKey: String, logoKey: String = "", hasLogo: Boolean = false) = NowPlayingSnapshot(
         packageName = "com.example.player",
         isPlaying = true,
         title = "测试歌名",
@@ -34,6 +34,12 @@ class PushTrackerTest {
         roma = "",
         nextLyric = "",
         coverKey = coverKey,
+        logoKey = logoKey,
+        hasLogo = hasLogo,
+    )
+
+    private fun png() = NowPlayingSnapshotIpc.compressLogo(
+        Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) },
     )
 
     private fun jpeg() = NowPlayingSnapshotIpc.compressCover(
@@ -58,6 +64,19 @@ class PushTrackerTest {
         tracker.accept(NowPlayingSnapshotIpc.encode(snapshot("第一句", "b"), null, host))
 
         assertNull(received[1]!!.cover)
+    }
+
+    @Test
+    fun islandLogoIsKeptUntilThePlayerOrItsLogoChanges() {
+        tracker.accept(NowPlayingSnapshotIpc.encode(snapshot("第一句", "a", "p1", hasLogo = true), null, host, png()))
+        tracker.accept(NowPlayingSnapshotIpc.encode(snapshot("第二句", "a", "p1", hasLogo = true), null, host))
+        tracker.accept(NowPlayingSnapshotIpc.encode(snapshot("第二句", "a", "p2", hasLogo = false), null, host))
+
+        assertNotNull(received[0]!!.logo)
+        assertSame(received[0]!!.logo, received[1]!!.logo)
+        assertEquals("p1", tracker.logoKey)
+        // 换了播放器且系统界面取不到单色 logo：岛上显示彩色应用图标，不能沿用上一个播放器的 logo。
+        assertNull(received[2]!!.logo)
     }
 
     @Test

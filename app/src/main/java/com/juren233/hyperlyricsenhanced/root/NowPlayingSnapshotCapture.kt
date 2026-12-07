@@ -3,17 +3,27 @@ package com.juren233.hyperlyricsenhanced.root
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshotIpc
+import com.juren233.hyperlyricsenhanced.root.island.IslandCoverSourceLogo
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
+
+/** 一次读取的结果：[cover]、[logo] 只在要推给还没有它的订阅者时才压缩传出。 */
+internal data class NowPlayingCapture(
+    val snapshot: NowPlayingSnapshot,
+    val cover: Bitmap?,
+    val logo: Bitmap? = null,
+)
 
 /**
  * 系统界面一侧（只在 [NowPlayingSnapshotPublisher] 的工作线程上调用）：从 AOD 与超级岛共用的 [LyriconDataBridge] 读出当前歌词行、歌名、歌手和播放器，
- * 封面与播放状态补自系统媒体会话（[MediaMetadataHelper]）。没有播放器时返回 null。
+ * 封面与播放状态补自系统媒体会话（[MediaMetadataHelper]），「应用 logo」取自超级岛同一个取图入口 [IslandCoverSourceLogo]。
+ * 没有播放器时返回 null。
  */
 internal object NowPlayingSnapshotCapture {
-    fun capture(context: Context): Pair<NowPlayingSnapshot, Bitmap?>? {
+    fun capture(context: Context): NowPlayingCapture? {
         val packageName = LyriconDataBridge.currentLyricPackageName?.takeIf { it.isNotBlank() }
             ?: LyriconDataBridge.activePackageName?.takeIf { it.isNotBlank() }
             ?: return null
@@ -25,6 +35,14 @@ internal object NowPlayingSnapshotCapture {
         val next = LyriconDataBridge.currentNextLyricLine
         val cover = media.albumArt?.takeIf { !it.isRecycled }
         val coverKey = packageName + "\u0001" + (cover?.let(::fingerprint) ?: "none")
+        // 与岛上「应用 logo」同一个取图结果；取不到单色 logo 时岛上显示彩色应用图标。
+        val logo = runCatching { IslandCoverSourceLogo.resolve(context, packageName) }
+            .onFailure { HookLogger.w(TAG, "当前播放的应用 logo 读取失败: pkg=$packageName", it) }
+            .getOrNull()
+        val logoBitmap = (logo?.drawable as? BitmapDrawable)?.bitmap?.takeIf { !it.isRecycled }
+        val logoKey = packageName + "\u0001" + (
+            logoBitmap?.let { "${logo.source}\u0001${logo.colorful}\u0001${System.identityHashCode(it)}" } ?: "none"
+            )
         val snapshot = NowPlayingSnapshot(
             packageName = packageName,
             isPlaying = isPlaying,
@@ -35,9 +53,14 @@ internal object NowPlayingSnapshotCapture {
             roma = line?.roma.clean(),
             nextLyric = next?.text.clean(),
             coverKey = coverKey,
+            logoKey = logoKey,
+            hasLogo = logoBitmap != null,
+            logoColorful = logo?.colorful == true,
         )
-        return snapshot to cover
+        return NowPlayingCapture(snapshot, cover, logoBitmap)
     }
+
+    private const val TAG = "NowPlayingPublisher"
 
     private fun String?.clean(): String = this?.trim().orEmpty()
 

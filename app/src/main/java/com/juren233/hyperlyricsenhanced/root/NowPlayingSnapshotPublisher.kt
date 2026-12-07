@@ -4,7 +4,6 @@ package com.juren233.hyperlyricsenhanced.root
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -30,7 +29,7 @@ import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
  */
 internal class NowPlayingSnapshotPublisher(
     private val isAlive: () -> Boolean,
-    private val capture: (Context) -> Pair<NowPlayingSnapshot, Bitmap?>? = NowPlayingSnapshotCapture::capture,
+    private val capture: (Context) -> NowPlayingCapture? = NowPlayingSnapshotCapture::capture,
     private val now: () -> Long = SystemClock::uptimeMillis,
     workerFactory: () -> Handler = ::defaultWorker,
 ) {
@@ -38,6 +37,7 @@ internal class NowPlayingSnapshotPublisher(
         val token: IBinder,
         var receiver: ResultReceiver,
         var knownCoverKey: String?,
+        var knownLogoKey: String?,
         var leaseUntil: Long,
         val deathRecipient: IBinder.DeathRecipient,
     ) {
@@ -114,8 +114,16 @@ internal class NowPlayingSnapshotPublisher(
         val token = request.token
         val deathRecipient = IBinder.DeathRecipient { worker.post { subscribers[token]?.let(::drop); if (subscribers.isEmpty()) stopListening() } }
         if (runCatching { token.linkToDeath(deathRecipient, 0) }.isFailure) return
-        val subscriber = Subscriber(token, request.receiver, request.knownCoverKey, leaseUntil, deathRecipient)
+        val subscriber = Subscriber(
+            token,
+            request.receiver,
+            request.knownCoverKey,
+            request.knownLogoKey,
+            leaseUntil,
+            deathRecipient,
+        )
         subscribers[token] = subscriber
+        HookLogger.i(TAG, "设置页开始订阅当前播放: subscribers=${subscribers.size}")
         startListening()
         scheduleLeaseCheck()
         // 新订阅者立刻拿到当前内容。
@@ -124,7 +132,9 @@ internal class NowPlayingSnapshotPublisher(
     }
 
     private fun drop(subscriber: Subscriber) {
-        subscribers.remove(subscriber.token)
+        if (subscribers.remove(subscriber.token) != null) {
+            HookLogger.i(TAG, "设置页结束订阅当前播放: subscribers=${subscribers.size}")
+        }
         runCatching { subscriber.token.unlinkToDeath(subscriber.deathRecipient, 0) }
     }
 
@@ -156,10 +166,13 @@ internal class NowPlayingSnapshotPublisher(
         val captured = runCatching { capture(context) }
             .onFailure { HookLogger.w(TAG, "当前播放快照读取失败", it) }
             .getOrNull()
-        val snapshot = captured?.first
-        val cover = captured?.second
+        val snapshot = captured?.snapshot
+        val cover = captured?.cover
+        val logo = captured?.logo
         var coverJpeg: ByteArray? = null
         var coverCompressed = false
+        var logoPng: ByteArray? = null
+        var logoCompressed = false
         subscribers.values.toList().forEach { subscriber ->
             if (subscriber.pushed && subscriber.lastPushed == snapshot) return@forEach
             val needsCover = snapshot != null && cover != null && snapshot.coverKey != subscriber.knownCoverKey
@@ -167,14 +180,26 @@ internal class NowPlayingSnapshotPublisher(
                 coverJpeg = NowPlayingSnapshotIpc.compressCover(cover!!)
                 coverCompressed = true
             }
+            val needsLogo = snapshot != null && logo != null && snapshot.logoKey != subscriber.knownLogoKey
+            if (needsLogo && !logoCompressed) {
+                logoPng = NowPlayingSnapshotIpc.compressLogo(logo)
+                logoCompressed = true
+            }
             val jpeg = if (needsCover) coverJpeg else null
+            val png = if (needsLogo) logoPng else null
             subscriber.receiver.send(
                 NowPlayingSnapshotIpc.RESULT_SNAPSHOT,
-                NowPlayingSnapshotIpc.encode(snapshot, jpeg, host),
+                NowPlayingSnapshotIpc.encode(snapshot, jpeg, host, png),
             )
+            HookLogger.dLazy(TAG) {
+                "推送当前播放: pkg=${snapshot?.packageName}, playing=${snapshot?.isPlaying}, " +
+                    "lyric=${snapshot?.lyric?.take(LOG_TEXT_LIMIT)}, cover=${jpeg != null}, logo=${png != null}, " +
+                    "subscribers=${subscribers.size}"
+            }
             subscriber.pushed = true
             subscriber.lastPushed = snapshot
             if (jpeg != null) subscriber.knownCoverKey = snapshot?.coverKey
+            if (png != null) subscriber.knownLogoKey = snapshot?.logoKey
         }
     }
 
@@ -196,6 +221,7 @@ internal class NowPlayingSnapshotPublisher(
     companion object {
         private const val TAG = "NowPlayingPublisher"
         internal const val COALESCE_MS = 120L
+        private const val LOG_TEXT_LIMIT = 24
 
         private fun defaultWorker(): Handler {
             val thread: HandlerThread = ModuleThreads.handlerThread("HyperLyrics-NowPlaying").apply { start() }
