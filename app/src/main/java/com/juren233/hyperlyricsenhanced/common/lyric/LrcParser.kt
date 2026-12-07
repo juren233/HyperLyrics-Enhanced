@@ -25,10 +25,15 @@ object LrcParser {
         }
         timedLines.sortBy { it.first }
         val lines = mutableListOf<LrcLine>()
+        var nextIndex = 0
         for (i in timedLines.indices) {
             val (timeMs, content) = timedLines[i]
             if (content.isEmpty()) continue
-            val next = timedLines.drop(i + 1).firstOrNull { it.first > timeMs }
+            if (nextIndex <= i) nextIndex = i + 1
+            while (nextIndex < timedLines.size && timedLines[nextIndex].first <= timeMs) {
+                nextIndex++
+            }
+            val next = timedLines.getOrNull(nextIndex)
             val endTimeMs = next?.first?.takeIf { next.second.isEmpty() }
             lines.add(LrcLine(startTimeMs = timeMs, content = content, endTimeMs = endTimeMs))
         }

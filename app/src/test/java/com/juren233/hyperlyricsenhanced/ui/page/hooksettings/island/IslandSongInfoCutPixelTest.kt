@@ -98,7 +98,7 @@ class IslandSongInfoCutPixelTest {
         activity.setContent {
             ThemeUtils.MiuixThemeWrapper {
                 CompositionLocalProvider(LocalNowPlayingOverride provides NowPlayingOverride(snapshot)) {
-                    CompositionLocalProvider(LocalIslandLiveSong provides rememberIslandLiveSong()) {
+                    ProvideIslandLivePreview {
                         // 黑底：胶囊外也是黑的，亮的只有文字（和封面，量的范围避开封面）。
                         Box(Modifier.background(Color.Black)) {
                             content(Modifier.width(140.dp).onGloballyPositioned { bounds = it.boundsInWindow() })

@@ -11,6 +11,7 @@ import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderNextTrackFrame
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderPreferencePolicy
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class NextTrackMetadata(
     val id: String,
@@ -143,6 +144,9 @@ internal object NextTrackMetadataCache {
 
     private const val CACHE_TTL_MS = 15_000L
     private val store = NextTrackMetadataStore(SystemClock::elapsedRealtime, CACHE_TTL_MS)
+    private val cacheRevision = AtomicLong(0L)
+
+    val revision: Long get() = cacheRevision.get()
 
     fun accept(
         providerPackageName: String,
@@ -165,6 +169,7 @@ internal object NextTrackMetadataCache {
                 frame.currentTitle,
                 frame.currentArtist,
             )
+            cacheRevision.incrementAndGet()
             return ControlResult.CLEARED
         }
         val updated = store.update(
@@ -180,6 +185,7 @@ internal object NextTrackMetadataCache {
                 durationMs = frame.nextDurationMs,
             ),
         )
+        if (updated) cacheRevision.incrementAndGet()
         return if (updated) ControlResult.UPDATED else ControlResult.REJECTED_FRAME
     }
 
@@ -208,7 +214,9 @@ internal object NextTrackMetadataCache {
     }
 
     fun clearPlayers(playerPackageNames: Set<String>) {
+        if (playerPackageNames.isEmpty()) return
         store.clearPlayers(playerPackageNames)
+        cacheRevision.incrementAndGet()
     }
 
     internal fun isProviderAccepted(

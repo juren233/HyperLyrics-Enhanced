@@ -31,6 +31,10 @@ internal class NowPlayingSnapshotPublisher(
     private val isAlive: () -> Boolean,
     private val capture: (Context) -> NowPlayingCapture? = NowPlayingSnapshotCapture::capture,
     private val now: () -> Long = SystemClock::uptimeMillis,
+    private val onStopListening: () -> Unit = NowPlayingSnapshotCapture::clearCache,
+    private val lookupExpectedUid: (Context) -> Int = { ctx ->
+        runCatching { ctx.packageManager.getApplicationInfo(NowPlayingSnapshotIpc.APP_PACKAGE, 0).uid }.getOrDefault(-1)
+    },
     workerFactory: () -> Handler = ::defaultWorker,
 ) {
     private class Subscriber(
@@ -52,6 +56,8 @@ internal class NowPlayingSnapshotPublisher(
     private val subscribers = LinkedHashMap<IBinder, Subscriber>()
     private var appContext: Context? = null
     private var listening = false
+    @Volatile
+    private var cachedExpectedUid: Int = -1
 
     /** 推送里附带的系统界面令牌：设置页据它发现系统界面重启。 */
     private val host = Binder()
@@ -85,9 +91,7 @@ internal class NowPlayingSnapshotPublisher(
     internal fun handle(context: Context, request: NowPlayingSnapshotIpc.Request, senderUid: Int) {
         if (!isAlive()) return
         if (senderUid >= 0) {
-            val expectedUid = runCatching {
-                context.packageManager.getApplicationInfo(NowPlayingSnapshotIpc.APP_PACKAGE, 0).uid
-            }.getOrDefault(-1)
+            val expectedUid = resolveExpectedUid(context)
             if (expectedUid >= 0 && senderUid != expectedUid) {
                 HookLogger.w(TAG, "拒绝非 HyperLyrics 的当前播放订阅: senderUid=$senderUid")
                 return
@@ -145,6 +149,14 @@ internal class NowPlayingSnapshotPublisher(
         MediaMetadataHelper.addSessionChangedListener(sessionListener)
     }
 
+    private fun resolveExpectedUid(context: Context): Int {
+        val cached = cachedExpectedUid
+        if (cached >= 0) return cached
+        val resolved = lookupExpectedUid(context)
+        if (resolved >= 0) cachedExpectedUid = resolved
+        return resolved
+    }
+
     private fun stopListening() {
         if (!listening) return
         listening = false
@@ -152,6 +164,7 @@ internal class NowPlayingSnapshotPublisher(
         MediaMetadataHelper.removeSessionChangedListener(sessionListener)
         worker.removeCallbacks(pushTask)
         worker.removeCallbacks(leaseTask)
+        onStopListening()
     }
 
     /** 任意线程调用：合并 [COALESCE_MS] 内的连续变化。 */
@@ -177,7 +190,7 @@ internal class NowPlayingSnapshotPublisher(
             if (subscriber.pushed && subscriber.lastPushed == snapshot) return@forEach
             val needsCover = snapshot != null && cover != null && snapshot.coverKey != subscriber.knownCoverKey
             if (needsCover && !coverCompressed) {
-                coverJpeg = NowPlayingSnapshotIpc.compressCover(cover!!)
+                coverJpeg = NowPlayingSnapshotIpc.compressCover(cover)
                 coverCompressed = true
             }
             val needsLogo = snapshot != null && logo != null && snapshot.logoKey != subscriber.knownLogoKey

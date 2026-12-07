@@ -118,7 +118,7 @@ class IslandLivePreviewPixelTest {
             ThemeUtils.MiuixThemeWrapper {
                 primary = MiuixTheme.colorScheme.primary
                 CompositionLocalProvider(LocalNowPlayingOverride provides NowPlayingOverride(nowPlaying)) {
-                    CompositionLocalProvider(LocalIslandLiveSong provides rememberIslandLiveSong()) {
+                    ProvideIslandLivePreview {
                         Column(Modifier.background(Color.Gray)) {
                             fun Modifier.track(key: String) = onGloballyPositioned { bounds[key] = it.boundsInWindow() }
                             Box(Modifier.padding(8.dp)) {

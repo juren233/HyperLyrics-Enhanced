@@ -39,6 +39,7 @@ object CoverColorHelper {
         val colors: Pair<IntArray, IntArray>
     )
 
+    private val cacheLock = Any()
     private var activeMediaKey: String? = null
     private var cachedKey: String? = null
     private var cachedArtworkSignature: ArtworkSignature? = null
@@ -68,23 +69,25 @@ object CoverColorHelper {
             stableTitle = stableTitle,
             stableArtist = stableArtist
         )
-        if (activeMediaKey != mediaKey) {
-            val previousMediaKey = activeMediaKey
-            val previousCachedKey = cachedKey
-            val hadActivePalette = cachedLightColors != null && cachedDarkColors != null
-            activeMediaKey = mediaKey
-            cachedKey = null
-            cachedArtworkSignature = null
-            cachedLightColors = null
-            cachedDarkColors = null
-            CoverColorDiagnostics.logMediaKeyChange(
-                source = diagnosticSource,
-                previousMediaKey = previousMediaKey,
-                mediaKey = mediaKey,
-                previousCachedKey = previousCachedKey,
-                hadActivePalette = hadActivePalette,
-                keyedCacheSize = keyedCache.size
-            )
+        synchronized(cacheLock) {
+            if (activeMediaKey != mediaKey) {
+                val previousMediaKey = activeMediaKey
+                val previousCachedKey = cachedKey
+                val hadActivePalette = cachedLightColors != null && cachedDarkColors != null
+                activeMediaKey = mediaKey
+                cachedKey = null
+                cachedArtworkSignature = null
+                cachedLightColors = null
+                cachedDarkColors = null
+                CoverColorDiagnostics.logMediaKeyChange(
+                    source = diagnosticSource,
+                    previousMediaKey = previousMediaKey,
+                    mediaKey = mediaKey,
+                    previousCachedKey = previousCachedKey,
+                    hadActivePalette = hadActivePalette,
+                    keyedCacheSize = keyedCache.size
+                )
+            }
         }
         return mediaKey
     }
@@ -107,22 +110,26 @@ object CoverColorHelper {
             .joinToString("\u001F") { it.trim() }
     }
 
-    fun currentMediaKey(): String? = activeMediaKey
+    fun currentMediaKey(): String? = synchronized(cacheLock) { activeMediaKey }
 
     fun artworkContentKey(bitmap: Bitmap): Int {
         // 同一 Bitmap 对象逐次刷新时复用采样结果；generationId 变化说明像素被改写。
         val generationId = bitmap.generationId
-        val sameBitmap = artworkKeyBitmap?.get() === bitmap &&
-            artworkKeyGeneration == generationId &&
-            artworkKeyWidth == bitmap.width &&
-            artworkKeyHeight == bitmap.height
-        if (sameBitmap) return artworkKeyValue
+        synchronized(cacheLock) {
+            val sameBitmap = artworkKeyBitmap?.get() === bitmap &&
+                artworkKeyGeneration == generationId &&
+                artworkKeyWidth == bitmap.width &&
+                artworkKeyHeight == bitmap.height
+            if (sameBitmap) return artworkKeyValue
+        }
         val key = bitmap.artworkSignature().hashCode()
-        artworkKeyBitmap = WeakReference(bitmap)
-        artworkKeyGeneration = generationId
-        artworkKeyWidth = bitmap.width
-        artworkKeyHeight = bitmap.height
-        artworkKeyValue = key
+        synchronized(cacheLock) {
+            artworkKeyBitmap = WeakReference(bitmap)
+            artworkKeyGeneration = generationId
+            artworkKeyWidth = bitmap.width
+            artworkKeyHeight = bitmap.height
+            artworkKeyValue = key
+        }
         return key
     }
 
@@ -149,29 +156,31 @@ object CoverColorHelper {
         if (bitmap != null) return resolveArtworkColors(bitmap, useGradient, songKey)
 
         val key = buildKey(useGradient, songKey)
-        keyedCache[key]?.let { entry ->
-            return ResolvedPalette(
-                colors = entry.colors,
-                source = PaletteSource.KEYED_CACHE,
+        return synchronized(cacheLock) {
+            keyedCache[key]?.let { entry ->
+                return@synchronized ResolvedPalette(
+                    colors = entry.colors,
+                    source = PaletteSource.KEYED_CACHE,
+                    requestedKey = key,
+                    resolvedKey = key,
+                    artworkSignature = entry.artworkSignature.hashCode()
+                )
+            }
+
+            // Text and edge progress share this cache but choose modes independently.
+            // Without artwork there is no signature proof for a different song key, and
+            // a palette from the opposite mode must not become this request's fallback.
+            if (cachedKey != key) return@synchronized null
+            val light = cachedLightColors ?: return@synchronized null
+            val dark = cachedDarkColors ?: return@synchronized null
+            ResolvedPalette(
+                colors = Pair(light, dark),
+                source = PaletteSource.ACTIVE_CACHE,
                 requestedKey = key,
-                resolvedKey = key,
-                artworkSignature = entry.artworkSignature.hashCode()
+                resolvedKey = cachedKey,
+                artworkSignature = cachedArtworkSignature?.hashCode()
             )
         }
-
-        // Text and edge progress share this cache but choose modes independently.
-        // Without artwork there is no signature proof for a different song key, and
-        // a palette from the opposite mode must not become this request's fallback.
-        if (cachedKey != key) return null
-        val light = cachedLightColors ?: return null
-        val dark = cachedDarkColors ?: return null
-        return ResolvedPalette(
-            colors = Pair(light, dark),
-            source = PaletteSource.ACTIVE_CACHE,
-            requestedKey = key,
-            resolvedKey = cachedKey,
-            artworkSignature = cachedArtworkSignature?.hashCode()
-        )
     }
 
     internal fun resolveTextColors(
@@ -207,68 +216,72 @@ object CoverColorHelper {
         val key = buildKey(useGradient, songKey)
         val artworkSignature = bitmap.artworkSignature()
 
-        if (key == cachedKey &&
-            artworkSignature == cachedArtworkSignature &&
-            cachedLightColors != null &&
-            cachedDarkColors != null
-        ) {
-            return ResolvedPalette(
-                colors = Pair(cachedLightColors!!, cachedDarkColors!!),
-                source = PaletteSource.ARTWORK_ACTIVE_CACHE,
-                requestedKey = key,
-                resolvedKey = cachedKey,
-                artworkSignature = artworkSignature.hashCode()
-            )
-        }
-        keyedCache[key]
-            ?.takeIf { it.artworkSignature == artworkSignature }
-            ?.let { entry ->
-                cachedKey = key
-                cachedArtworkSignature = artworkSignature
-                cachedLightColors = entry.colors.first
-                cachedDarkColors = entry.colors.second
+        synchronized(cacheLock) {
+            if (key == cachedKey &&
+                artworkSignature == cachedArtworkSignature &&
+                cachedLightColors != null &&
+                cachedDarkColors != null
+            ) {
                 return ResolvedPalette(
-                    colors = entry.colors,
-                    source = PaletteSource.ARTWORK_KEYED_CACHE,
+                    colors = Pair(cachedLightColors!!, cachedDarkColors!!),
+                    source = PaletteSource.ARTWORK_ACTIVE_CACHE,
                     requestedKey = key,
-                    resolvedKey = key,
+                    resolvedKey = cachedKey,
                     artworkSignature = artworkSignature.hashCode()
                 )
             }
+            keyedCache[key]
+                ?.takeIf { it.artworkSignature == artworkSignature }
+                ?.let { entry ->
+                    cachedKey = key
+                    cachedArtworkSignature = artworkSignature
+                    cachedLightColors = entry.colors.first
+                    cachedDarkColors = entry.colors.second
+                    return ResolvedPalette(
+                        colors = entry.colors,
+                        source = PaletteSource.ARTWORK_KEYED_CACHE,
+                        requestedKey = key,
+                        resolvedKey = key,
+                        artworkSignature = artworkSignature.hashCode()
+                    )
+                }
 
-        // MediaSession and Lyricon can identify the same artwork with slightly different
-        // metadata keys. Reuse the artwork result before running the randomized extractor again.
-        keyedCache.entries
-            .firstOrNull { (_, entry) ->
-                entry.useGradient == useGradient && entry.artworkSignature == artworkSignature
-            }
-            ?.let { (_, entry) ->
-                cachedKey = key
-                cachedArtworkSignature = artworkSignature
-                cachedLightColors = entry.colors.first
-                cachedDarkColors = entry.colors.second
-                keyedCache[key] = CacheEntry(useGradient, artworkSignature, entry.colors)
-                trimCache()
-                return ResolvedPalette(
-                    colors = entry.colors,
-                    source = PaletteSource.ARTWORK_SIGNATURE_CACHE,
-                    requestedKey = key,
-                    resolvedKey = key,
-                    artworkSignature = artworkSignature.hashCode()
-                )
-            }
+            // MediaSession and Lyricon can identify the same artwork with slightly different
+            // metadata keys. Reuse the artwork result before running the randomized extractor again.
+            keyedCache.entries
+                .firstOrNull { (_, entry) ->
+                    entry.useGradient == useGradient && entry.artworkSignature == artworkSignature
+                }
+                ?.let { (_, entry) ->
+                    cachedKey = key
+                    cachedArtworkSignature = artworkSignature
+                    cachedLightColors = entry.colors.first
+                    cachedDarkColors = entry.colors.second
+                    keyedCache[key] = CacheEntry(useGradient, artworkSignature, entry.colors)
+                    trimCache()
+                    return ResolvedPalette(
+                        colors = entry.colors,
+                        source = PaletteSource.ARTWORK_SIGNATURE_CACHE,
+                        requestedKey = key,
+                        resolvedKey = key,
+                        artworkSignature = artworkSignature.hashCode()
+                    )
+                }
+        }
 
         val result = ColorExtractor.extractThemePalette(bitmap, if (useGradient) 4 else 1)
         val lightColors = result.onWhiteBackground.toIntArray()
         val darkColors = result.onBlackBackground.toIntArray()
-
-        cachedKey = key
-        cachedArtworkSignature = artworkSignature
-        cachedLightColors = lightColors
-        cachedDarkColors = darkColors
         val pair = Pair(lightColors, darkColors)
-        keyedCache[key] = CacheEntry(useGradient, artworkSignature, pair)
-        trimCache()
+
+        synchronized(cacheLock) {
+            cachedKey = key
+            cachedArtworkSignature = artworkSignature
+            cachedLightColors = lightColors
+            cachedDarkColors = darkColors
+            keyedCache[key] = CacheEntry(useGradient, artworkSignature, pair)
+            trimCache()
+        }
         return ResolvedPalette(
             colors = pair,
             source = PaletteSource.ARTWORK_EXTRACTED,
@@ -312,28 +325,31 @@ object CoverColorHelper {
         return anchors.first() to anchors.last()
     }
 
-    fun getCachedColors(): Pair<IntArray, IntArray>? {
-        val light = cachedLightColors ?: return null
-        val dark = cachedDarkColors ?: return null
-        return Pair(light, dark)
+    fun getCachedColors(): Pair<IntArray, IntArray>? = synchronized(cacheLock) {
+        val light = cachedLightColors ?: return@synchronized null
+        val dark = cachedDarkColors ?: return@synchronized null
+        Pair(light, dark)
     }
 
-    fun getCachedColors(useGradient: Boolean, songKey: String? = null): Pair<IntArray, IntArray>? {
-        return keyedCache[buildKey(useGradient, songKey)]?.colors
-    }
+    fun getCachedColors(useGradient: Boolean, songKey: String? = null): Pair<IntArray, IntArray>? =
+        synchronized(cacheLock) {
+            keyedCache[buildKey(useGradient, songKey)]?.colors
+        }
 
     fun clearCache() {
-        activeMediaKey = null
-        cachedKey = null
-        cachedArtworkSignature = null
-        cachedLightColors = null
-        cachedDarkColors = null
-        keyedCache.clear()
-        artworkKeyBitmap = null
-        artworkKeyGeneration = 0
-        artworkKeyWidth = 0
-        artworkKeyHeight = 0
-        artworkKeyValue = 0
+        synchronized(cacheLock) {
+            activeMediaKey = null
+            cachedKey = null
+            cachedArtworkSignature = null
+            cachedLightColors = null
+            cachedDarkColors = null
+            keyedCache.clear()
+            artworkKeyBitmap = null
+            artworkKeyGeneration = 0
+            artworkKeyWidth = 0
+            artworkKeyHeight = 0
+            artworkKeyValue = 0
+        }
     }
 
     private fun buildKey(useGradient: Boolean, songKey: String?): String {

@@ -33,15 +33,14 @@ import com.juren233.hyperlyricsenhanced.ui.component.TopBarTabsContentSpacing
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.HyperIslandWorkspaceState
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.HyperIslandWorkspaceTab
-import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.LocalIslandLiveSong
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.LocalIslandSecondLineRatio
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.ProvideIslandLivePreview
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.readIslandSecondLineRatio
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandComponentsTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandLayoutTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandLyricsTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandScenesTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.rememberHyperIslandWorkspaceState
-import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.rememberIslandLiveSong
 import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBar
 import com.juren233.hyperlyricsenhanced.ui.utils.LocalPageBlurBackdrop
 import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
@@ -102,9 +101,8 @@ fun HookSettingsPage() {
         val contentPadding = remember(top, bottom) {
             PaddingValues(top = top + TopBarTabsContentSpacing, bottom = bottom + 16.dp)
         }
-        // 各标签的小岛示意图在有歌播放时画当前这首（封面、歌词、播放器图标与 logo、封面取色）。
-        val liveSong = rememberIslandLiveSong()
-        // 第二行字号比例在「文字样式」子页里改，回到这里时随偏好变化刷新。
+        // 第二行字号比例在「文字样式」子页里改，回到这里时随偏好变化刷新；
+        // 各标签的小岛示意图按不常变的歌曲信息与逐句歌词拆开提供，避免换句触发非歌词卡片重组。
         val secondLineRatio by remember(state) {
             derivedStateOf {
                 state.prefsRevision
@@ -113,14 +111,14 @@ fun HookSettingsPage() {
         }
         CompositionLocalProvider(
             LocalPageBlurBackdrop provides backdrop,
-            LocalIslandLiveSong provides liveSong,
             LocalIslandSecondLineRatio provides secondLineRatio,
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
-            ) {
+            ProvideIslandLivePreview {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+                ) {
                 HorizontalPager(
                     state = pagerState,
                     verticalAlignment = Alignment.Top,
@@ -146,6 +144,7 @@ fun HookSettingsPage() {
                             HyperIslandWorkspaceTab.Lyrics -> hyperIslandLyricsTab(state)
                         }
                     }
+                }
                 }
             }
         }

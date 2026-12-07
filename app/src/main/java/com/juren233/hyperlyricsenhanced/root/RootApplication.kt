@@ -22,6 +22,10 @@ import com.juren233.hyperlyricsenhanced.ui.utils.LocaleUtils
 import com.juren233.hyperlyricsenhanced.utils.LogManager
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 class RootApplication : Application() {
 
@@ -46,6 +50,7 @@ class RootApplication : Application() {
         XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
             override fun onServiceBind(service: XposedService) {
                 xposedService = service
+                xposedServiceState.value = service
                 LogManager.i("PrefsBridge", "xposed_service_bound")
                 syncAllPreferences(this@RootApplication)
                 OfficialProviderScopeManager.requestConfiguredScopes(service)
@@ -54,6 +59,7 @@ class RootApplication : Application() {
             }
             override fun onServiceDied(service: XposedService) {
                 xposedService = null
+                xposedServiceState.value = null
                 LogManager.w("PrefsBridge", "xposed_service_died")
                 OfficialProviderScopeManager.onServiceDied()
             }
@@ -104,6 +110,20 @@ class RootApplication : Application() {
         @JvmStatic
         var xposedService: XposedService? = null
             private set
+
+        private val xposedServiceState = MutableStateFlow<XposedService?>(null)
+
+        internal suspend fun awaitXposedService(timeoutMs: Long): XposedService? {
+            xposedService?.let { return it }
+            return withTimeoutOrNull(timeoutMs) {
+                xposedServiceState.filterNotNull().first()
+            }
+        }
+
+        internal fun setXposedServiceForTest(service: XposedService?) {
+            xposedService = service
+            xposedServiceState.value = service
+        }
 
         @JvmStatic
         fun syncPreference(group: String, key: String, value: Any?) {

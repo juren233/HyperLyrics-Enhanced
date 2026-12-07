@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -37,6 +38,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
@@ -87,6 +89,78 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
+/** 通知中心与超级岛展开态两张预览卡共享的当前歌曲、系统代码与后台提取的封面配色。 */
+internal class MediaCardPreviewResources(
+    val song: PreviewSong,
+    val cover: android.graphics.Bitmap,
+    val coverImage: ImageBitmap,
+    val systemCode: MediaCardSystemCode?,
+    val artPalette: MediaCardPreviewArt.Palette?,
+    val dynamicFlowColor: Int?,
+    val flowArtwork: MediaFlowArtwork?,
+)
+
+@Composable
+internal fun rememberMediaCardPreviewResources(needCoverFlow: Boolean): MediaCardPreviewResources {
+    val context = LocalContext.current
+    val sampleTitle = stringResource(R.string.media_card_preview_title)
+    val sampleArtist = stringResource(R.string.media_card_preview_artist)
+    val sample = remember(sampleTitle, sampleArtist) {
+        PreviewSong(title = sampleTitle, artist = sampleArtist, lyric = "")
+    }
+    // 有歌在播放时换成当前播放的歌名、歌手、封面和播放器图标，没在播放时用示例。
+    val song = rememberPreviewSong(sample)
+    val fallbackCover = remember { lazy(LazyThreadSafetyMode.NONE) { MediaCardPreviewArt.sampleCover() } }
+    val cover = remember(song.cover) { song.cover ?: fallbackCover.value }
+    val coverImage = remember(cover) { cover.asImageBitmap() }
+
+    // 系统界面的代码（背景渲染器的 Monet 配色、动态流光取主色）：手机上从系统界面加载，第一次较慢，放后台。
+    val injectedCode = LocalMediaCardSystemCode.current
+    val systemCode by produceState(injectedCode, injectedCode) {
+        value = injectedCode ?: withContext(ModuleDispatchers.IO) { MediaCardSystemCodeLoader.get(context) }
+    }
+    val workContext = injectedCode?.renderContext ?: ModuleDispatchers.Default
+
+    val artPalette by produceState<MediaCardPreviewArt.Palette?>(null, cover, workContext) {
+        value = withContext(workContext) {
+            MediaCardPreviewArt.extractPalette(cover)
+        }
+    }
+    // 动态流光的主色：系统界面的 MiPalette.getMainColorHCT；拿不到时用封面占比最高的颜色。
+    val dynamicFlowColor by produceState<Int?>(null, systemCode, cover, artPalette, workContext) {
+        val mainColor = systemCode?.mainColor
+        value = if (mainColor != null) {
+            withContext(workContext) {
+                runCatching { mainColor(BitmapDrawable(context.resources, cover)) }
+                    .onFailure { MediaCardPreviewLog.warn("预览取动态流光主色失败", it) }
+                    .getOrNull()
+            } ?: artPalette?.rawColors?.firstOrNull()
+        } else {
+            artPalette?.rawColors?.firstOrNull()
+        }
+    }
+    val flowArtwork by produceState<MediaFlowArtwork?>(null, needCoverFlow, cover, workContext) {
+        value = if (!needCoverFlow) {
+            null
+        } else {
+            withContext(workContext) {
+                MediaFlowArtwork.prepare(cover)
+            }
+        }
+    }
+    return remember(song, cover, coverImage, systemCode, artPalette, dynamicFlowColor, flowArtwork) {
+        MediaCardPreviewResources(
+            song = song,
+            cover = cover,
+            coverImage = coverImage,
+            systemCode = systemCode,
+            artPalette = artPalette,
+            dynamicFlowColor = dynamicFlowColor,
+            flowArtwork = flowArtwork,
+        )
+    }
+}
+
 /**
  * 页面顶部、标签栏下方的卡片预览：用示例封面按系统界面的真实布局画一张媒体卡片，跟着背景样式、明暗、流光、
  * 封面样式和两个隐藏开关实时变化。[frozenTimeMillis] 不为空时动效停在这一刻（截图用）。
@@ -96,19 +170,14 @@ import kotlin.math.roundToInt
  * [CardWidth] × [CardHeight] 排版，再整体缩放到设置卡片里。
  */
 @Composable
-internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Long?, modifier: Modifier = Modifier) {
+internal fun MediaCardPreview(
+    state: MediaCardSurfaceState,
+    frozenTimeMillis: Long?,
+    modifier: Modifier = Modifier,
+    visible: Boolean = true,
+    sharedResources: MediaCardPreviewResources? = null,
+) {
     val context = LocalContext.current
-    val sampleTitle = stringResource(R.string.media_card_preview_title)
-    val sampleArtist = stringResource(R.string.media_card_preview_artist)
-    val sample = remember(sampleTitle, sampleArtist) {
-        PreviewSong(title = sampleTitle, artist = sampleArtist, lyric = "")
-    }
-    // 有歌在播放时换成当前播放的歌名、歌手、封面和播放器图标，没在播放时用示例。
-    val song = rememberPreviewSong(sample)
-    val artwork = remember(song.cover) {
-        MediaCardPreviewArt.Artwork(song.cover ?: MediaCardPreviewArt.sampleCover())
-    }
-    val coverImage = remember(artwork) { artwork.cover.asImageBitmap() }
     val appDark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
     val surface = state.surface
     val island = surface == MediaCardSurface.IslandExpanded
@@ -126,13 +195,12 @@ internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Lo
         PreviewFlow.Off
     }
 
-    // 系统界面的代码（背景渲染器的 Monet 配色、动态流光取主色）：手机上从系统界面加载，第一次较慢，放后台。
-    val injectedCode = LocalMediaCardSystemCode.current
-    val systemCode by produceState(injectedCode, injectedCode) {
-        if (injectedCode == null) {
-            value = withContext(ModuleDispatchers.IO) { MediaCardSystemCodeLoader.get(context) }
-        }
-    }
+    val resources = sharedResources ?: rememberMediaCardPreviewResources(needCoverFlow = flow == PreviewFlow.Cover)
+    val song = resources.song
+    val cover = resources.cover
+    val coverImage = resources.coverImage
+    val systemCode = resources.systemCode
+
     val density = LocalDensity.current
     val baseConfiguration = LocalConfiguration.current
     // 按卡片在手机上的真实像素尺寸渲染，和系统界面里那张背景同样大。
@@ -141,7 +209,7 @@ internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Lo
     // 自定义背景：直接调用模块注入系统界面时用的 NotificationMediaBackgroundRenderer，参数和注入端一致；
     // 超级岛展开态同注入端，先按 IslandExpandedMediaBackgroundViewport.renderHeight 的高度渲染，显示时居中裁到卡片。
     val rendered by produceState<RenderedNotificationMediaBackground?>(
-        null, systemCode, style, state.blur, state.autoInvert, state.softCoverTone, appDark, island, renderWidth, renderHeight, baseConfiguration,
+        null, systemCode, cover, style, state.blur, state.autoInvert, state.softCoverTone, appDark, island, renderWidth, renderHeight, baseConfiguration,
     ) {
         val code = systemCode
         val renderer = code?.renderer
@@ -163,7 +231,7 @@ internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Lo
             runCatching {
                 renderer.renderDrawable(
                     renderContext,
-                    BitmapDrawable(renderContext.resources, artwork.cover),
+                    BitmapDrawable(renderContext.resources, cover),
                     context.packageName,
                     style,
                     state.blur,
@@ -191,14 +259,8 @@ internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Lo
         flow == PreviewFlow.Cover || dark -> CardPalette.Dark
         else -> CardPalette.Light
     }
-    // 动态流光的主色：系统界面的 MiPalette.getMainColorHCT；拿不到时用封面占比最高的颜色。
-    val dynamicFlowColor = remember(systemCode, artwork) {
-        systemCode?.mainColor?.let { mainColor ->
-            runCatching { mainColor(BitmapDrawable(context.resources, artwork.cover)) }
-                .onFailure { MediaCardPreviewLog.warn("预览取动态流光主色失败", it) }
-                .getOrNull()
-        } ?: artwork.rawColors.firstOrNull()
-    }
+    val dynamicFlowColor = resources.dynamicFlowColor
+    val coverFlowColor = resources.artPalette?.coverFlowColor
     // 系统默认底色：通知卡片 notification_media_item_bg（media_notification_bg_color）；
     // 超级岛 island_background_default_color 为纯黑，浅色主题时模块换成 dynamic_island_liveupdate_background。
     val systemSurface = when {
@@ -208,10 +270,15 @@ internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Lo
         else -> Color.White
     }
     val coverStyle = state.coverStyle
-    val animating = flow != PreviewFlow.Off || coverStyle == COVER_ROTATING
-    val clock = rememberPreviewClock(frozenTimeMillis, animating)
-    val flowRenderer = remember(artwork) {
-        MediaFlowArtwork.prepare(artwork.cover)?.let { AppleLyricsFlowRenderer(context, it) }
+    val animating = visible && (flow != PreviewFlow.Off || coverStyle == COVER_ROTATING)
+    val clock = rememberPreviewClock(frozenTimeMillis, animating, surface)
+    val coverFlowActive = flow == PreviewFlow.Cover
+    val flowArtwork = if (coverFlowActive) resources.flowArtwork else null
+    val flowRenderer = remember(coverFlowActive, flowArtwork) {
+        if (coverFlowActive && flowArtwork != null) AppleLyricsFlowRenderer(context, flowArtwork) else null
+    }
+    DisposableEffect(flowRenderer) {
+        onDispose { flowRenderer?.release() }
     }
     // 通知卡片圆角 notification_item_bg_radius；超级岛外形 dynamic_island_radius（插件 island_radius）。
     val corner = if (island) 30.dp else 24.dp
@@ -248,7 +315,7 @@ internal fun MediaCardPreview(state: MediaCardSurfaceState, frozenTimeMillis: Lo
                             }
                             val nativeColor = when (flow) {
                                 PreviewFlow.Dynamic -> dynamicFlowColor
-                                PreviewFlow.CoverColor -> artwork.coverFlowColor
+                                PreviewFlow.CoverColor -> coverFlowColor
                                 else -> null
                             }
                             val flowWidth = NATIVE_FLOW_WIDTH
@@ -600,11 +667,18 @@ private fun controlParts(kind: ControlKind): GlyphParts {
     }
 }
 
+@Volatile
+internal var onPreviewClockFrameForTest: ((MediaCardSurface) -> Unit)? = null
+
 /** 统一的时钟：[frozenTimeMillis] 给定时停在这一刻；否则只在需要动效时按帧走。 */
 @Composable
-private fun rememberPreviewClock(frozenTimeMillis: Long?, animating: Boolean): State<Long> {
+private fun rememberPreviewClock(
+    frozenTimeMillis: Long?,
+    animating: Boolean,
+    surface: MediaCardSurface? = null,
+): State<Long> {
     val time = remember { mutableLongStateOf(frozenTimeMillis ?: 0L) }
-    LaunchedEffect(frozenTimeMillis, animating) {
+    LaunchedEffect(frozenTimeMillis, animating, surface) {
         if (frozenTimeMillis != null) {
             time.longValue = frozenTimeMillis
             return@LaunchedEffect
@@ -613,7 +687,10 @@ private fun rememberPreviewClock(frozenTimeMillis: Long?, animating: Boolean): S
         val base = time.longValue
         val start = withFrameMillis { it }
         while (true) {
-            withFrameMillis { frame -> time.longValue = base + frame - start }
+            withFrameMillis { frame ->
+                time.longValue = base + frame - start
+                if (surface != null) onPreviewClockFrameForTest?.invoke(surface)
+            }
         }
     }
     return time

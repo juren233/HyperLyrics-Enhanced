@@ -21,18 +21,43 @@ internal object MediaCardNativeFlow {
 
     /** 把一帧流光叠在 [background] 上，写进 [target]（不透明 ARGB，按行排列）。 */
     fun render(target: IntArray, width: Int, height: Int, mainColor: Int, background: Int, seconds: Float) {
-        val noises = FloatArray(9)
-        for (i in 0 until 3) {
-            val base = 1f + i * 2f
-            noises[i * 3] = noise(base, seconds * 0.3f)
-            noises[i * 3 + 1] = noise(base + 1f, seconds * 2f)
-            noises[i * 3 + 2] = noise(base + 0.5f, seconds * 1f)
-        }
-        val mainHsv = rgbToHsv(
-            ((mainColor shr 16) and 0xFF) / 255f,
-            ((mainColor shr 8) and 0xFF) / 255f,
-            (mainColor and 0xFF) / 255f,
-        )
+        val ox0 = mix(-0.5f, 0.5f, noise(1f, seconds * 0.3f))
+        val oy0 = mix(0f, 0.03f, noise(2f, seconds * 2f))
+        val oa0 = mix(0.8f, 1f, noise(1.5f, seconds * 1f))
+        val ox1 = mix(-0.5f, 0.5f, noise(3f, seconds * 0.3f))
+        val oy1 = mix(0f, 0.03f, noise(4f, seconds * 2f))
+        val oa1 = mix(0.8f, 1f, noise(3.5f, seconds * 1f))
+        val ox2 = mix(-0.5f, 0.5f, noise(5f, seconds * 0.3f))
+        val oy2 = mix(0f, 0.03f, noise(6f, seconds * 2f))
+        val oa2 = mix(0.8f, 1f, noise(5.5f, seconds * 1f))
+
+        val rNorm = ((mainColor shr 16) and 0xFF) / 255f
+        val gNorm = ((mainColor shr 8) and 0xFF) / 255f
+        val bNorm = (mainColor and 0xFF) / 255f
+        val mainHue = rgbHue(rNorm, gNorm, bNorm)
+        val mainVal = max(rNorm, max(gNorm, bNorm))
+
+        val h0 = mainHue - 0.08f
+        val br0 = hueChannel(h0, 1f)
+        val bg0 = hueChannel(h0, 2f / 3f)
+        val bb0 = hueChannel(h0, 1f / 3f)
+
+        val br1 = hueChannel(mainHue, 1f)
+        val bg1 = hueChannel(mainHue, 2f / 3f)
+        val bb1 = hueChannel(mainHue, 1f / 3f)
+
+        val h2 = mainHue + 0.08f
+        val br2 = hueChannel(h2, 1f)
+        val bg2 = hueChannel(h2, 2f / 3f)
+        val bb2 = hueChannel(h2, 1f / 3f)
+
+        val posX0 = positions[0] + ox0
+        val posY0 = positions[1] + oy0
+        val posX1 = positions[2] + ox1
+        val posY1 = positions[3] + oy1
+        val posX2 = positions[4] + ox2
+        val posY2 = positions[5] + oy2
+
         val bgR = ((background shr 16) and 0xFF) / 255f
         val bgG = ((background shr 8) and 0xFF) / 255f
         val bgB = (background and 0xFF) / 255f
@@ -42,32 +67,63 @@ internal object MediaCardNativeFlow {
             val uvY = (vy - 0.5f) * aspect + 0.5f
             val bottomGlow = smoothstep(0.8f, 0f, vy) * 0.2f
             val bottomLight = smoothstep(0.3f, 0f, vy) * 0.1f
+            val rowOffset = y * width
             for (x in 0 until width) {
                 val uvX = (x + 0.5f) / width
                 var r = 0f
                 var g = 0f
                 var b = 0f
                 var a = 0f
-                for (i in 0 until 3) {
-                    val ox = mix(-0.5f, 0.5f, noises[i * 3])
-                    val oy = mix(0f, 0.03f, noises[i * 3 + 1])
-                    val oa = mix(0.8f, 1f, noises[i * 3 + 2])
-                    val dx = (positions[i * 2] + ox - uvX) * 1.2f
-                    val dy = (positions[i * 2 + 1] + oy - uvY) * 1.2f
+
+                // 光球 0
+                run {
+                    val dx = (posX0 - uvX) * 1.2f
+                    val dy = (posY0 - uvY) * 1.2f
                     var factor = smoothstep(2f, 0f, sqrt(dx * dx + dy * dy))
                     factor = factor.pow(2.5f)
                     factor = smoothstep(0.1f, 1f, factor)
                     factor += bottomGlow
-                    val s = factor * oa
-                    val hue = mainHsv[0] + (i - 1) * 0.08f
-                    val value = mainHsv[2] + factor * factor * 0.2f
-                    val ball = hsvToRgb(hue, 0.8f, value)
-                    val lift = factor * factor * 0.2f + bottomLight * oa
-                    r += shade(ball[0], lift) * s
-                    g += shade(ball[1], lift) * s
-                    b += shade(ball[2], lift) * s
+                    val s = factor * oa0
+                    val value = mainVal + factor * factor * 0.2f
+                    val lift = factor * factor * 0.2f + bottomLight * oa0
+                    r += shade(value * br0, lift) * s
+                    g += shade(value * bg0, lift) * s
+                    b += shade(value * bb0, lift) * s
                     a += s
                 }
+                // 光球 1
+                run {
+                    val dx = (posX1 - uvX) * 1.2f
+                    val dy = (posY1 - uvY) * 1.2f
+                    var factor = smoothstep(2f, 0f, sqrt(dx * dx + dy * dy))
+                    factor = factor.pow(2.5f)
+                    factor = smoothstep(0.1f, 1f, factor)
+                    factor += bottomGlow
+                    val s = factor * oa1
+                    val value = mainVal + factor * factor * 0.2f
+                    val lift = factor * factor * 0.2f + bottomLight * oa1
+                    r += shade(value * br1, lift) * s
+                    g += shade(value * bg1, lift) * s
+                    b += shade(value * bb1, lift) * s
+                    a += s
+                }
+                // 光球 2
+                run {
+                    val dx = (posX2 - uvX) * 1.2f
+                    val dy = (posY2 - uvY) * 1.2f
+                    var factor = smoothstep(2f, 0f, sqrt(dx * dx + dy * dy))
+                    factor = factor.pow(2.5f)
+                    factor = smoothstep(0.1f, 1f, factor)
+                    factor += bottomGlow
+                    val s = factor * oa2
+                    val value = mainVal + factor * factor * 0.2f
+                    val lift = factor * factor * 0.2f + bottomLight * oa2
+                    r += shade(value * br2, lift) * s
+                    g += shade(value * bg2, lift) * s
+                    b += shade(value * bb2, lift) * s
+                    a += s
+                }
+
                 r = min(r, 1f)
                 g = min(g, 1f)
                 b = min(b, 1f)
@@ -76,7 +132,7 @@ internal object MediaCardNativeFlow {
                 val outR = min(r + bgR * (1f - a), 1f)
                 val outG = min(g + bgG * (1f - a), 1f)
                 val outB = min(b + bgB * (1f - a), 1f)
-                target[y * width + x] = (0xFF shl 24) or
+                target[rowOffset + x] = (0xFF shl 24) or
                     ((outR * 255f + 0.5f).toInt() shl 16) or
                     ((outG * 255f + 0.5f).toInt() shl 8) or
                     (outB * 255f + 0.5f).toInt()
@@ -115,8 +171,8 @@ internal object MediaCardNativeFlow {
         return t * t * (3f - 2f * t)
     }
 
-    /** 与着色器里的 rgb2hsv 逐步对应（包括它对负色相取绝对值的写法）。 */
-    private fun rgbToHsv(r: Float, g: Float, b: Float): FloatArray {
+    /** 与着色器里的 rgb2hsv 逐步对应（包括它对负色相取绝对值的写法），仅返回色相避免分配数组。 */
+    private fun rgbHue(r: Float, g: Float, b: Float): Float {
         val gb = g >= b
         val px = if (gb) g else b
         val py = if (gb) b else g
@@ -124,21 +180,17 @@ internal object MediaCardNativeFlow {
         val pw = if (gb) -1f / 3f else 2f / 3f
         val rx = r >= px
         val qx = if (rx) r else px
-        val qy = py
         val qz = if (rx) pz else pw
         val qw = if (rx) px else r
-        val d = qx - min(qw, qy)
+        val d = qx - min(qw, py)
         val e = 1e-10f
-        return floatArrayOf(abs(qz + (qw - qy) / (6f * d + e)), d / (qx + e), qx)
+        return abs(qz + (qw - py) / (6f * d + e))
     }
 
-    private fun hsvToRgb(h: Float, s: Float, v: Float): FloatArray {
-        fun channel(offset: Float): Float {
-            val k = h + offset
-            val p = abs((k - floor(k)) * 6f - 3f)
-            val clamped = (p - 1f).coerceIn(0f, 1f)
-            return v * mix(1f, clamped, s)
-        }
-        return floatArrayOf(channel(1f), channel(2f / 3f), channel(1f / 3f))
+    private fun hueChannel(hue: Float, offset: Float): Float {
+        val k = hue + offset
+        val p = abs((k - floor(k)) * 6f - 3f)
+        val clamped = (p - 1f).coerceIn(0f, 1f)
+        return mix(1f, clamped, 0.8f)
     }
 }

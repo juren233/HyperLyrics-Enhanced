@@ -18,11 +18,13 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.Shader
 import android.graphics.PorterDuff
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
 import android.graphics.drawable.InsetDrawable
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.ImageView
@@ -31,14 +33,18 @@ import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
 import androidx.core.graphics.drawable.toDrawable
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.root.reload.SystemUiHookLifetime
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.LyricStyleHelper
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedInterface.Hooker
 import io.github.libxposed.api.XposedModule
+import kotlinx.coroutines.asExecutor
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /**
@@ -78,13 +84,32 @@ internal object IslandCoverSourceLogo {
 
     private val notificationIcons = ConcurrentHashMap<String, Icon>()
 
+    /** 按图标内容识别身份：`TYPE_RESOURCE` 比包名+资源 id，`TYPE_URI` 比 URI，其余类型退回对象引用。 */
+    internal sealed interface IconIdentity {
+        data class Resource(val resPackage: String?, val resId: Int) : IconIdentity
+
+        data class ContentUri(val type: Int, val uri: Uri?) : IconIdentity
+
+        class Reference(val icon: Icon?) : IconIdentity {
+            override fun equals(other: Any?): Boolean = other is Reference && icon === other.icon
+
+            override fun hashCode(): Int = System.identityHashCode(icon)
+        }
+    }
+
     /**
-     * 按包名缓存的取图结果（已裁好留白）；系统换了通知小图标对象就重新取。
+     * 按包名缓存的取图结果（已裁好留白）；同一内容身份的图标对象直接命中缓存。
      * bitmap 为 null 表示三种单色图都没有，调用方显示彩色应用图标。
      */
-    private data class CachedLogo(val icon: Icon?, val bitmap: Bitmap?, val source: Source)
+    private data class CachedLogo(val iconIdentity: IconIdentity, val bitmap: Bitmap?, val source: Source)
 
     private val cachedLogos = ConcurrentHashMap<String, CachedLogo>()
+
+    private val cleanupGeneration = AtomicLong(0L)
+    private val defaultBackgroundExecutor: Executor = ModuleDispatchers.IO.asExecutor()
+
+    @Volatile
+    internal var backgroundExecutor: Executor = defaultBackgroundExecutor
 
     /**
      * 通知小图标是彩色应用图标、但安装包里自带白色 logo 的应用 → 资源名。
@@ -124,7 +149,13 @@ internal object IslandCoverSourceLogo {
     /** 单色剪影：看得见的像素里，同一种颜色至少占这么多。 */
     private const val SILHOUETTE_DOMINANT_SHARE = 0.95f
 
-    /** 矢量通知小图标先画到至少这么大（px）再裁，裁完一般不用再放大；位图图标按原像素裁。 */
+    /** 剪影颜色统计前先缩放到此最大边长，避免大图逐像素扫描。 */
+    private const val SILHOUETTE_SAMPLE_SIZE = 48
+
+    /** 15 位 RGB555 桶总数（32 × 32 × 32）。 */
+    private const val SILHOUETTE_BUCKET_COUNT = 1 shl 15
+
+    /** 光栅化的目标长边尺寸（px）：小图放大、超大矢量或自适应图标同样限缩到此尺寸。 */
     private const val RASTER_SIZE = 192
 
     /**
@@ -226,17 +257,20 @@ internal object IslandCoverSourceLogo {
         }
     }
 
-    private fun readField(target: Any, name: String): Any? {
-        var type: Class<*>? = target.javaClass
-        while (type != null) {
-            val field = runCatching { type.getDeclaredField(name) }.getOrNull()
-            if (field != null) {
-                field.isAccessible = true
-                return field.get(target)
-            }
-            type = type.superclass
+    private fun readField(target: Any, name: String): Any? =
+        IslandReflect.declaredField(target.javaClass, name)?.get(target)
+
+    internal fun iconIdentityOf(icon: Icon?): IconIdentity {
+        if (icon == null) return IconIdentity.Reference(null)
+        return when (icon.type) {
+            Icon.TYPE_RESOURCE -> runCatching {
+                IconIdentity.Resource(icon.resPackage, icon.resId)
+            }.getOrElse { IconIdentity.Reference(icon) }
+            Icon.TYPE_URI, Icon.TYPE_URI_ADAPTIVE_BITMAP -> runCatching {
+                IconIdentity.ContentUri(icon.type, icon.uri)
+            }.getOrElse { IconIdentity.Reference(icon) }
+            else -> IconIdentity.Reference(icon)
         }
-        return null
     }
 
     fun resolve(context: Context, packageName: String?): Resolved? {
@@ -259,15 +293,80 @@ internal object IslandCoverSourceLogo {
         }
     }
 
-    /** 通知小图标（剪影）→ 已知白色 logo → 桌面图标单色层；都没有返回 null。 */
-    private fun appLogo(context: Context, packageName: String, icon: Icon?): Resolved? {
-        val cached = cachedLogos[packageName]?.takeIf { it.icon === icon }
-            ?: findAppLogo(context, packageName, icon).also { cachedLogos[packageName] = it }
-        val bitmap = cached.bitmap ?: return null
-        return Resolved(bitmap.toDrawable(context.resources), colorful = false, source = cached.source)
+    /**
+     * 异步取应用 logo：已缓存（或提供方自带 logo）时当场同步回调；未缓存时放到后台线程取图与裁边，
+     * 完成后回主线程回调，避免阻塞 SystemUI 主线程。
+     */
+    fun resolveAsync(context: Context, packageName: String?, onResolved: (Resolved?) -> Unit) {
+        if (packageName.isNullOrEmpty()) {
+            onResolved(null)
+            return
+        }
+        val provider = providerLogo
+        val icon = notificationIcons[packageName]
+        when (
+            pickSource(
+                packageName = packageName,
+                providerPlayerPackageName = provider?.playerPackageName,
+                providerHasLogo = provider != null,
+                hasNotificationIcon = icon != null,
+            )
+        ) {
+            Source.PROVIDER -> {
+                onResolved(
+                    Resolved(
+                        provider!!.bitmap.toDrawable(context.resources),
+                        provider.colorful,
+                        Source.PROVIDER,
+                    ),
+                )
+                return
+            }
+            else -> {
+                val identity = iconIdentityOf(icon)
+                val cached = cachedLogos[packageName]?.takeIf { it.iconIdentity == identity }
+                if (cached != null) {
+                    onResolved(cached.toResolved(context))
+                    return
+                }
+            }
+        }
+        val appContext = context.applicationContext ?: context
+        val generation = cleanupGeneration.get()
+        backgroundExecutor.execute {
+            if (SystemUiHookLifetime.retired || cleanupGeneration.get() != generation) return@execute
+            val resolved = resolve(appContext, packageName)
+            mainHandler.post {
+                if (SystemUiHookLifetime.retired || cleanupGeneration.get() != generation) return@post
+                onResolved(resolved)
+            }
+        }
     }
 
-    private fun findAppLogo(context: Context, packageName: String, icon: Icon?): CachedLogo {
+    private fun CachedLogo.toResolved(context: Context): Resolved? {
+        val bmp = bitmap ?: return null
+        return Resolved(bmp.toDrawable(context.resources), colorful = false, source = source)
+    }
+
+    /** 通知小图标（剪影）→ 已知白色 logo → 桌面图标单色层；都没有返回 null。 */
+    private fun appLogo(context: Context, packageName: String, icon: Icon?): Resolved? {
+        val identity = iconIdentityOf(icon)
+        val cached = cachedLogos.compute(packageName) { _, existing ->
+            if (existing != null && existing.iconIdentity == identity) {
+                existing
+            } else {
+                findAppLogo(context, packageName, icon, identity)
+            }
+        }!!
+        return cached.toResolved(context)
+    }
+
+    private fun findAppLogo(
+        context: Context,
+        packageName: String,
+        icon: Icon?,
+        identity: IconIdentity,
+    ): CachedLogo {
         val candidates = sequenceOf(
             Source.NOTIFICATION to { icon?.loadDrawable(context) },
             Source.WHITE_LOGO to {
@@ -283,18 +382,32 @@ internal object IslandCoverSourceLogo {
                 .onFailure { HookLogger.w(TAG, "应用 logo 裁边失败: pkg=$packageName, source=$source, $it") }
                 .getOrNull() ?: continue
             if (!isSilhouette(trimmed)) {
-                HookLogger.i(TAG, "应用 logo 不是单色剪影，跳过: pkg=$packageName, source=$source")
+                val externalBitmap = (drawable as? BitmapDrawable)?.bitmap
+                if (trimmed !== externalBitmap) trimmed.recycle()
+                HookLogger.dLazy(TAG) { "应用 logo 不是单色剪影，跳过: pkg=$packageName, source=$source" }
                 continue
             }
-            return CachedLogo(icon, trimmed, source)
+            return CachedLogo(identity, trimmed, source)
         }
-        return CachedLogo(icon, null, Source.NONE)
+        return CachedLogo(identity, null, Source.NONE)
     }
 
     private fun isSilhouette(bitmap: Bitmap): Boolean {
-        val pixels = IntArray(bitmap.width * bitmap.height)
-        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-        return isSilhouette(pixels)
+        val sample = if (bitmap.width > SILHOUETTE_SAMPLE_SIZE || bitmap.height > SILHOUETTE_SAMPLE_SIZE) {
+            val scale = SILHOUETTE_SAMPLE_SIZE.toFloat() / maxOf(bitmap.width, bitmap.height)
+            val width = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+            val height = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+            bitmap.scale(width, height)
+        } else {
+            bitmap
+        }
+        return try {
+            val pixels = IntArray(sample.width * sample.height)
+            sample.getPixels(pixels, 0, sample.width, 0, 0, sample.width, sample.height)
+            isSilhouette(pixels)
+        } finally {
+            if (sample !== bitmap) sample.recycle()
+        }
     }
 
     /**
@@ -302,16 +415,17 @@ internal object IslandCoverSourceLogo {
      * 颜色按每通道 32 级分档，抗锯齿带来的细微色差算同一种。
      */
     internal fun isSilhouette(pixels: IntArray): Boolean {
-        val counts = HashMap<Int, Int>()
+        val counts = IntArray(SILHOUETTE_BUCKET_COUNT)
         var visible = 0
+        var dominant = 0
         for (pixel in pixels) {
             if (pixel ushr 24 < VISIBLE_ALPHA) continue
             visible++
             val bucket = ((pixel shr 19) and 0x1F shl 10) or ((pixel shr 11) and 0x1F shl 5) or ((pixel shr 3) and 0x1F)
-            counts[bucket] = (counts[bucket] ?: 0) + 1
+            val count = ++counts[bucket]
+            if (count > dominant) dominant = count
         }
         if (visible == 0) return false
-        val dominant = counts.values.max()
         return dominant >= visible * SILHOUETTE_DOMINANT_SHARE
     }
 
@@ -320,34 +434,60 @@ internal object IslandCoverSourceLogo {
      * 整张透明时返回 null，调用方按原图显示。
      */
     internal fun trimToVisible(drawable: Drawable): Bitmap? {
-        val raster = (drawable as? BitmapDrawable)?.bitmap?.let {
-            if (it.config == Bitmap.Config.ARGB_8888) it else it.copy(Bitmap.Config.ARGB_8888, false)
-        } ?: rasterize(drawable)
+        val externalBitmap = (drawable as? BitmapDrawable)?.bitmap
+        val raster = if (externalBitmap != null) {
+            val readable = if (externalBitmap.config == Bitmap.Config.ARGB_8888) {
+                externalBitmap
+            } else {
+                externalBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+            }
+            val longestRaw = maxOf(readable.width, readable.height)
+            if (longestRaw > RASTER_SIZE) {
+                val scale = RASTER_SIZE.toFloat() / longestRaw
+                val scaledW = (readable.width * scale).roundToInt().coerceAtLeast(1)
+                val scaledH = (readable.height * scale).roundToInt().coerceAtLeast(1)
+                val scaled = readable.scale(scaledW, scaledH)
+                if (readable !== externalBitmap && scaled !== readable) readable.recycle()
+                scaled
+            } else {
+                readable
+            }
+        } else {
+            rasterize(drawable)
+        }
         val width = raster.width
         val height = raster.height
         val pixels = IntArray(width * height)
         raster.getPixels(pixels, 0, width, 0, 0, width, height)
-        val bounds = visibleBounds(pixels, width, height) ?: return null
+        val bounds = visibleBounds(pixels, width, height)
+        if (bounds == null) {
+            if (raster !== externalBitmap) raster.recycle()
+            return null
+        }
         val trimmed = if (bounds.width() == width && bounds.height() == height) {
             raster
         } else {
-            Bitmap.createBitmap(raster, bounds.left, bounds.top, bounds.width(), bounds.height())
+            Bitmap.createBitmap(raster, bounds.left, bounds.top, bounds.width(), bounds.height()).also {
+                if (raster !== externalBitmap) raster.recycle()
+            }
         }
         val longest = maxOf(trimmed.width, trimmed.height)
         if (longest >= MIN_TRIMMED_SIZE) return trimmed
         val scale = MIN_TRIMMED_SIZE.toFloat() / longest
-        return trimmed.scale(
+        val enlarged = trimmed.scale(
             maxOf(1, (trimmed.width * scale).roundToInt()),
             maxOf(1, (trimmed.height * scale).roundToInt()),
         )
+        if (enlarged !== trimmed && trimmed !== externalBitmap) trimmed.recycle()
+        return enlarged
     }
 
     private fun rasterize(drawable: Drawable): Bitmap {
         val intrinsicW = drawable.intrinsicWidth.takeIf { it > 0 } ?: RASTER_SIZE
         val intrinsicH = drawable.intrinsicHeight.takeIf { it > 0 } ?: RASTER_SIZE
-        val scale = maxOf(1f, RASTER_SIZE.toFloat() / maxOf(intrinsicW, intrinsicH))
-        val width = (intrinsicW * scale).toInt()
-        val height = (intrinsicH * scale).toInt()
+        val scale = RASTER_SIZE.toFloat() / maxOf(intrinsicW, intrinsicH)
+        val width = (intrinsicW * scale).roundToInt().coerceAtLeast(1)
+        val height = (intrinsicH * scale).roundToInt().coerceAtLeast(1)
         val raster = createBitmap(width, height)
         val copy = drawable.constantState?.newDrawable()?.mutate() ?: drawable
         copy.setBounds(0, 0, width, height)
@@ -482,17 +622,62 @@ internal object IslandCoverSourceLogo {
     /**
      * 封面位里的 logo：四周按 [INSET_FRACTION] 留白；有 [gradientColors] 时，
      * 只在 logo 的图形上画从左到右的渐变（与歌词渐变方向一致）。
+     *
+     * 按 [area] 与 [gradientColors] 缓存 [LinearGradient]，并把渐变合成结果预渲染到小尺寸离屏位图，
+     * 使常规绘制阶段不再调用 `saveLayer` 也不在 `draw()` 中分配对象；仅在尺寸超过缓存上限时退回 `saveLayer`。
      */
     internal class AppLogoDrawable(logo: Drawable) : InsetDrawable(logo, INSET_FRACTION) {
         var gradientColors: IntArray? = null
             set(value) {
                 if (field.contentEqualsNullable(value)) return
                 field = value
+                if (value == null || value.size < 2) {
+                    clearGradientCache()
+                } else {
+                    invalidateCachedBitmap()
+                }
                 invalidateSelf()
             }
 
         private val gradientPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        }
+        private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val saveLayerRect = RectF()
+        private var cachedShader: LinearGradient? = null
+        private var cachedShaderLeft = Int.MIN_VALUE
+        private var cachedShaderRight = Int.MIN_VALUE
+        private var cachedShaderColors: IntArray? = null
+        private var cachedBitmap: Bitmap? = null
+        private var cachedBitmapCanvas: Canvas? = null
+        private var cachedBoundsLeft = Int.MIN_VALUE
+        private var cachedBoundsTop = Int.MIN_VALUE
+        private var cachedBoundsWidth = -1
+        private var cachedBoundsHeight = -1
+        private var cachedAreaLeft = Int.MIN_VALUE
+        private var cachedAreaTop = Int.MIN_VALUE
+        private var cachedAreaRight = Int.MIN_VALUE
+        private var cachedAreaBottom = Int.MIN_VALUE
+        private var cachedAlpha = -1
+
+        internal var shaderBuildCount = 0
+            private set
+        internal var bitmapBuildCount = 0
+            private set
+
+        override fun onBoundsChange(bounds: Rect) {
+            super.onBoundsChange(bounds)
+            val colors = gradientColors ?: return
+            if (colors.size < 2) return
+            val area = drawable?.bounds ?: bounds
+            ensureShader(area, colors)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            super.setAlpha(alpha)
+            if (cachedAlpha != alpha) {
+                invalidateCachedBitmap()
+            }
         }
 
         override fun draw(canvas: Canvas) {
@@ -501,21 +686,133 @@ internal object IslandCoverSourceLogo {
                 super.draw(canvas)
                 return
             }
-            val area = drawable?.bounds ?: bounds
-            val layer = canvas.saveLayer(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat(), null)
-            super.draw(canvas)
-            gradientPaint.shader = LinearGradient(
-                area.left.toFloat(), 0f, area.right.toFloat(), 0f, colors, null, Shader.TileMode.CLAMP,
+            val currentBounds = bounds
+            val width = currentBounds.width()
+            val height = currentBounds.height()
+            if (width <= 0 || height <= 0) return
+
+            val area = drawable?.bounds ?: currentBounds
+            ensureShader(area, colors)
+            if (width <= MAX_CACHED_BITMAP_SIZE && height <= MAX_CACHED_BITMAP_SIZE) {
+                val bitmap = ensureGradientBitmap(currentBounds, area, width, height)
+                canvas.drawBitmap(bitmap, currentBounds.left.toFloat(), currentBounds.top.toFloat(), bitmapPaint)
+                return
+            }
+
+            // 极端大尺寸时跳过离屏位图缓存，复用预分配 RectF 与已缓存 LinearGradient 执行 saveLayer。
+            saveLayerRect.set(
+                currentBounds.left.toFloat(),
+                currentBounds.top.toFloat(),
+                currentBounds.right.toFloat(),
+                currentBounds.bottom.toFloat(),
             )
-            canvas.drawRect(bounds, gradientPaint)
+            val layer = canvas.saveLayer(saveLayerRect, null)
+            super.draw(canvas)
+            canvas.drawRect(currentBounds, gradientPaint)
             canvas.restoreToCount(layer)
+        }
+
+        private fun ensureShader(area: Rect, colors: IntArray) {
+            if (cachedShader != null &&
+                cachedShaderLeft == area.left &&
+                cachedShaderRight == area.right &&
+                cachedShaderColors.contentEqualsNullable(colors)
+            ) {
+                return
+            }
+            val shader = LinearGradient(
+                area.left.toFloat(),
+                0f,
+                area.right.toFloat(),
+                0f,
+                colors,
+                null,
+                Shader.TileMode.CLAMP,
+            )
+            cachedShader = shader
+            gradientPaint.shader = shader
+            cachedShaderLeft = area.left
+            cachedShaderRight = area.right
+            cachedShaderColors = colors.copyOf()
+            shaderBuildCount++
+            invalidateCachedBitmap()
+        }
+
+        private fun ensureGradientBitmap(bounds: Rect, area: Rect, width: Int, height: Int): Bitmap {
+            val currentAlpha = alpha
+            val existing = cachedBitmap
+            if (existing != null &&
+                !existing.isRecycled &&
+                cachedBoundsLeft == bounds.left &&
+                cachedBoundsTop == bounds.top &&
+                cachedBoundsWidth == width &&
+                cachedBoundsHeight == height &&
+                cachedAreaLeft == area.left &&
+                cachedAreaTop == area.top &&
+                cachedAreaRight == area.right &&
+                cachedAreaBottom == area.bottom &&
+                cachedAlpha == currentAlpha
+            ) {
+                return existing
+            }
+            val bitmap = if (existing != null && !existing.isRecycled && existing.width == width && existing.height == height) {
+                existing.eraseColor(Color.TRANSPARENT)
+                existing
+            } else {
+                existing?.recycle()
+                createBitmap(width, height).also {
+                    cachedBitmap = it
+                    cachedBitmapCanvas = Canvas(it)
+                }
+            }
+            val offscreen = cachedBitmapCanvas ?: Canvas(bitmap).also { cachedBitmapCanvas = it }
+            val saveCount = offscreen.save()
+            offscreen.translate(-bounds.left.toFloat(), -bounds.top.toFloat())
+            super.draw(offscreen)
+            offscreen.drawRect(bounds, gradientPaint)
+            offscreen.restoreToCount(saveCount)
+            cachedBoundsLeft = bounds.left
+            cachedBoundsTop = bounds.top
+            cachedBoundsWidth = width
+            cachedBoundsHeight = height
+            cachedAreaLeft = area.left
+            cachedAreaTop = area.top
+            cachedAreaRight = area.right
+            cachedAreaBottom = area.bottom
+            cachedAlpha = currentAlpha
+            bitmapBuildCount++
+            return bitmap
+        }
+
+        private fun invalidateCachedBitmap() {
+            cachedBoundsWidth = -1
+            cachedBoundsHeight = -1
+        }
+
+        private fun clearGradientCache() {
+            cachedShader = null
+            gradientPaint.shader = null
+            cachedShaderLeft = Int.MIN_VALUE
+            cachedShaderRight = Int.MIN_VALUE
+            cachedShaderColors = null
+            cachedBitmap?.recycle()
+            cachedBitmap = null
+            cachedBitmapCanvas = null
+            invalidateCachedBitmap()
         }
 
         private fun IntArray?.contentEqualsNullable(other: IntArray?): Boolean =
             if (this == null || other == null) this === other else contentEquals(other)
+
+        private companion object {
+            const val MAX_CACHED_BITMAP_SIZE = 512
+        }
     }
 
     fun cleanup() {
+        cleanupGeneration.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
+        backgroundExecutor = defaultBackgroundExecutor
         val views = synchronized(trackedViews) {
             trackedViews.keys.toList().also { trackedViews.clear() }
         }

@@ -8,6 +8,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -41,6 +43,11 @@ fun MediaCardSettingsPage(initialTab: Int = 0, previewTimeMillis: Long? = null) 
     val tabsHeader = rememberPinnedHeaderState(key = "media_card_tabs")
     // 分页至少填满吸顶头以下的区域：头停住时切到较短的一页，列表不会被拉回。
     val pagesMinHeight = rememberPinnedHeaderContentMinHeight(tabsHeader, listState)
+    val needCoverFlow = states.any { state ->
+        state.backgroundStyle == MediaCardSurface.BACKGROUND_SYSTEM &&
+            state.flowMode == state.surface.flowModeValues.lastOrNull()
+    }
+    val sharedResources = rememberMediaCardPreviewResources(needCoverFlow = needCoverFlow)
 
     XposedLyricSettingPage(
         title = stringResource(R.string.title_media_cards),
@@ -57,9 +64,14 @@ fun MediaCardSettingsPage(initialTab: Int = 0, previewTimeMillis: Long? = null) 
                 // 两个标签的预览叠在一起常驻（不用每次切换都重新渲染背景），按左右滑动的位置交叉淡入淡出。
                 Box {
                     states.forEachIndexed { page, state ->
+                        val previewVisible by remember(pagerState, page) {
+                            derivedStateOf { previewAlpha(pagerState, page) > 0f }
+                        }
                         MediaCardPreview(
                             state = state,
                             frozenTimeMillis = previewTimeMillis,
+                            visible = previewVisible,
+                            sharedResources = sharedResources,
                             modifier = Modifier.graphicsLayer { alpha = previewAlpha(pagerState, page) },
                         )
                     }

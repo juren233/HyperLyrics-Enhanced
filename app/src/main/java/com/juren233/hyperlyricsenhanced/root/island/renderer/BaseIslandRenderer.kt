@@ -660,6 +660,7 @@ object BaseIslandRenderer : IslandRenderer {
         // be touched for the rest of the process.
         IslandLyricTextInjector.removeOwnedWrappersForReload()
         IslandNativeSlotPlacement.releaseForReload()
+        IslandGaplessSeam.clearCache()
         IslandViewRegistry.releaseForReload()
         nextSongPreviewActive.clear()
         IslandSlotContentAssembler.clearAllNextSongPreviewContent()

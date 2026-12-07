@@ -93,7 +93,7 @@ class IslandSecondLineRatioPixelTest {
         activity.setContent {
             ThemeUtils.MiuixThemeWrapper {
                 CompositionLocalProvider(LocalNowPlayingOverride provides NowPlayingOverride(snapshot())) {
-                    CompositionLocalProvider(LocalIslandLiveSong provides rememberIslandLiveSong()) {
+                    ProvideIslandLivePreview {
                         Box(Modifier.background(Color.Black)) {
                             val island = Modifier.width(140.dp).onGloballyPositioned { bounds = it.boundsInWindow() }
                             if (ratio == null) {

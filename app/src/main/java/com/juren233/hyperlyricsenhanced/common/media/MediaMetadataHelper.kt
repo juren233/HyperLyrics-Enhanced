@@ -40,6 +40,7 @@ object MediaMetadataHelper {
     private const val ARTWORK_PENDING_CACHE_TTL_MS = 5_000L
     private const val MEDIA_INFO_CACHE_TTL_MS = 30_000L
     private const val SESSION_REFRESH_COOLDOWN_MS = 1_000L
+    private const val NEXT_LOOKUP_HIT_CACHE_MS = 10_000L
     private const val NEXT_LOOKUP_FAILURE_CACHE_MS = 1_000L
     private const val ARTWORK_CONNECT_TIMEOUT_MS = 2_500
     private const val ARTWORK_READ_TIMEOUT_MS = 4_000
@@ -50,8 +51,8 @@ object MediaMetadataHelper {
     private val mediaInfoLock = Any()
     private val mediaInfoCache = HashMap<String, CachedMediaInfo>()
     private var mediaInfoGeneration = 0L
-    private val nextLookupFailureLock = Any()
-    private val nextLookupFailures = HashMap<String, CachedNextLookupFailure>()
+    private val nextLookupCacheLock = Any()
+    private val nextLookupCache = HashMap<String, CachedNextLookup>()
     private val controllerCallbacks = HashMap<MediaSession.Token, ControllerCallback>()
     private val lastSessionRefreshByPackage = HashMap<String, Long>()
     private val lastTrackSignatureByPackage = HashMap<String, String>()
@@ -225,7 +226,8 @@ object MediaMetadataHelper {
         artworkResolvedListener = null
         mediaInfoChangedListener = null
         releaseSessionObservers()
-        synchronized(nextLookupFailureLock) { nextLookupFailures.clear() }
+        synchronized(nextLookupCacheLock) { nextLookupCache.clear() }
+        nextLookupQueriesForTest = 0
         synchronized(artworkLock) {
             artworkCache.clear()
             pendingArtworkRequests.clear()
@@ -361,15 +363,18 @@ object MediaMetadataHelper {
         if (!OfficialProviderCatalog.supportsNextTrackPreview(packageName)) {
             return NextMediaLookup(reason = "next_track_unsupported")
         }
-        // 预览窗口内每个位置 tick 都会调用；失败结果短缓存，避免反复做跨进程查询。
-        val failureKey = nextLookupFailureKey(packageName, current, lyricTitle, lyricArtist)
-        cachedNextLookupFailure(failureKey)?.let { return it }
+        // 预览窗口与快照读取在同曲目期间会频繁调用；按曲目身份与 NextTrackMetadataCache 代际缓存，
+        // 并在队列/曲目变化时即时失效，避免每次换句或 tick 重复跨进程读取队列。
+        val cacheKey = nextLookupCacheKey(packageName, current, lyricTitle, lyricArtist)
+        val revision = NextTrackMetadataCache.revision
+        cachedNextLookup(cacheKey, revision)?.let { return it }
         val result = lookupNextMedia(context, packageName, current, lyricTitle, lyricArtist)
-        if (result.mediaInfo.title.isBlank()) {
-            rememberNextLookupFailure(failureKey, result)
-        }
+        rememberNextLookup(packageName, cacheKey, revision, result)
         return result
     }
+
+    internal var nextLookupQueriesForTest = 0
+        private set
 
     private fun lookupNextMedia(
         context: Context,
@@ -378,6 +383,7 @@ object MediaMetadataHelper {
         lyricTitle: String?,
         lyricArtist: String?,
     ): NextMediaLookup {
+        nextLookupQueriesForTest++
         return try {
             val controller = findController(context, packageName)
                 ?: return NextMediaLookup(reason = "controller_missing")
@@ -434,7 +440,7 @@ object MediaMetadataHelper {
         }
     }
 
-    private fun nextLookupFailureKey(
+    private fun nextLookupCacheKey(
         packageName: String,
         current: MediaInfo,
         lyricTitle: String?,
@@ -442,25 +448,53 @@ object MediaMetadataHelper {
     ): String = "$packageName\u001F${current.title}\u001F${current.artist}\u001F${current.duration}" +
         "\u001F${lyricTitle.orEmpty()}\u001F${lyricArtist.orEmpty()}"
 
-    private fun cachedNextLookupFailure(key: String): NextMediaLookup? =
-        synchronized(nextLookupFailureLock) {
-            val cached = nextLookupFailures[key] ?: return@synchronized null
+    private fun cachedNextLookup(key: String, revision: Long): NextMediaLookup? =
+        synchronized(nextLookupCacheLock) {
+            val cached = nextLookupCache[key] ?: return@synchronized null
+            if (cached.nextTrackRevision != revision) {
+                nextLookupCache.remove(key)
+                return@synchronized null
+            }
+            val ttl = if (cached.isHit) NEXT_LOOKUP_HIT_CACHE_MS else NEXT_LOOKUP_FAILURE_CACHE_MS
             val now = SystemClock.uptimeMillis()
-            if (now - cached.recordedAtMs < NEXT_LOOKUP_FAILURE_CACHE_MS) {
+            if (now - cached.recordedAtMs < ttl) {
                 cached.lookup
             } else {
-                nextLookupFailures.remove(key)
+                nextLookupCache.remove(key)
                 null
             }
         }
 
-    private fun rememberNextLookupFailure(key: String, lookup: NextMediaLookup) {
+    private fun rememberNextLookup(
+        packageName: String,
+        key: String,
+        revision: Long,
+        lookup: NextMediaLookup,
+    ) {
         val now = SystemClock.uptimeMillis()
-        synchronized(nextLookupFailureLock) {
-            nextLookupFailures.entries.removeAll {
-                now - it.value.recordedAtMs >= NEXT_LOOKUP_FAILURE_CACHE_MS
+        val isHit = lookup.mediaInfo.title.isNotBlank()
+        synchronized(nextLookupCacheLock) {
+            nextLookupCache.entries.removeAll { (_, entry) ->
+                val ttl = if (entry.isHit) NEXT_LOOKUP_HIT_CACHE_MS else NEXT_LOOKUP_FAILURE_CACHE_MS
+                entry.nextTrackRevision != revision || now - entry.recordedAtMs >= ttl
             }
-            nextLookupFailures[key] = CachedNextLookupFailure(lookup, now)
+            nextLookupCache[key] = CachedNextLookup(
+                packageName = packageName,
+                lookup = lookup,
+                recordedAtMs = now,
+                isHit = isHit,
+                nextTrackRevision = revision,
+            )
+        }
+    }
+
+    internal fun invalidateNextMediaLookup(packageName: String? = null) {
+        synchronized(nextLookupCacheLock) {
+            if (packageName == null) {
+                nextLookupCache.clear()
+            } else {
+                nextLookupCache.entries.removeAll { it.value.packageName == packageName }
+            }
         }
     }
 
@@ -610,14 +644,26 @@ object MediaMetadataHelper {
                 var lastPlaying = runCatching {
                     controller.playbackState?.state == PlaybackState.STATE_PLAYING
                 }.getOrDefault(false)
+                var lastQueueItemId = runCatching {
+                    controller.playbackState?.activeQueueItemId ?: -1L
+                }.getOrDefault(-1L)
 
                 override fun onPlaybackStateChanged(state: PlaybackState?) {
                     // 部分播放器会周期性上报位置，只在播放态真正翻转时失效缓存。
                     val playing = state?.state == PlaybackState.STATE_PLAYING
+                    val queueItemId = state?.activeQueueItemId ?: -1L
+                    if (queueItemId != lastQueueItemId) {
+                        lastQueueItemId = queueItemId
+                        invalidateNextMediaLookup(packageName)
+                    }
                     if (playing != lastPlaying) {
                         lastPlaying = playing
                         invalidateMediaInfo(packageName)
                     }
+                }
+
+                override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) {
+                    invalidateNextMediaLookup(packageName)
                 }
 
                 override fun onMetadataChanged(metadata: MediaMetadata?) {
@@ -672,11 +718,13 @@ object MediaMetadataHelper {
             mediaInfoCache.remove(packageName)
             mediaInfoGeneration += 1
         }
+        invalidateNextMediaLookup(packageName)
         notifySessionChanged(packageName)
     }
 
     private fun clearMediaInfoCache() {
         synchronized(mediaInfoLock) { clearMediaInfoCacheLocked() }
+        invalidateNextMediaLookup(null)
     }
 
     private fun clearMediaInfoCacheLocked() {
@@ -1176,9 +1224,12 @@ object MediaMetadataHelper {
         val expiresAtMs: Long,
     )
 
-    private data class CachedNextLookupFailure(
+    private data class CachedNextLookup(
+        val packageName: String,
         val lookup: NextMediaLookup,
         val recordedAtMs: Long,
+        val isHit: Boolean,
+        val nextTrackRevision: Long,
     )
 
     private data class ControllerCallback(

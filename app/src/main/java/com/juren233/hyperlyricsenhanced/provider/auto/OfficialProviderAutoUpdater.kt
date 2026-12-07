@@ -61,6 +61,11 @@ object OfficialProviderAutoUpdater {
             items = items,
             moduleApkPath = context.applicationInfo.sourceDir,
             removedByUser = { id -> PrefsBridge.getBoolean(OfficialProviderCatalog.removedKey(id), false) },
+            hasInstalledTarget = { packages ->
+                packages.any { pkg ->
+                    runCatching { context.packageManager.getApplicationInfo(pkg, 0) }.isSuccess
+                }
+            },
             moduleScope = moduleScope,
         )
     }
@@ -69,6 +74,7 @@ object OfficialProviderAutoUpdater {
         items: List<OfficialProviderItem>,
         moduleApkPath: String,
         removedByUser: (String) -> Boolean,
+        hasInstalledTarget: (Collection<String>) -> Boolean = { true },
         moduleScope: suspend () -> Set<String>?,
     ): Plan {
         val updatable = items.filter { it.enabled && it.installed && !it.needsRepair }
@@ -81,12 +87,14 @@ object OfficialProviderAutoUpdater {
             )
         }
         // 应用内更新装的瘦包不带内置插件包，BundledProviderInstall 没有包可转存：
-        // 没装过、也没被用户删除过的内置插件，在模块作用域里启用了它的目标 App 时从目录装上。
+        // 没装过、也没被用户删除过的内置插件，在目标 App 已安装且模块作用域里启用了它时从目录装上。
+        // 目标 App 本身没装时根本不可能在作用域内，直接跳过以避免空等 Xposed 服务绑定。
         // 删除插件不会撤掉作用域，所以删除标记先挡；作用域读不到（服务没绑上或读取失败）时这一轮不装。
         val bundledCandidates = items.filter { item ->
             item.catalog.id in BundledProviderInstall.BUNDLED_PLUGIN_IDS &&
                 item.enabled && !item.installed && item.selectedRelease != null &&
                 !removedByUser(item.catalog.id) &&
+                hasInstalledTarget(targetPackages(item)) &&
                 ProviderBaselinePack.manifest(moduleApkPath, item.catalog.id) == null
         }
         val missingBundled = if (bundledCandidates.isEmpty()) {

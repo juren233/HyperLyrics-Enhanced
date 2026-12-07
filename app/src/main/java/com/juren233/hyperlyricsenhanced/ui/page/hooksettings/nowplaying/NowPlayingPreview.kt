@@ -103,6 +103,9 @@ class NowPlayingOverride(val snapshot: NowPlayingSnapshot?)
 
 val LocalNowPlayingOverride = staticCompositionLocalOf<NowPlayingOverride?> { null }
 
+/** 测试用可变预览流：避免改变 staticCompositionLocalOf 触发整棵测试树重组，精确复现真实推送链路。 */
+internal val LocalNowPlayingFlowOverride = staticCompositionLocalOf<StateFlow<NowPlayingSnapshot?>?> { null }
+
 /**
  * 进程内唯一的订阅：有预览在前台（页面至少 STARTED）时向系统界面订阅一次，系统界面只在显示内容变了时推过来；
  * 最后一个预览离开前台立刻退订。可见期间每 [NowPlayingSnapshotIpc.RENEW_INTERVAL_MS] 续订一次，
@@ -220,11 +223,12 @@ internal class PushTracker(
 @Composable
 fun rememberPreviewSong(sample: PreviewSong): PreviewSong {
     val override = LocalNowPlayingOverride.current
+    val flowOverride = LocalNowPlayingFlowOverride.current
     val snapshot = if (override != null) {
         override.snapshot
     } else {
         val context = LocalContext.current
-        val flow = remember { NowPlayingPreviewRepository.snapshots(context) }
+        val flow = flowOverride ?: remember { NowPlayingPreviewRepository.snapshots(context) }
         val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
         val active = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
         val latest by produceState<NowPlayingSnapshot?>(null, active, flow) {

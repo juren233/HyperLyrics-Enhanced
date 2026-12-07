@@ -3,9 +3,11 @@ package com.juren233.hyperlyricsenhanced.root.island
 
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewParent
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.lyric.view.SpaceGateRichLyricLineView
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -32,9 +34,17 @@ internal object IslandGaplessSeam {
     private const val AREA_CUTOUT = "area_cutout"
     private const val BIG_CONTAINER = "big_container"
 
+    private class CachedSlots(
+        val leftRef: WeakReference<View>,
+        val rightRef: WeakReference<View>,
+    )
+
     private val hiddenCutouts = WeakHashMap<View, Int>()
     private val areaInnerPaddings = WeakHashMap<View, Int>()
     private val suppressedWrappers: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
+    private val slotCache = WeakHashMap<ViewGroup, CachedSlots>()
+    internal var slotFindTraversalsForTest = 0
+        private set
 
     /** 全岛模式、两槽都是连续文本带、且显示屏顶部没有挖孔。挖孔状态未知时保持原生。 */
     fun decide(
@@ -60,11 +70,10 @@ internal object IslandGaplessSeam {
 
     /** 大岛根视图此刻是否处于去间隙连续文本带状态。 */
     fun isActive(root: ViewGroup): Boolean {
-        val left = root.findViewWithTag<View>(IslandProbeUtils.LEFT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
-            ?: return false
-        val right = root.findViewWithTag<View>(IslandProbeUtils.RIGHT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
-            ?: return false
-        return isActive(left, right)
+        val (left, right) = resolveSlots(root) ?: return false
+        val leftSlot = left as? SpaceGateRichLyricLineView ?: return false
+        val rightSlot = right as? SpaceGateRichLyricLineView ?: return false
+        return isActive(leftSlot, rightSlot)
     }
 
     /** 从单个槽位读取所属大岛此刻是否处于去间隙状态。 */
@@ -76,8 +85,11 @@ internal object IslandGaplessSeam {
 
     /** 按当前内容同步；返回是否改动了任何布局属性。 */
     fun sync(root: ViewGroup, config: IslandSlotRuntimeConfig): Boolean {
-        val left = root.findViewWithTag<View>(IslandProbeUtils.LEFT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
-        val right = root.findViewWithTag<View>(IslandProbeUtils.RIGHT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
+        val slots = resolveSlots(root)
+        val left = slots?.first as? SpaceGateRichLyricLineView
+            ?: root.findViewWithTag<View>(IslandProbeUtils.LEFT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
+        val right = slots?.second as? SpaceGateRichLyricLineView
+            ?: root.findViewWithTag<View>(IslandProbeUtils.RIGHT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
         val topCutout = hasTopCutout(root)
         val active = left != null && right != null && decide(
             config.isFullIslandMode, left.continuousSpaceGate, right.continuousSpaceGate, topCutout,
@@ -103,11 +115,52 @@ internal object IslandGaplessSeam {
 
     /** 清理注入内容时恢复原生间隙。 */
     fun restore(root: ViewGroup): Boolean {
-        val left = root.findViewWithTag<View>(IslandProbeUtils.LEFT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
-        val right = root.findViewWithTag<View>(IslandProbeUtils.RIGHT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
+        val slots = resolveSlots(root)
+        val left = slots?.first as? SpaceGateRichLyricLineView
+            ?: root.findViewWithTag<View>(IslandProbeUtils.LEFT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
+        val right = slots?.second as? SpaceGateRichLyricLineView
+            ?: root.findViewWithTag<View>(IslandProbeUtils.RIGHT_TEST_VIEW_TAG) as? SpaceGateRichLyricLineView
         return apply(root, left, right, config = null, active = false).also { changed ->
             if (BuildConfig.DEBUG && changed) HookLogger.d(TAG, "去间隙已恢复原生间隙（清理注入内容）")
         }
+    }
+
+    internal fun clearCache() {
+        synchronized(slotCache) { slotCache.clear() }
+        slotFindTraversalsForTest = 0
+    }
+
+    private fun resolveSlots(root: ViewGroup): Pair<View, View>? {
+        val cached = synchronized(slotCache) { slotCache[root] }
+        if (cached != null) {
+            val left = cached.leftRef.get()
+            val right = cached.rightRef.get()
+            if (left != null && right != null &&
+                left.tag == IslandProbeUtils.LEFT_TEST_VIEW_TAG &&
+                right.tag == IslandProbeUtils.RIGHT_TEST_VIEW_TAG &&
+                isDescendantOf(left, root) &&
+                isDescendantOf(right, root)
+            ) {
+                return left to right
+            }
+            synchronized(slotCache) { slotCache.remove(root) }
+        }
+        slotFindTraversalsForTest++
+        val left = root.findViewWithTag<View>(IslandProbeUtils.LEFT_TEST_VIEW_TAG) ?: return null
+        val right = root.findViewWithTag<View>(IslandProbeUtils.RIGHT_TEST_VIEW_TAG) ?: return null
+        synchronized(slotCache) {
+            slotCache[root] = CachedSlots(WeakReference(left), WeakReference(right))
+        }
+        return left to right
+    }
+
+    private fun isDescendantOf(view: View, root: ViewGroup): Boolean {
+        var current: ViewParent? = view.parent
+        while (current != null) {
+            if (current === root) return true
+            current = current.parent
+        }
+        return false
     }
 
     private fun apply(

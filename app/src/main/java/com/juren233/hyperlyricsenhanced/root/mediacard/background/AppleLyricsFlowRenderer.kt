@@ -24,6 +24,12 @@ import kotlin.math.roundToInt
  * reused at the original reduced resolution instead of blurring a full-size card.
  */
 internal class AppleLyricsFlowRenderer(context: Context, artwork: MediaFlowArtwork) {
+    private var released = false
+    internal val isReleasedForTest: Boolean get() = released
+
+    init {
+        onLifecycleForTest?.invoke(this, true)
+    }
     private val downsample = if (context.resources.configuration.densityDpi >= 420) 24f else 16f
     private var previous = artwork.createBitmap()
     private var current = previous
@@ -43,6 +49,7 @@ internal class AppleLyricsFlowRenderer(context: Context, artwork: MediaFlowArtwo
     private val outputPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     fun updateArtwork(artwork: MediaFlowArtwork, playing: Boolean) {
+        if (released) return
         val next = artwork.createBitmap()
         if (previous !== current) previous.recycle()
         if (playing) {
@@ -58,6 +65,7 @@ internal class AppleLyricsFlowRenderer(context: Context, artwork: MediaFlowArtwo
         canvas: Canvas, width: Int, height: Int, seconds: Float, fraction: Float,
         tone: MediaFlowTone, drawHeight: Int = height
     ) {
+        if (released) return
         val w = (width * 1.3f / downsample).roundToInt().coerceAtLeast(1)
         val h = (height * 1.3f / downsample).roundToInt().coerceAtLeast(1)
         ensureBuffers(w, h)
@@ -127,6 +135,27 @@ internal class AppleLyricsFlowRenderer(context: Context, artwork: MediaFlowArtwo
         horizontal = IntArray(w * h)
     }
 
+    fun release() {
+        if (released) return
+        released = true
+        onLifecycleForTest?.invoke(this, false)
+        if (previous !== current) previous.recycle()
+        current.recycle()
+        composite?.recycle()
+        composite = null
+        incoming?.recycle()
+        incoming = null
+        blurred?.recycle()
+        blurred = null
+        outputPaint.shader = null
+        pixels = IntArray(0)
+        horizontal = IntArray(0)
+    }
+
+    internal companion object {
+        @Volatile
+        var onLifecycleForTest: ((AppleLyricsFlowRenderer, created: Boolean) -> Unit)? = null
+    }
 }
 
 // Kernel definition: https://android.googlesource.com/platform/cts/+/a14d199/tests/tests/renderscript/cts/intrinsic_blur.rs

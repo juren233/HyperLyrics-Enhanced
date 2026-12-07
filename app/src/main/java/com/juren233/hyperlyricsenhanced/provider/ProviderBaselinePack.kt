@@ -43,6 +43,10 @@ internal object ProviderBaselinePack {
     @Volatile
     private var presence: Pair<String, Boolean>? = null
 
+    /** [manifest] 查过的包内清单结果（含瘦包不存在时的 null），与 [cached] 同一个键。 */
+    @Volatile
+    private var cachedManifestEntry: Pair<String, ProviderPackManifest?>? = null
+
     /**
      * 同步读取基线包存在性与已缓存清单：已在内存缓存时直接返回缓存结果。
      * 未缓存时，只有 [checkArchive] 为 true 才打开 APK 检查 [assetEntry] 条目是否存在
@@ -57,6 +61,11 @@ internal object ProviderBaselinePack {
         cached?.let { (cachedKey, value) ->
             if (cachedKey == key) {
                 return BaselineSnapshot(manifest = value?.manifest, present = value != null)
+            }
+        }
+        cachedManifestEntry?.let { (cachedKey, manifest) ->
+            if (cachedKey == key) {
+                return BaselineSnapshot(manifest = manifest, present = manifest != null)
             }
         }
         presence?.let { (cachedKey, exists) ->
@@ -105,17 +114,23 @@ internal object ProviderBaselinePack {
         runCatching { module.getModuleApplicationInfo().sourceDir }.getOrNull()
             ?.let { apkPath -> manifest(apkPath, pluginId) }
 
-    /** 只读包内清单，供主程序判断内置包是否需要转存为已安装插件。 */
-    fun manifest(apkPath: String, pluginId: String): ProviderPackManifest? =
-        cachedManifest(apkPath, pluginId) ?: readManifest(apkPath, pluginId)
+    /** 只读包内清单并按路径与版本缓存（含瘦包无内置包时的 null），供主程序与目标进程复用。 */
+    fun manifest(apkPath: String, pluginId: String): ProviderPackManifest? {
+        val key = "$apkPath|$pluginId|${BuildConfig.VERSION_CODE}"
+        cached?.takeIf { it.first == key }?.let { return it.second?.manifest }
+        cachedManifestEntry?.takeIf { it.first == key }?.let { return it.second }
+        return synchronized(this) {
+            cached?.takeIf { it.first == key }?.let { return@synchronized it.second?.manifest }
+            cachedManifestEntry?.takeIf { it.first == key }?.let { return@synchronized it.second }
+            readManifest(apkPath, pluginId).also { result ->
+                cachedManifestEntry = key to result
+                presence = key to (result != null)
+            }
+        }
+    }
 
     /** 内置包原始字节，交给 [OfficialProviderInstaller.install] 按远程包完整校验后安装。 */
     fun bytes(apkPath: String, pluginId: String): ByteArray? = readBytes(apkPath, pluginId)
-
-    private fun cachedManifest(apkPath: String, pluginId: String): ProviderPackManifest? {
-        val key = "$apkPath|$pluginId|${BuildConfig.VERSION_CODE}"
-        return cached?.takeIf { it.first == key }?.second?.manifest
-    }
 
     private fun readManifest(apkPath: String, pluginId: String): ProviderPackManifest? =
         runCatching {

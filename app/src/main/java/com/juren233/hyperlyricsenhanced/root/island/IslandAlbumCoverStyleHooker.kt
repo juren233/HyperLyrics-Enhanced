@@ -44,6 +44,7 @@ import java.lang.reflect.Method
 import java.util.ArrayDeque
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -70,6 +71,8 @@ internal object IslandAlbumCoverStyleHooker {
     private val fakeTransitionLogSignatures = WeakHashMap<ViewGroup, String>()
     private val artworkDiagnosticStates = WeakHashMap<ImageView, String>()
     internal val artworkIdentityByView = WeakHashMap<ImageView, ArtworkIdentity>()
+    private val pendingAppLogoTokens = WeakHashMap<ImageView, Long>()
+    private val nextAppLogoToken = AtomicLong(0L)
     private val restoringNative = ThreadLocal<Boolean>()
     @Volatile
     internal var cachedBigVisual: CoverVisualSnapshot? = null
@@ -326,7 +329,9 @@ internal object IslandAlbumCoverStyleHooker {
             IslandAlbumCoverRotationController.cleanup()
             restoreAllGradientCovers()
             holders.forEach { (holder, _, accessor) ->
-                IslandCoverSourceLogo.release(accessor.appIconField.get(holder) as? ImageView)
+                val appIcon = accessor.appIconField.get(holder) as? ImageView
+                cancelPendingAppLogo(appIcon)
+                IslandCoverSourceLogo.release(appIcon)
             }
             restoringNative.set(true)
             try {
@@ -362,6 +367,9 @@ internal object IslandAlbumCoverStyleHooker {
         }
         synchronized(artworkIdentityByView) {
             artworkIdentityByView.clear()
+        }
+        synchronized(pendingAppLogoTokens) {
+            pendingAppLogoTokens.clear()
         }
         EmbeddedIslandAlbumCoverController.cleanup()
         runOnMain { IslandMinimalCoverTransition.cancel() }
@@ -404,7 +412,9 @@ internal object IslandAlbumCoverStyleHooker {
             restoreGradientCover(fixIcon)
         }
         if (style != RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO) {
-            IslandCoverSourceLogo.release(accessor.appIconField.get(holder) as? ImageView)
+            val appIcon = accessor.appIconField.get(holder) as? ImageView
+            cancelPendingAppLogo(appIcon)
+            IslandCoverSourceLogo.release(appIcon)
         }
 
         when (style) {
@@ -478,24 +488,50 @@ internal object IslandAlbumCoverStyleHooker {
     /**
      * 「应用 logo」：借系统「应用图标」的版式（隐藏封面、显示 appIcon 槽位），把槽位里的彩色桌面图标
      * 换成单色 logo 并按歌词主色染色。该应用没有任何单色 logo 时显示彩色应用图标、不染色；
-     * 连包名都拿不到时保留原生封面。
+     * 连包名都拿不到时保留原生封面。首次取图/剪影判定放在后台线程，完成后回主线程刷新。
      */
-    private fun showAppLogo(accessor: CoverAccessor, holder: Any, dynamicIslandData: Any, fixIcon: ImageView) {
+    internal fun showAppLogo(accessor: CoverAccessor, holder: Any, dynamicIslandData: Any, fixIcon: ImageView) {
         val packageName = IslandProbeUtils.extractMediaIslandInfo(dynamicIslandData)?.packageName
         if (packageName.isNullOrEmpty()) {
             HookLogger.w(TAG, "应用 logo 拿不到包名，保留原生封面")
             return
         }
-        val resolved = IslandCoverSourceLogo.resolve(fixIcon.context, packageName)
         showAppIcon(accessor, holder, dynamicIslandData)
         val appIcon = accessor.appIconField.get(holder) as? ImageView ?: return
-        if (resolved == null) {
+        if (appIcon.visibility != View.VISIBLE) {
+            cancelPendingAppLogo(appIcon)
             IslandCoverSourceLogo.release(appIcon)
-            HookLogger.i(TAG, "应用 logo 没有单色图，改显示应用图标: pkg=$packageName")
             return
         }
-        if (appIcon.visibility != View.VISIBLE) return
-        IslandCoverSourceLogo.show(appIcon, resolved)
+        val token = nextAppLogoToken.incrementAndGet()
+        synchronized(pendingAppLogoTokens) {
+            pendingAppLogoTokens[appIcon] = token
+        }
+        val holderRef = WeakReference(holder)
+        val dataRef = WeakReference(dynamicIslandData)
+        IslandCoverSourceLogo.resolveAsync(fixIcon.context, packageName) { resolved ->
+            if (SystemUiHookLifetime.retired) return@resolveAsync
+            val activeToken = synchronized(pendingAppLogoTokens) { pendingAppLogoTokens[appIcon] }
+            if (activeToken != token) return@resolveAsync
+            val currentHolder = holderRef.get() ?: return@resolveAsync
+            val currentData = dataRef.get() ?: return@resolveAsync
+            if (!isMediaAlbum(accessor, currentHolder)) return@resolveAsync
+            if (currentStyle(currentData) != RootConstants.ISLAND_ALBUM_COVER_STYLE_APP_LOGO) return@resolveAsync
+            if (appIcon.visibility != View.VISIBLE) return@resolveAsync
+            if (resolved == null) {
+                IslandCoverSourceLogo.release(appIcon)
+                HookLogger.dLazy(TAG) { "应用 logo 没有单色图，改显示应用图标: pkg=$packageName" }
+                return@resolveAsync
+            }
+            IslandCoverSourceLogo.show(appIcon, resolved)
+        }
+    }
+
+    private fun cancelPendingAppLogo(appIcon: ImageView?) {
+        appIcon ?: return
+        synchronized(pendingAppLogoTokens) {
+            pendingAppLogoTokens.remove(appIcon)
+        }
     }
 
     private fun isMediaAlbum(accessor: CoverAccessor, holder: Any): Boolean {
@@ -609,7 +645,7 @@ internal object IslandAlbumCoverStyleHooker {
                     HookLogger.d(
                         TAG,
                         "流光探测: 封面图标更新 method=$methodName " +
-                            "data=${data?.javaClass?.simpleName}@${System.identityHashCode(data)}"
+                            "data=${data.javaClass.simpleName}@${System.identityHashCode(data)}"
                     )
                 }
                 // 在封面样式替换 Drawable 之前，把原生封面图标交给流光取色快速路径。

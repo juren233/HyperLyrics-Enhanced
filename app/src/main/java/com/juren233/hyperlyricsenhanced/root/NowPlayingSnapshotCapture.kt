@@ -83,8 +83,17 @@ internal object NowPlayingSnapshotCapture {
     private fun String?.clean(): String = this?.trim().orEmpty()
 
     // 同一个位图对象只算一次指纹；只在推送用的工作线程上调用。
+    @Volatile
     private var lastFingerprintSource: Bitmap? = null
+    @Volatile
     private var lastFingerprint: String? = null
+
+    internal fun currentFingerprintSourceForTest(): Bitmap? = lastFingerprintSource
+
+    fun clearCache() {
+        lastFingerprintSource = null
+        lastFingerprint = null
+    }
 
     private fun fingerprint(bitmap: Bitmap): String {
         if (bitmap === lastFingerprintSource) lastFingerprint?.let { return it }

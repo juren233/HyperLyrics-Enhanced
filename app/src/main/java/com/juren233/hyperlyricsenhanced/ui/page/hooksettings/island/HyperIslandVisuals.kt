@@ -2,6 +2,7 @@
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island
 
 import android.graphics.Bitmap
+import android.util.LruCache
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -567,6 +568,82 @@ internal val INTERLUDE_BOTH_ISLAND_WIDTH =
 internal const val PURE_MUSIC_WIDE_ISLAND_WIDTH = ISLAND_WIDTH
 internal const val NEXT_SONG_ISLAND_WIDTH = ISLAND_WIDTH
 
+internal data class HeadFittingKey(
+    val text: String,
+    val maxWidthBits: Int,
+    val sizeBits: Int,
+    val unitBits: Int,
+    val densityBits: Int,
+    val fontScaleBits: Int,
+)
+
+internal class HeadFittingCache(maxSize: Int = 32) {
+    private val cache = LruCache<HeadFittingKey, String>(maxSize)
+    var hits: Int = 0
+        private set
+    var misses: Int = 0
+        private set
+
+    fun getOrCompute(key: HeadFittingKey, compute: () -> String): String {
+        cache.get(key)?.let {
+            hits++
+            return it
+        }
+        misses++
+        val result = compute()
+        cache.put(key, result)
+        return result
+    }
+}
+
+/** 二分查找 [text] 在词间或字间能放进 [maxWidth] 的最长前缀结束下标，至少返回 1（空串返回 0）。 */
+internal fun findHeadFittingCut(
+    text: String,
+    maxWidth: Float,
+    measurePrefixWidth: (Int) -> Float,
+): Int {
+    if (text.isEmpty()) return 0
+    var spaceCount = 0
+    for (i in 0 until text.length) {
+        if (text[i] == ' ') spaceCount++
+    }
+    if (spaceCount > 0) {
+        val breaks = IntArray(spaceCount)
+        var k = 0
+        for (i in 0 until text.length) {
+            if (text[i] == ' ') breaks[k++] = i
+        }
+        var low = 0
+        var high = spaceCount - 1
+        var best = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val cut = breaks[mid]
+            if (measurePrefixWidth(cut) <= maxWidth) {
+                best = cut
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return if (best >= 0) best else 1
+    }
+    if (text.length <= 1) return 1
+    var low = 1
+    var high = text.length - 1
+    var best = -1
+    while (low <= high) {
+        val mid = (low + high) ushr 1
+        if (measurePrefixWidth(mid) <= maxWidth) {
+            best = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return if (best >= 0) best else 1
+}
+
 /** 一座小岛的绘制范围；坐标与尺寸都用岛内单位。 */
 private class MiniIsland(
     private val scope: DrawScope,
@@ -574,6 +651,7 @@ private class MiniIsland(
     val width: Float,
     private val liveCover: ImageBitmap?,
     secondLineRatio: Float,
+    private val headFittingCache: HeadFittingCache? = null,
 ) {
     /** 第二行文字字号：与真机相同，是主句字号乘「多行模式下文字大小比例」。 */
     val secondSize = LYRIC_TEXT_SIZE * secondLineRatio
@@ -842,14 +920,25 @@ private class MiniIsland(
         }
     }
 
-    /** 可以断开的位置：有空格的文字只在词间断开，其余（中日韩）按字断开。 */
-    private fun breakPoints(text: String): List<Int> =
-        if (' ' in text) text.indices.filter { text[it] == ' ' } else (1 until text.length).toList()
-
-    /** [text] 开头在 [maxWidth] 里放得下的最长一段。 */
+    /** [text] 开头在 [maxWidth] 里放得下的最长一段，按文本与绘制尺寸缓存避免重绘重复测量。 */
     private fun headFitting(text: String, maxWidth: Float, size: Float = LYRIC_TEXT_SIZE): String {
-        val cut = breakPoints(text).lastOrNull { widthOf(text.substring(0, it), size) <= maxWidth }
-        return text.substring(0, cut ?: 1)
+        if (text.isEmpty()) return ""
+        val compute = {
+            val cut = findHeadFittingCut(text, maxWidth) { prefixLength ->
+                widthOf(text.substring(0, prefixLength), size)
+            }
+            text.substring(0, cut)
+        }
+        val cache = headFittingCache ?: return compute()
+        val key = HeadFittingKey(
+            text = text,
+            maxWidthBits = maxWidth.toRawBits(),
+            sizeBits = size.toRawBits(),
+            unitBits = unit.toRawBits(),
+            densityBits = scope.density.toRawBits(),
+            fontScaleBits = scope.fontScale.toRawBits(),
+        )
+        return cache.getOrCompute(key, compute)
     }
 
     private fun measureLine(
@@ -926,7 +1015,8 @@ private fun MiniIslandCanvas(
     draw: MiniIsland.() -> Unit,
 ) {
     val measurer = rememberTextMeasurer()
-    val liveCover = LocalIslandLiveSong.current?.cover
+    val headFittingCache = remember(measurer) { HeadFittingCache() }
+    val liveCover = LocalIslandLiveTrackInfo.current?.cover
     val secondLineRatio = LocalIslandSecondLineRatio.current
     Canvas(
         modifier = modifier
@@ -935,7 +1025,7 @@ private fun MiniIslandCanvas(
             .fillMaxWidth()
             .aspectRatio(width / ISLAND_HEIGHT),
     ) {
-        MiniIsland(this, measurer, width, liveCover, secondLineRatio).draw()
+        MiniIsland(this, measurer, width, liveCover, secondLineRatio, headFittingCache).draw()
     }
 }
 
@@ -948,14 +1038,15 @@ internal fun LyricModeSchematic(
     mode: Int,
     modifier: Modifier = Modifier,
 ) {
-    val live = LocalIslandLiveSong.current
-    val title = live?.title ?: stringResource(R.string.sample_island_song_title)
-    val artist = live?.artist ?: stringResource(R.string.sample_island_song_artist)
-    val lyric = live?.lyric ?: stringResource(R.string.sample_island_lyric)
+    val liveLyrics = LocalIslandLiveLyrics.current
+    val track = if (mode == RootConstants.HOOK_LYRIC_MODE_SINGLE_SIDE) LocalIslandLiveTrackInfo.current else null
+    val title = track?.title ?: stringResource(R.string.sample_island_song_title)
+    val artist = track?.artist ?: stringResource(R.string.sample_island_song_artist)
+    val lyric = liveLyrics?.lyric ?: stringResource(R.string.sample_island_lyric)
     // 示例：全岛用长句画出一条连续的文字带；对半分离的两半都放不下，画出各自裁断渐隐。
     // 正在播放时全岛画当前这句，对半分离把当前这句在挖孔两侧分开。
-    val longLyric = live?.lyric ?: stringResource(R.string.sample_island_long_lyric)
-    val liveSplit = remember(live?.lyric) { live?.lyric?.let(::splitAcrossHole) }
+    val longLyric = liveLyrics?.lyric ?: stringResource(R.string.sample_island_long_lyric)
+    val liveSplit = remember(liveLyrics?.lyric) { liveLyrics?.lyric?.let(::splitAcrossHole) }
     val splitLeft = liveSplit?.first ?: stringResource(R.string.sample_island_split_left)
     val splitRight = liveSplit?.second ?: stringResource(R.string.sample_island_split_right)
     MiniIslandCanvas(modifier, LYRIC_MODE_ISLAND_WIDTH) {
@@ -963,9 +1054,9 @@ internal fun LyricModeSchematic(
         cover()
         when (mode) {
             RootConstants.HOOK_LYRIC_MODE_SINGLE_SIDE -> {
-                leftText(title, UPPER_BASELINE, weight = FontWeight.SemiBold, fixedSize = live != null)
-                leftText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA, fixedSize = live != null)
-                rightText(lyric, progressFraction = WORD_SYNC_MID_FRACTION, fixedSize = live != null)
+                leftText(title, UPPER_BASELINE, weight = FontWeight.SemiBold, fixedSize = track != null)
+                leftText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA, fixedSize = track != null)
+                rightText(lyric, progressFraction = WORD_SYNC_MID_FRACTION, fixedSize = liveLyrics != null)
             }
             RootConstants.HOOK_LYRIC_MODE_FULL_ISLAND -> continuousLyric(longLyric)
             else -> separatedLyric(splitLeft, splitRight)
@@ -998,7 +1089,7 @@ internal fun CoverStyleGlyph(
 ) {
     val color = MiuixTheme.colorScheme.primary
     val note = remember { PathParser().parsePathString(MUSIC_NOTE_PATH).toPath() }
-    val live = LocalIslandLiveSong.current
+    val live = LocalIslandLiveTrackInfo.current
     val liveCover = live?.cover
     if (style == RootConstants.ISLAND_ALBUM_COVER_STYLE_ROTATING_CIRCLE) {
         val transition = rememberInfiniteTransition(label = "coverStyleRotation")
@@ -1263,7 +1354,7 @@ private const val CUSTOM_SWATCH_START_DEGREES = 200f - 90f
 internal fun glowColors(mode: Int, customColor: Int): List<Color> {
     val blue = Color(IslandSystemColors.PROGRESS_BLUE)
     // 正在播放时用岛上光效从当前封面取出的颜色。
-    val live = LocalIslandLiveSong.current
+    val live = LocalIslandLiveTrackInfo.current
     return when (mode) {
         RootConstants.ISLAND_PROGRESS_COLOR_MODE_MONET -> listOf(systemMonetAccent(fallback = blue))
         RootConstants.ISLAND_PROGRESS_COLOR_MODE_COVER -> listOf(live?.coverColor ?: IslandSampleCover.Primary)
@@ -1440,7 +1531,7 @@ internal fun NextLyricPositionSchematic(
 ) {
     // 正在播放且有下一句时画当前这句和下一句：字号固定，放不下的裁断并渐隐；「第二行」两行都按全岛的连续文字带排，
     // 「右侧」下一句跟在当前句后面。没有下一句时两种位置看不出区别，仍画示例（专门写成放得下的短句）。
-    val live = LocalIslandLiveSong.current?.takeIf { it.lyric.isNotBlank() && it.nextLyric.isNotBlank() }
+    val live = LocalIslandLiveLyrics.current?.takeIf { it.lyric.isNotBlank() && it.nextLyric.isNotBlank() }
     val start = stringResource(R.string.sample_island_next_line_second_upper_left)
     val end = stringResource(R.string.sample_island_next_line_second_upper_right)
     val nextStart = stringResource(R.string.sample_island_next_line_second_lower_left)
@@ -1502,7 +1593,7 @@ internal fun PureMusicModeSchematic(
     mode: Int,
     modifier: Modifier = Modifier,
 ) {
-    val live = LocalIslandLiveSong.current
+    val live = LocalIslandLiveTrackInfo.current
     val title = live?.title ?: stringResource(R.string.sample_island_song_title)
     val artist = live?.artist ?: stringResource(R.string.sample_island_song_artist)
     val placeholder = stringResource(R.string.sample_island_pure_music)
@@ -1537,10 +1628,15 @@ internal fun NextSongPreviewSchematic(
 ) {
     // 当前这句、封面跟着当前播放走；下一首歌名、歌手用岛上同一个查询拿到的真实下一首，
     // 播放器不支持或查不到时画示例。
-    val live = LocalIslandLiveSong.current
+    val live = LocalIslandLiveTrackInfo.current
     val liveNext = live?.takeIf { it.nextSongTitle.isNotBlank() || it.nextSongArtist.isNotBlank() }
-    val lyric = live?.lyric ?: stringResource(R.string.sample_island_lyric)
-    val liveStart = remember(live?.lyric) { live?.lyric?.let { splitAcrossHole(it).first } }
+    val liveLyrics = if (style == RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL) {
+        null
+    } else {
+        LocalIslandLiveLyrics.current
+    }
+    val lyric = liveLyrics?.lyric ?: stringResource(R.string.sample_island_lyric)
+    val liveStart = remember(liveLyrics?.lyric) { liveLyrics?.lyric?.let { splitAcrossHole(it).first } }
     val lyricStart = liveStart ?: stringResource(R.string.sample_island_lyric_start)
     val label = stringResource(R.string.sample_island_next_song_label)
     val nextTitle = liveNext?.nextSongTitle ?: stringResource(R.string.sample_island_next_song_title)
@@ -1555,7 +1651,7 @@ internal fun NextSongPreviewSchematic(
         capsule(NEXT_SONG_ISLAND_WIDTH)
         cover()
         when (style) {
-            RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_NONE -> rightText(lyric, fixedSize = live != null)
+            RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_NONE -> rightText(lyric, fixedSize = liveLyrics != null)
             RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL -> {
                 leftText(label)
                 rightText(nextTitle, UPPER_BASELINE, weight = FontWeight.SemiBold, fixedSize = liveNext != null)
@@ -1563,7 +1659,7 @@ internal fun NextSongPreviewSchematic(
             }
             else -> {
                 // 默认权重：「歌名-歌手」在上，「下一首」在下。
-                leftText(lyricStart, fixedSize = live != null)
+                leftText(lyricStart, fixedSize = liveLyrics != null)
                 rightText(nextSongInfo, UPPER_BASELINE, fixedSize = liveNext != null)
                 rightText(label, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
             }

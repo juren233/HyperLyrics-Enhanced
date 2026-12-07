@@ -2,14 +2,20 @@
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.display
 
 import android.content.res.AssetManager
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily as PlatformFontFamily
 import android.graphics.fonts.FontStyle
+import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -24,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.IslandFontWeightMode
+import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.root.utils.FontHelper
 import com.juren233.hyperlyricsenhanced.root.utils.LyricStyleHelper
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
@@ -34,6 +41,8 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.IslandPrevie
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.IslandSampleCover
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.systemMonetAccent
 import java.io.File
+import java.lang.ref.WeakReference
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Text
 
 internal const val LYRIC_DISPLAY_PREVIEW_TEST_TAG = "lyric_display_preview"
@@ -80,17 +89,15 @@ internal fun LyricDisplayPreview(
         // 默认与跟随状态栏颜色：超级岛深色底上为白字。
         else -> Color.White
     }
-    val fontFamily = remember(customFontPath, fontWeight, fontWeightMode, fontItalic, narrowLatinFont) {
-        FontFamily(
-            previewTypeface(
-                assets = context.assets,
-                customFontPath = customFontPath,
-                weight = if (fontWeightMode == IslandFontWeightMode.CUSTOM) fontWeight else FontStyle.FONT_WEIGHT_NORMAL,
-                italic = fontItalic,
-                narrowLatin = narrowLatinFont,
-            ),
-        )
-    }
+    val effectiveWeight = (if (fontWeightMode == IslandFontWeightMode.CUSTOM) fontWeight else FontStyle.FONT_WEIGHT_NORMAL)
+        .coerceIn(FontStyle.FONT_WEIGHT_MIN, FontStyle.FONT_WEIGHT_MAX)
+    val fontFamily = rememberPreviewFontFamily(
+        assets = context.assets,
+        customFontPath = customFontPath,
+        weight = effectiveWeight,
+        italic = fontItalic,
+        narrowLatin = narrowLatinFont,
+    )
     val base = if (brush != null) TextStyle(brush = brush) else TextStyle(color = color)
     IslandPreviewCard(modifier = Modifier.testTag(LYRIC_DISPLAY_PREVIEW_TEST_TAG)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -122,52 +129,238 @@ internal fun LyricDisplayPreview(
 
 /**
  * 当前封面的文字色：走超级岛注入端同一条取色代码（[LyricStyleHelper.resolveTextColors]）。
+ * K-means 取色放到后台 [ModuleDispatchers.Default] 计算，并用内存缓存避免换句或重复切页重算；
  * 示例内容、非封面取色或取不到时为 null，调用方退回示例封面的颜色。
  */
 @Composable
 private fun rememberLiveCoverColors(song: PreviewSong, fontColorMode: Int): List<Color>? {
     val context = LocalContext.current
     val cover = song.cover
-    return remember(cover, song.coverKey, fontColorMode) {
-        val source = when (fontColorMode) {
-            FONT_COLOR_MODE_COVER -> LyricStyleHelper.TextColorSource.COVER
-            FONT_COLOR_MODE_COVER_GRADIENT -> LyricStyleHelper.TextColorSource.COVER_GRADIENT
-            else -> null
+    val coverKey = song.coverKey
+    val source = when (fontColorMode) {
+        FONT_COLOR_MODE_COVER -> LyricStyleHelper.TextColorSource.COVER
+        FONT_COLOR_MODE_COVER_GRADIENT -> LyricStyleHelper.TextColorSource.COVER_GRADIENT
+        else -> null
+    }
+    val colors by produceState<List<Color>?>(
+        initialValue = if (cover != null && source != null) LiveCoverColorCache.get(cover, coverKey, source) else null,
+        key1 = cover,
+        key2 = coverKey,
+        key3 = source,
+    ) {
+        if (cover == null || source == null) {
+            value = null
+            return@produceState
         }
-        if (cover == null || source == null) return@remember null
-        runCatching {
-            LyricStyleHelper.resolveTextColors(
-                source = source,
-                res = context.resources,
-                albumBitmap = cover,
-                mediaColorKey = song.coverKey,
-            ).takeIf { it.fallbackReason == null }?.primary?.map(::Color)
-        }.getOrNull()
+        val cached = LiveCoverColorCache.get(cover, coverKey, source)
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        val res = context.resources
+        value = withContext(ModuleDispatchers.Default) {
+            runCatching {
+                LyricStyleHelper.resolveTextColors(
+                    source = source,
+                    res = res,
+                    albumBitmap = cover,
+                    mediaColorKey = coverKey,
+                ).takeIf { it.fallbackReason == null }?.primary?.map(::Color)
+            }.getOrNull()?.also { resolved ->
+                LiveCoverColorCache.put(cover, coverKey, source, resolved)
+            }
+        }
+    }
+    return colors
+}
+
+private object LiveCoverColorCache {
+    private class Entry(
+        val bitmapRef: WeakReference<Bitmap>,
+        val generationId: Int,
+        val coverKey: String?,
+        val source: LyricStyleHelper.TextColorSource,
+        val colors: List<Color>,
+    )
+
+    private const val MAX_ENTRIES = 8
+    private val lock = Any()
+    private val entries = ArrayList<Entry>(MAX_ENTRIES)
+
+    fun get(
+        cover: Bitmap,
+        coverKey: String?,
+        source: LyricStyleHelper.TextColorSource,
+    ): List<Color>? {
+        if (cover.isRecycled) return null
+        val generationId = cover.generationId
+        synchronized(lock) {
+            entries.removeAll { it.bitmapRef.get()?.isRecycled != false }
+            val index = entries.indexOfLast {
+                it.bitmapRef.get() === cover &&
+                    it.generationId == generationId &&
+                    it.coverKey == coverKey &&
+                    it.source == source
+            }
+            if (index < 0) return null
+            val entry = entries.removeAt(index)
+            entries.add(entry)
+            return entry.colors
+        }
+    }
+
+    fun put(
+        cover: Bitmap,
+        coverKey: String?,
+        source: LyricStyleHelper.TextColorSource,
+        colors: List<Color>,
+    ) {
+        if (cover.isRecycled) return
+        val generationId = cover.generationId
+        synchronized(lock) {
+            entries.removeAll {
+                val target = it.bitmapRef.get()
+                target == null || target.isRecycled ||
+                    (target === cover && it.coverKey == coverKey && it.source == source)
+            }
+            if (entries.size >= MAX_ENTRIES) entries.removeAt(0)
+            entries.add(Entry(WeakReference(cover), generationId, coverKey, source, colors))
+        }
     }
 }
 
-private fun previewTypeface(
+internal data class PreviewTypefaceKey(
+    val customFontPath: String,
+    val weight: Int,
+    val italic: Boolean,
+    val narrowLatin: Boolean,
+)
+
+/**
+ * 缓存预览使用的字体与自定义字体源文件解析结果：
+ * 拖动字重滑块时命中缓存直接复用，未命中则在 [ModuleDispatchers.IO] 上构建，不在主线程反复重建 Typeface。
+ */
+internal object PreviewTypefaceCache {
+    private const val MAX_FONT_FAMILIES = 32
+    private const val MAX_CUSTOM_FILES = 4
+
+    private val lock = Any()
+    private val fontFamilies = LruCache<PreviewTypefaceKey, FontFamily>(MAX_FONT_FAMILIES)
+    private val customBaseTypefaces = LruCache<String, Typeface>(MAX_CUSTOM_FILES)
+    private val customFallbackFamilies = LruCache<String, PlatformFontFamily>(MAX_CUSTOM_FILES)
+
+    var cacheHits: Int = 0
+        private set
+    var builds: Int = 0
+        private set
+
+    fun getOrNull(key: PreviewTypefaceKey): FontFamily? = synchronized(lock) {
+        fontFamilies.get(key)?.also { cacheHits++ }
+    }
+
+    fun getOrCreate(key: PreviewTypefaceKey, assets: AssetManager): FontFamily {
+        getOrNull(key)?.let { return it }
+        val built = FontFamily(buildTypeface(assets, key))
+        synchronized(lock) {
+            fontFamilies.get(key)?.let { return it }
+            fontFamilies.put(key, built)
+            builds++
+        }
+        return built
+    }
+
+    internal fun clearForTest() {
+        synchronized(lock) {
+            fontFamilies.evictAll()
+            customBaseTypefaces.evictAll()
+            customFallbackFamilies.evictAll()
+            cacheHits = 0
+            builds = 0
+        }
+    }
+
+    private fun resolveCustomFile(path: String): File? =
+        path.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.canRead() }
+
+    private fun customBaseTypeface(path: String): Typeface? {
+        if (path.isBlank()) return null
+        synchronized(lock) {
+            customBaseTypefaces.get(path)?.let { return it }
+        }
+        val file = resolveCustomFile(path) ?: return null
+        val loaded = runCatching { Typeface.createFromFile(file) }.getOrNull() ?: return null
+        synchronized(lock) {
+            customBaseTypefaces.put(path, loaded)
+        }
+        return loaded
+    }
+
+    private fun customFallbackFamily(path: String): PlatformFontFamily? {
+        if (path.isBlank()) return null
+        synchronized(lock) {
+            customFallbackFamilies.get(path)?.let { return it }
+        }
+        val file = resolveCustomFile(path) ?: return null
+        val built = runCatching { PlatformFontFamily.Builder(Font.Builder(file).build()).build() }.getOrNull()
+            ?: return null
+        synchronized(lock) {
+            customFallbackFamilies.put(path, built)
+        }
+        return built
+    }
+
+    private fun buildTypeface(assets: AssetManager, key: PreviewTypefaceKey): Typeface {
+        val coercedWeight = key.weight.coerceIn(FontStyle.FONT_WEIGHT_MIN, FontStyle.FONT_WEIGHT_MAX)
+        if (key.narrowLatin) {
+            val slant = if (key.italic) FontStyle.FONT_SLANT_ITALIC else FontStyle.FONT_SLANT_UPRIGHT
+            runCatching {
+                val narrow = Font.Builder(assets, FontHelper.NARROW_FONT_ASSET_PATH)
+                    .setFontVariationSettings("'wght' $coercedWeight, 'wdth' ${FontHelper.NARROW_FONT_WIDTH}")
+                    .setWeight(coercedWeight)
+                    .setSlant(slant)
+                    .build()
+                val builder = Typeface.CustomFallbackBuilder(PlatformFontFamily.Builder(narrow).build())
+                customFallbackFamily(key.customFontPath)?.let(builder::addCustomFallback)
+                builder.setStyle(FontStyle(coercedWeight, slant)).build()
+            }.getOrNull()?.let { return it }
+        }
+        val base = customBaseTypeface(key.customFontPath) ?: Typeface.DEFAULT
+        return Typeface.create(base, coercedWeight, key.italic)
+    }
+}
+
+@Composable
+private fun rememberPreviewFontFamily(
     assets: AssetManager,
     customFontPath: String,
     weight: Int,
     italic: Boolean,
     narrowLatin: Boolean,
-): Typeface {
-    val customFile = customFontPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.canRead() }
-    val coercedWeight = weight.coerceIn(FontStyle.FONT_WEIGHT_MIN, FontStyle.FONT_WEIGHT_MAX)
-    if (narrowLatin) {
-        val slant = if (italic) FontStyle.FONT_SLANT_ITALIC else FontStyle.FONT_SLANT_UPRIGHT
-        runCatching {
-            val narrow = Font.Builder(assets, FontHelper.NARROW_FONT_ASSET_PATH)
-                .setFontVariationSettings("'wght' $coercedWeight, 'wdth' ${FontHelper.NARROW_FONT_WIDTH}")
-                .setWeight(coercedWeight)
-                .setSlant(slant)
-                .build()
-            val builder = Typeface.CustomFallbackBuilder(PlatformFontFamily.Builder(narrow).build())
-            customFile?.let { builder.addCustomFallback(PlatformFontFamily.Builder(Font.Builder(it).build()).build()) }
-            builder.setStyle(FontStyle(coercedWeight, slant)).build()
-        }.getOrNull()?.let { return it }
+): FontFamily {
+    val key = PreviewTypefaceKey(
+        customFontPath = customFontPath,
+        weight = weight,
+        italic = italic,
+        narrowLatin = narrowLatin,
+    )
+    val cached = PreviewTypefaceCache.getOrNull(key)
+    var lastResolved by remember { mutableStateOf(cached ?: FontFamily.Default) }
+    val resolved by produceState(
+        initialValue = cached ?: lastResolved,
+        key1 = key,
+        key2 = assets,
+    ) {
+        val hit = PreviewTypefaceCache.getOrNull(key)
+        if (hit != null) {
+            lastResolved = hit
+            value = hit
+            return@produceState
+        }
+        val built = withContext(ModuleDispatchers.IO) {
+            PreviewTypefaceCache.getOrCreate(key, assets)
+        }
+        lastResolved = built
+        value = built
     }
-    val base = customFile?.let { runCatching { Typeface.createFromFile(it) }.getOrNull() } ?: Typeface.DEFAULT
-    return Typeface.create(base, coercedWeight, italic)
+    return cached ?: resolved
 }

@@ -6,13 +6,14 @@
 
 package com.juren233.hyperlyricsenhanced.root.island
 
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.Optional
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 缓存宿主类的公开方法查找结果，避免热路径反复调用 `Class.getMethods()`。
- * 未找到的方法同样缓存，避免每次重复抛异常。宿主类与 SystemUI 进程同寿命，
+ * 缓存宿主类的公开方法与声明字段查找结果，避免热路径反复调用 `Class.getMethods()` / `getDeclaredField()`。
+ * 未找到的成员同样缓存，避免每次重复抛异常。宿主类与 SystemUI 进程同寿命，
  * 强引用缓存在进程内不会额外泄漏；热重载时清空。
  */
 internal object IslandReflect {
@@ -22,6 +23,8 @@ internal object IslandReflect {
         ConcurrentHashMap<Class<*>, ConcurrentHashMap<String, Optional<Method>>>()
     private val arityMethods =
         ConcurrentHashMap<Class<*>, ConcurrentHashMap<String, Optional<Method>>>()
+    private val declaredFields =
+        ConcurrentHashMap<Class<*>, ConcurrentHashMap<String, Optional<Field>>>()
 
     fun noArgMethod(type: Class<*>, name: String): Method? =
         noArgMethods.getOrPut(type) { ConcurrentHashMap() }
@@ -58,9 +61,28 @@ internal object IslandReflect {
             .orElse(null)
     }
 
+    fun declaredField(type: Class<*>, name: String): Field? =
+        declaredFields.getOrPut(type) { ConcurrentHashMap() }
+            .getOrPut(name) {
+                var current: Class<*>? = type
+                var found: Field? = null
+                while (current != null) {
+                    val field = runCatching { current.getDeclaredField(name) }.getOrNull()
+                    if (field != null) {
+                        field.isAccessible = true
+                        found = field
+                        break
+                    }
+                    current = current.superclass
+                }
+                Optional.ofNullable(found)
+            }
+            .orElse(null)
+
     fun clear() {
         noArgMethods.clear()
         exactMethods.clear()
         arityMethods.clear()
+        declaredFields.clear()
     }
 }

@@ -40,15 +40,17 @@ internal object LrcParserUtils {
         timedLines.sortBy { it.first }
 
         val lines = mutableListOf<LyricsLine>()
+        var nextIndex = 0
         for (i in timedLines.indices) {
             val (startTime, text) = timedLines[i]
 
             if (text.isEmpty()) continue
 
-            val endTime = timedLines
-                .drop(i + 1)
-                .firstOrNull { it.first > startTime }
-                ?.first
+            if (nextIndex <= i) nextIndex = i + 1
+            while (nextIndex < timedLines.size && timedLines[nextIndex].first <= startTime) {
+                nextIndex++
+            }
+            val endTime = timedLines.getOrNull(nextIndex)?.first
                 ?: (startTime + 3000)
 
             val word = LyricsWord(start = startTime, end = endTime, text = text)

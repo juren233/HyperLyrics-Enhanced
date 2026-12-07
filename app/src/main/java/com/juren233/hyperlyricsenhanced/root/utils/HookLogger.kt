@@ -93,6 +93,11 @@ object HookLogger : HyperLogger {
         return logPrefs
     }
 
+    internal fun setLogPrefsForTest(prefs: SharedPreferences?) {
+        logPrefs = prefs
+        logPrefsResolved = prefs != null
+    }
+
     private fun format(tag: String, msg: String): String {
         return "[${tag.trim()}] ${msg.trim()}"
     }

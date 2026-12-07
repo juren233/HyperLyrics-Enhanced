@@ -258,12 +258,20 @@ internal object KugouLyricsParser {
                 matches.asSequence().map { match -> match.toMillis() to text }
             }
         }.toList().sortedBy { it.first }
-        return rows.mapIndexed { index, (begin, text) ->
-            val end = rows.drop(index + 1).firstOrNull { it.first > begin }?.first
+        val lines = ArrayList<LyricsLine>(rows.size)
+        var nextIndex = 0
+        for (index in rows.indices) {
+            val (begin, text) = rows[index]
+            if (nextIndex <= index) nextIndex = index + 1
+            while (nextIndex < rows.size && rows[nextIndex].first <= begin) {
+                nextIndex++
+            }
+            val end = rows.getOrNull(nextIndex)?.first
                 ?: durationMs.takeIf { it > begin }
-                ?: begin + 5_000L
-            LyricsLine(begin, end, listOf(LyricsWord(begin, end, text)))
+                ?: (begin + 5_000L)
+            lines.add(LyricsLine(begin, end, listOf(LyricsWord(begin, end, text))))
         }
+        return lines
     }
 
     private fun parseTranslations(

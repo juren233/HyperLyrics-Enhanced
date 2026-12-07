@@ -95,7 +95,7 @@ class IslandLongLyricCutPixelTest {
         activity.setContent {
             ThemeUtils.MiuixThemeWrapper {
                 CompositionLocalProvider(LocalNowPlayingOverride provides NowPlayingOverride(snapshot())) {
-                    CompositionLocalProvider(LocalIslandLiveSong provides rememberIslandLiveSong()) {
+                    ProvideIslandLivePreview {
                         // 黑底：胶囊外也是黑的，亮的只有文字。
                         Box(Modifier.background(Color.Black)) {
                             content(Modifier.width(140.dp).onGloballyPositioned { bounds = it.boundsInWindow() })

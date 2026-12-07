@@ -29,17 +29,35 @@ internal object MediaCardPreviewArt {
         return image.asAndroidBitmap()
     }
 
-    class Artwork(val cover: Bitmap) {
-        /** 封面占比最高的几种颜色；系统界面的动态流光取主色拿不到时，用第一种代替。 */
-        val rawColors: List<Int> = ColorExtractor.extractThemePalette(cover, 3).rawColors
+    /** 后台提取好的封面配色：供通知中心与超级岛展开态两张预览卡共享。 */
+    class Palette(
+        val rawColors: List<Int>,
+        val coverFlowColor: Int?,
+    )
 
-        /** 「封面色流光」的主色：与系统界面里的取色是同一条代码路径（先缩样再取色）。 */
-        val coverFlowColor: Int? = MediaArtworkSampler.sample(cover)?.let { sample ->
+    @Volatile
+    internal var onPaletteExtractedForTest: (() -> Unit)? = null
+
+    fun extractPalette(cover: Bitmap): Palette {
+        onPaletteExtractedForTest?.invoke()
+        val rawColors = ColorExtractor.extractThemePalette(cover, 3).rawColors
+        val coverFlowColor = MediaArtworkSampler.sample(cover)?.let { sample ->
             try {
                 MediaAmbientFlowPaletteExtractor.extractCoverMainColor(sample)
             } finally {
                 sample.recycle()
             }
         }
+        return Palette(rawColors = rawColors, coverFlowColor = coverFlowColor)
+    }
+
+    class Artwork(val cover: Bitmap) {
+        private val palette = extractPalette(cover)
+
+        /** 封面占比最高的几种颜色；系统界面的动态流光取主色拿不到时，用第一种代替。 */
+        val rawColors: List<Int> get() = palette.rawColors
+
+        /** 「封面色流光」的主色：与系统界面里的取色是同一条代码路径（先缩样再取色）。 */
+        val coverFlowColor: Int? get() = palette.coverFlowColor
     }
 }

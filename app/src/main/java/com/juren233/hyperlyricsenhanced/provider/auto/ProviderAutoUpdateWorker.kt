@@ -7,7 +7,6 @@
 package com.juren233.hyperlyricsenhanced.provider.auto
 
 import android.content.Context
-import android.os.SystemClock
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.juren233.hyperlyricsenhanced.BuildConfig
@@ -15,7 +14,6 @@ import com.juren233.hyperlyricsenhanced.provider.OfficialProviderAcquisitionLog
 import com.juren233.hyperlyricsenhanced.root.RootApplication
 import io.github.libxposed.service.XposedService
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 
 /**
  * 周期后台自动更新插件。Worker 可能把 App 进程从冷启动拉起，此时
@@ -87,18 +85,10 @@ class ProviderAutoUpdateWorker(
 
     private suspend fun awaitXposedService(
         timeoutMs: Long = SERVICE_BIND_TIMEOUT_MS,
-    ): XposedService? {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (RootApplication.xposedService == null) {
-            if (SystemClock.elapsedRealtime() >= deadline) return null
-            delay(SERVICE_POLL_INTERVAL_MS)
-        }
-        return RootApplication.xposedService
-    }
+    ): XposedService? = RootApplication.awaitXposedService(timeoutMs)
 
     companion object {
         const val KEY_FORCE = "force"
         private const val SERVICE_BIND_TIMEOUT_MS = 15_000L
-        private const val SERVICE_POLL_INTERVAL_MS = 250L
     }
 }

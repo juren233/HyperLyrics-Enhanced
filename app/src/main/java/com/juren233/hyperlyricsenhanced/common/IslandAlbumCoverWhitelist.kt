@@ -68,7 +68,10 @@ object IslandAlbumCoverWhitelist {
         supportedPackages: Set<String> = IslandMusicAppCatalog.packageNames,
     ): Boolean {
         val targetPackage = packageName ?: return false
-        return targetPackage in effectiveEnabledPackages(enabledPackages, seenCatalog, supportedPackages)
+        enabledPackages ?: return targetPackage in supportedPackages
+        if (targetPackage in enabledPackages) return true
+        val seen = seenCatalog ?: LEGACY_SEEN_CATALOG_PACKAGES
+        return targetPackage in supportedPackages && targetPackage !in seen
     }
 
     /** 切换一个 App 后要写回的白名单；同时把 [supportedPackages] 记为已见目录一并保存。 */
