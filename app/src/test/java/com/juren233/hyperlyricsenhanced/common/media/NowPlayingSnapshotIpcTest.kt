@@ -32,6 +32,8 @@ class NowPlayingSnapshotIpcTest {
         roma = "tesuto",
         nextLyric = "测试下一句",
         coverKey = "key-1",
+        nextSongTitle = "测试下一首歌名",
+        nextSongArtist = "测试下一首歌手",
     )
 
     private fun cover(width: Int, height: Int, color: Int = Color.RED) =

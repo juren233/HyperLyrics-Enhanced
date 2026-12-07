@@ -63,6 +63,8 @@ data class PreviewSong(
     val hasLogo: Boolean = false,
     val logoColorful: Boolean = false,
     val logo: Bitmap? = null,
+    val nextSongTitle: String = "",
+    val nextSongArtist: String = "",
 ) {
     val isLive: Boolean get() = packageName != null
 }
@@ -86,6 +88,8 @@ object PreviewSongResolver {
             hasLogo = snapshot.hasLogo && snapshot.logo != null,
             logoColorful = snapshot.logoColorful,
             logo = snapshot.logo,
+            nextSongTitle = snapshot.nextSongTitle,
+            nextSongArtist = snapshot.nextSongArtist,
         )
     }
 }

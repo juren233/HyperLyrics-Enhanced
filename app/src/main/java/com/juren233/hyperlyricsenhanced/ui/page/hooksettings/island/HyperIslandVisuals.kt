@@ -619,10 +619,10 @@ private class MiniIsland(
         alpha: Float = 1f,
         weight: FontWeight = FontWeight.Medium,
         againstHole: Boolean = false,
-        lyric: Boolean = false,
+        fixedSize: Boolean = false,
     ) {
         val start = left + TEXT_START_AFTER_COVER
-        text(text, start, holeLeft - start, baseline, size, alpha, weight, alignEnd = againstHole, lyric = lyric)
+        text(text, start, holeLeft - start, baseline, size, alpha, weight, alignEnd = againstHole, fixedSize = fixedSize)
     }
 
     fun rightText(
@@ -632,16 +632,16 @@ private class MiniIsland(
         alpha: Float = 1f,
         weight: FontWeight = FontWeight.Medium,
         progressFraction: Float? = null,
-        lyric: Boolean = false,
+        fixedSize: Boolean = false,
     ) = text(
         text, rightStart, rightEnd - rightStart, baseline, size, alpha, weight,
-        alignEnd = false, progressFraction = progressFraction, lyric = lyric,
+        alignEnd = false, progressFraction = progressFraction, fixedSize = fixedSize,
     )
 
     /**
-     * 放得下时完整显示。放不下时：[lyric]（正在播放的歌词）字号不变，裁在 [start]..[start]+[maxWidth] 里，
-     * 裁断那一端渐隐（靠挖孔排的裁左端，其余裁右端）；歌名、歌手等短信息在真机上岛会随动态长度放宽、整段显示，
-     * 示例文字本就写成放得下的短句，示意图宽度固定，这两种仍按比例缩小字号放下。
+     * 放得下时完整显示。放不下时：[fixedSize]（正在播放的歌词、歌名、歌手）与真机一样字号不变，
+     * 裁在 [start]..[start]+[maxWidth] 里，裁断那一端渐隐（靠挖孔排的裁左端，其余裁右端）；
+     * 示例文字本就写成放得下的短句，仍按比例缩小字号放下。
      */
     private fun text(
         text: String,
@@ -653,9 +653,9 @@ private class MiniIsland(
         weight: FontWeight,
         alignEnd: Boolean,
         progressFraction: Float? = null,
-        lyric: Boolean = false,
+        fixedSize: Boolean = false,
     ) {
-        val fitted = if (lyric) size else fittingSize(text, maxWidth, size, weight)
+        val fitted = if (fixedSize) size else fittingSize(text, maxWidth, size, weight)
         val layout = measureLine(text, fitted, alpha, weight)
         val textWidth = layout.size.width / unit
         val end = start + maxWidth
@@ -669,7 +669,7 @@ private class MiniIsland(
                 drawLine(layout, x, baseline)
             }
         }
-        if (textWidth <= maxWidth || !lyric) {
+        if (textWidth <= maxWidth || !fixedSize) {
             scope.draw()
         } else {
             fadedAt(
@@ -963,9 +963,9 @@ internal fun LyricModeSchematic(
         cover()
         when (mode) {
             RootConstants.HOOK_LYRIC_MODE_SINGLE_SIDE -> {
-                leftText(title, UPPER_BASELINE, weight = FontWeight.SemiBold)
-                leftText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
-                rightText(lyric, progressFraction = WORD_SYNC_MID_FRACTION, lyric = live != null)
+                leftText(title, UPPER_BASELINE, weight = FontWeight.SemiBold, fixedSize = live != null)
+                leftText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA, fixedSize = live != null)
+                rightText(lyric, progressFraction = WORD_SYNC_MID_FRACTION, fixedSize = live != null)
             }
             RootConstants.HOOK_LYRIC_MODE_FULL_ISLAND -> continuousLyric(longLyric)
             else -> separatedLyric(splitLeft, splitRight)
@@ -1511,8 +1511,8 @@ internal fun PureMusicModeSchematic(
             RootConstants.ISLAND_PURE_MUSIC_MODE_KEEP -> {
                 capsule(PURE_MUSIC_WIDE_ISLAND_WIDTH)
                 cover()
-                leftText(title, UPPER_BASELINE, weight = FontWeight.SemiBold)
-                leftText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
+                leftText(title, UPPER_BASELINE, weight = FontWeight.SemiBold, fixedSize = live != null)
+                leftText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA, fixedSize = live != null)
                 rightText(placeholder)
             }
             RootConstants.ISLAND_PURE_MUSIC_MODE_SYSTEM_COMPACT -> {
@@ -1523,8 +1523,8 @@ internal fun PureMusicModeSchematic(
             else -> {
                 capsule(COMPACT_ISLAND_WIDTH)
                 cover()
-                rightText(title, UPPER_BASELINE, weight = FontWeight.SemiBold)
-                rightText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
+                rightText(title, UPPER_BASELINE, weight = FontWeight.SemiBold, fixedSize = live != null)
+                rightText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA, fixedSize = live != null)
             }
         }
     }
@@ -1535,28 +1535,36 @@ internal fun NextSongPreviewSchematic(
     style: Int,
     modifier: Modifier = Modifier,
 ) {
-    // 下一首歌名、歌手要到切歌时才知道，一直画示例；当前这句和封面跟着当前播放走。
+    // 当前这句、封面跟着当前播放走；下一首歌名、歌手用岛上同一个查询拿到的真实下一首，
+    // 播放器不支持或查不到时画示例。
     val live = LocalIslandLiveSong.current
+    val liveNext = live?.takeIf { it.nextSongTitle.isNotBlank() || it.nextSongArtist.isNotBlank() }
     val lyric = live?.lyric ?: stringResource(R.string.sample_island_lyric)
     val liveStart = remember(live?.lyric) { live?.lyric?.let { splitAcrossHole(it).first } }
     val lyricStart = liveStart ?: stringResource(R.string.sample_island_lyric_start)
     val label = stringResource(R.string.sample_island_next_song_label)
-    val nextTitle = stringResource(R.string.sample_island_next_song_title)
-    val nextArtist = stringResource(R.string.sample_island_next_song_artist)
+    val nextTitle = liveNext?.nextSongTitle ?: stringResource(R.string.sample_island_next_song_title)
+    val nextArtist = liveNext?.nextSongArtist ?: stringResource(R.string.sample_island_next_song_artist)
+    // 与真机一致：歌名或歌手缺一个时只写有的那个，不留孤零零的「-」。
+    val nextSongInfo = when {
+        nextTitle.isBlank() -> nextArtist
+        nextArtist.isBlank() -> nextTitle
+        else -> "$nextTitle-$nextArtist"
+    }
     MiniIslandCanvas(modifier, NEXT_SONG_ISLAND_WIDTH) {
         capsule(NEXT_SONG_ISLAND_WIDTH)
         cover()
         when (style) {
-            RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_NONE -> rightText(lyric, lyric = live != null)
+            RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_NONE -> rightText(lyric, fixedSize = live != null)
             RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL -> {
                 leftText(label)
-                rightText(nextTitle, UPPER_BASELINE, weight = FontWeight.SemiBold)
-                rightText(nextArtist, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
+                rightText(nextTitle, UPPER_BASELINE, weight = FontWeight.SemiBold, fixedSize = liveNext != null)
+                rightText(nextArtist, LOWER_BASELINE, secondSize, DIMMED_ALPHA, fixedSize = liveNext != null)
             }
             else -> {
                 // 默认权重：「歌名-歌手」在上，「下一首」在下。
-                leftText(lyricStart, lyric = live != null)
-                rightText("$nextTitle-$nextArtist", UPPER_BASELINE)
+                leftText(lyricStart, fixedSize = live != null)
+                rightText(nextSongInfo, UPPER_BASELINE, fixedSize = liveNext != null)
                 rightText(label, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
             }
         }

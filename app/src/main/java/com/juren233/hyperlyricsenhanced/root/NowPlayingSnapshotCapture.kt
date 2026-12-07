@@ -43,6 +43,18 @@ internal object NowPlayingSnapshotCapture {
         val logoKey = packageName + "\u0001" + (
             logoBitmap?.let { "${logo.source}\u0001${logo.colorful}\u0001${System.identityHashCode(it)}" } ?: "none"
             )
+        // 与岛上「下首歌曲信息预览」同一个查询：歌词侧歌名只在歌词来自同一个播放器时才可信。
+        val lyricSong = song?.takeIf { LyriconDataBridge.currentLyricPackageName == packageName }
+        val nextSong = runCatching {
+            MediaMetadataHelper.getNextMediaLookup(
+                context = context,
+                packageName = packageName,
+                current = media,
+                lyricTitle = lyricSong?.name,
+                lyricArtist = lyricSong?.artist,
+            ).mediaInfo
+        }.onFailure { HookLogger.w(TAG, "下一首歌曲信息读取失败: pkg=$packageName", it) }
+            .getOrNull()
         val snapshot = NowPlayingSnapshot(
             packageName = packageName,
             isPlaying = isPlaying,
@@ -56,6 +68,8 @@ internal object NowPlayingSnapshotCapture {
             logoKey = logoKey,
             hasLogo = logoBitmap != null,
             logoColorful = logo?.colorful == true,
+            nextSongTitle = nextSong?.title.clean(),
+            nextSongArtist = nextSong?.artist.clean(),
         )
         return NowPlayingCapture(snapshot, cover, logoBitmap)
     }

@@ -36,6 +36,9 @@ data class NowPlayingSnapshot(
     val hasLogo: Boolean = false,
     val logoColorful: Boolean = false,
     val logo: Bitmap? = null,
+    /** 下一首的歌名、歌手：与岛上「下首歌曲信息预览」同一个查询；播放器不支持或查不到时为空。 */
+    val nextSongTitle: String = "",
+    val nextSongArtist: String = "",
 )
 
 /**
@@ -84,6 +87,8 @@ object NowPlayingSnapshotIpc {
     private const val KEY_HAS_LOGO = "has_logo"
     private const val KEY_LOGO_COLORFUL = "logo_colorful"
     private const val KEY_LOGO_PNG = "logo_png"
+    private const val KEY_NEXT_SONG_TITLE = "next_song_title"
+    private const val KEY_NEXT_SONG_ARTIST = "next_song_artist"
     const val RESULT_SNAPSHOT = 1
     private const val COVER_JPEG_QUALITY = 90
     internal const val COVER_MAX_SIDE = 256
@@ -193,6 +198,8 @@ object NowPlayingSnapshotIpc {
         putBoolean(KEY_HAS_LOGO, snapshot.hasLogo)
         putBoolean(KEY_LOGO_COLORFUL, snapshot.logoColorful)
         if (logoPng != null) putByteArray(KEY_LOGO_PNG, logoPng)
+        putString(KEY_NEXT_SONG_TITLE, snapshot.nextSongTitle)
+        putString(KEY_NEXT_SONG_ARTIST, snapshot.nextSongArtist)
     }
 
     /** 没有播放器时为 null；封面、logo 没随这次推送传来时 [NowPlayingSnapshot.cover]、[NowPlayingSnapshot.logo] 为 null。 */
@@ -219,6 +226,8 @@ object NowPlayingSnapshotIpc {
             hasLogo = bundle.getBoolean(KEY_HAS_LOGO),
             logoColorful = bundle.getBoolean(KEY_LOGO_COLORFUL),
             logo = logo,
+            nextSongTitle = bundle.getString(KEY_NEXT_SONG_TITLE).orEmpty(),
+            nextSongArtist = bundle.getString(KEY_NEXT_SONG_ARTIST).orEmpty(),
         )
     }
 

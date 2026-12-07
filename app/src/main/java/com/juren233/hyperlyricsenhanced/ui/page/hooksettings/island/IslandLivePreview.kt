@@ -39,6 +39,9 @@ internal class IslandLiveSong(
     val logo: ImageBitmap?,
     val logoColorful: Boolean,
     val appIcon: ImageBitmap?,
+    /** 下一首的歌名、歌手；播放器不支持或查不到时为空，示意图画示例。 */
+    val nextSongTitle: String = "",
+    val nextSongArtist: String = "",
 )
 
 internal val LocalIslandLiveSong = compositionLocalOf<IslandLiveSong?> { null }
@@ -79,6 +82,8 @@ internal fun rememberIslandLiveSong(): IslandLiveSong? {
             logo = logoImage,
             logoColorful = song.logoColorful,
             appIcon = appIcon,
+            nextSongTitle = song.nextSongTitle,
+            nextSongArtist = song.nextSongArtist,
         )
     }
 }
