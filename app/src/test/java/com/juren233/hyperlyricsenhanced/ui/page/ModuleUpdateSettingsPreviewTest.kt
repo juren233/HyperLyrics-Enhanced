@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
 import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
 import com.juren233.hyperlyricsenhanced.ui.component.CustomUpdateIntervalDialog
 import com.juren233.hyperlyricsenhanced.ui.component.SimpleDialog
@@ -30,10 +31,10 @@ import com.juren233.hyperlyricsenhanced.update.ModuleUpdateManualCheck
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdatePrefs
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateProgress
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdater
+import org.junit.After
+import org.junit.Assert.assertNull
 import org.junit.Assume.assumeTrue
-import org.junit.FixMethodOrder
 import org.junit.Test
-import org.junit.runners.MethodSorters
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -55,11 +56,15 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37], qualifiers = "zh-rCN-w393dp-h852dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-// 弹窗那组要先跑：先画过设置项再画弹窗时，Robolectric 里弹窗不会显示出来。
-@FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class ModuleUpdateSettingsPreviewTest {
 
     private val out = File("build/module-update-preview").apply { mkdirs() }
+
+    /** 每个用例结束时 Compose 主线程调度器里不能留任务，否则后面别的测试类改状态不再重组。 */
+    @After
+    fun composeMainDispatcherHasNoPendingWork() {
+        assertNull("Compose 主线程调度器还有没跑的任务", ComposeMainDispatcher.pendingWork())
+    }
 
     private fun render(
         name: String,
@@ -112,7 +117,7 @@ class ModuleUpdateSettingsPreviewTest {
         }
         val suffix = if (themeMode == 2) "dark" else "light"
         File(out, "$name-$suffix.png").outputStream().use { result.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        controller.pause().stop().destroy()
+        ComposeMainDispatcher.closeActivity(controller)
     }
 
     private fun bothThemes(block: (Int) -> Unit) {
