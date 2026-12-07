@@ -36,9 +36,22 @@ internal class DefiningClassLoaderTracker(private val className: String) {
         runCatching { loader.loadClass(className) }.getOrNull()
     }
 
-    fun snapshot(): List<ClassLoader> = synchronized(loaders) { loaders.toList() }
+    fun snapshot(): List<ClassLoader> = synchronized(loaders) { copyLiveKeys(loaders) }
 
     fun clear() {
         synchronized(loaders) { loaders.clear() }
+    }
+
+    internal companion object {
+        /**
+         * 逐个取出弱引用集合里还活着的元素。不用 [toList]：它先看 size，只有一个元素时直接 `iterator().next()`，
+         * 而弱引用的 key 可能在两步之间被回收，迭代器跳过它后 `next()` 抛 [NoSuchElementException]。
+         */
+        fun <T> copyLiveKeys(keys: Collection<T>): List<T> {
+            val out = ArrayList<T>()
+            val iterator = keys.iterator()
+            while (iterator.hasNext()) out += iterator.next()
+            return out
+        }
     }
 }
