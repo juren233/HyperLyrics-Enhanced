@@ -526,7 +526,6 @@ private const val TEXT_HOLE_GAP = 0.8f
 /** 挖孔右侧文字与挖孔的间距；全岛长句在挖孔左侧收尾时用同样的间距，两边对称。 */
 private const val TEXT_AFTER_HOLE_GAP = 2.4f
 private const val LYRIC_TEXT_SIZE = 6.4f
-private const val SECOND_TEXT_SIZE = 5.6f
 /** 单行文字与两行文字的基线（岛内单位）。 */
 private const val SINGLE_BASELINE = 15.4f
 private const val UPPER_BASELINE = 11.5f
@@ -539,6 +538,16 @@ private const val FULL_ISLAND_PROGRESS_AFTER_HOLE = 8f
 private const val FULL_ISLAND_FADE_WIDTH = 12f
 /** 对半分离的两半：外侧裁断处这么宽的一段渐隐；右半句往左多移一点，做出正在滚出挖孔的样子。 */
 private const val SPLIT_FADE_WIDTH = 9f
+/**
+ * 歌词放不下时：字号不变，在裁断那一端渐隐。真机歌词是定字号的滚动文字（LyricLineView 横向渐隐边），
+ * 静止时就是裁断加渐隐；宽度与对半分离一致。
+ */
+private const val TEXT_CUT_FADE_WIDTH = SPLIT_FADE_WIDTH
+/** 「右侧」下一句跟在当前句后面的间距：与真机 SpaceGateRightPreviewGeometry 同一算法（字号的 0.65 倍，最多右半边的 15%）。 */
+private const val RIGHT_PREVIEW_GAP_PER_SIZE = 0.65f
+private const val RIGHT_PREVIEW_GAP_MAX_FRACTION = 0.15f
+/** 「右侧」长句滚到末尾时，句末停在左槽的这个位置（真机 SpaceGateRightPreviewGeometry.anchor）。 */
+private const val RIGHT_PREVIEW_ANCHOR_FRACTION = 0.85f
 private const val SPLIT_RIGHT_SCROLL_OFFSET = 8f
 private const val WORD_SYNC_MID_FRACTION = 0.5f
 private const val DOT_RADIUS = 2f
@@ -564,7 +573,10 @@ private class MiniIsland(
     private val measurer: TextMeasurer,
     val width: Float,
     private val liveCover: ImageBitmap?,
+    secondLineRatio: Float,
 ) {
+    /** 第二行文字字号：与真机相同，是主句字号乘「多行模式下文字大小比例」。 */
+    val secondSize = LYRIC_TEXT_SIZE * secondLineRatio
     private val unit = scope.size.height / ISLAND_HEIGHT
     private var left = 0f
     private var shownWidth = width
@@ -607,9 +619,10 @@ private class MiniIsland(
         alpha: Float = 1f,
         weight: FontWeight = FontWeight.Medium,
         againstHole: Boolean = false,
+        lyric: Boolean = false,
     ) {
         val start = left + TEXT_START_AFTER_COVER
-        text(text, start, holeLeft - start, baseline, size, alpha, weight, alignEnd = againstHole)
+        text(text, start, holeLeft - start, baseline, size, alpha, weight, alignEnd = againstHole, lyric = lyric)
     }
 
     fun rightText(
@@ -619,9 +632,17 @@ private class MiniIsland(
         alpha: Float = 1f,
         weight: FontWeight = FontWeight.Medium,
         progressFraction: Float? = null,
-    ) = text(text, rightStart, rightEnd - rightStart, baseline, size, alpha, weight, alignEnd = false, progressFraction = progressFraction)
+        lyric: Boolean = false,
+    ) = text(
+        text, rightStart, rightEnd - rightStart, baseline, size, alpha, weight,
+        alignEnd = false, progressFraction = progressFraction, lyric = lyric,
+    )
 
-    /** 放不下时缩小字号，保证不压到挖孔与胶囊边缘。 */
+    /**
+     * 放得下时完整显示。放不下时：[lyric]（正在播放的歌词）字号不变，裁在 [start]..[start]+[maxWidth] 里，
+     * 裁断那一端渐隐（靠挖孔排的裁左端，其余裁右端）；歌名、歌手等短信息在真机上岛会随动态长度放宽、整段显示，
+     * 示例文字本就写成放得下的短句，示意图宽度固定，这两种仍按比例缩小字号放下。
+     */
     private fun text(
         text: String,
         start: Float,
@@ -632,15 +653,88 @@ private class MiniIsland(
         weight: FontWeight,
         alignEnd: Boolean,
         progressFraction: Float? = null,
-    ) = with(scope) {
-        val fittedSize = fittingSize(text, maxWidth, size, weight)
-        val layout = measureLine(text, fittedSize, alpha, weight)
+        lyric: Boolean = false,
+    ) {
+        val fitted = if (lyric) size else fittingSize(text, maxWidth, size, weight)
+        val layout = measureLine(text, fitted, alpha, weight)
         val textWidth = layout.size.width / unit
-        val x = if (alignEnd) start + maxWidth - textWidth else start
-        if (progressFraction != null) {
-            drawWordSynced(text, x, baseline, x + textWidth * progressFraction, fittedSize, weight)
+        val end = start + maxWidth
+        val x = if (alignEnd) end - textWidth else start
+        val draw: DrawScope.() -> Unit = {
+            if (progressFraction != null) {
+                val shownLeft = maxOf(x, start)
+                val shownRight = minOf(x + textWidth, end)
+                drawWordSynced(text, x, baseline, shownLeft + (shownRight - shownLeft) * progressFraction, fitted, weight)
+            } else {
+                drawLine(layout, x, baseline)
+            }
+        }
+        if (textWidth <= maxWidth || !lyric) {
+            scope.draw()
         } else {
-            drawLine(layout, x, baseline)
+            fadedAt(
+                start,
+                end,
+                leftFade = if (alignEnd) TEXT_CUT_FADE_WIDTH else 0f,
+                rightFade = if (alignEnd) 0f else TEXT_CUT_FADE_WIDTH,
+                draw = draw,
+            )
+        }
+    }
+
+    /**
+     * 一行连续的文字带，排法与全岛滚动相同、字号固定：放得进挖孔左侧时靠左排完；放不下时前半段贴着挖孔收尾，
+     * 其余绕过挖孔接着排，超出右端时裁断并渐隐。
+     */
+    fun stripLine(
+        text: String,
+        baseline: Float,
+        size: Float = LYRIC_TEXT_SIZE,
+        alpha: Float = 1f,
+    ) = with(scope) {
+        val start = left + TEXT_START_AFTER_COVER
+        val headEnd = this@MiniIsland.center - PUNCH_HOLE_RADIUS - TEXT_AFTER_HOLE_GAP
+        val (head, tail) = if (widthOf(text, size) <= headEnd - start) {
+            text to ""
+        } else {
+            headFitting(text, headEnd - start, size).let { it to text.substring(it.length).trimStart() }
+        }
+        val headLayout = measureLine(head, size, alpha)
+        val headWidth = headLayout.size.width / unit
+        // 整句在挖孔左侧放得下时靠左排；跨过挖孔时前半段贴着挖孔收尾，和右侧连成一条文字带。
+        drawLine(headLayout, if (tail.isEmpty()) start else headEnd - headWidth, baseline)
+        if (tail.isEmpty()) return@with
+        val tailOverflows = rightStart + widthOf(tail, size) > rightEnd
+        fadedAt(rightStart, rightEnd, rightFade = if (tailOverflows) TEXT_CUT_FADE_WIDTH else 0f) {
+            drawLine(measureLine(tail, size, alpha), rightStart, baseline)
+        }
+    }
+
+    /**
+     * 「右侧」：下一句跟在当前句后面，与真机 SpaceGateRightPreviewGeometry 一致。当前句在挖孔左侧放得下时靠左排，
+     * 下一句起点取「当前句末端 + 间距」与「挖孔右侧 + 间距」中较靠右的一个；放不下时当前句会滚到末尾停在左侧
+     * 85% 处（真机 anchor），这里冻结在这一帧：当前句末尾停在那里、开头在封面一侧裁断渐隐，下一句从挖孔右侧开始。
+     * 下一句超出右端时裁断并渐隐。字号都固定。
+     */
+    fun currentWithNextOnRight(current: String, next: String) = with(scope) {
+        val start = left + TEXT_START_AFTER_COVER
+        val slot = holeLeft - start
+        val currentLayout = measureLine(current, LYRIC_TEXT_SIZE, 1f)
+        val currentWidth = currentLayout.size.width / unit
+        val gap = minOf(LYRIC_TEXT_SIZE * RIGHT_PREVIEW_GAP_PER_SIZE, (rightEnd - holeRight) * RIGHT_PREVIEW_GAP_MAX_FRACTION)
+        val nextStart = if (currentWidth <= slot) {
+            drawLine(currentLayout, start, SINGLE_BASELINE)
+            maxOf(start + currentWidth + gap, holeRight + gap)
+        } else {
+            val anchor = start + slot * RIGHT_PREVIEW_ANCHOR_FRACTION
+            fadedAt(start, holeLeft, leftFade = TEXT_CUT_FADE_WIDTH) {
+                drawLine(currentLayout, anchor - currentWidth, SINGLE_BASELINE)
+            }
+            holeRight + gap
+        }
+        val nextOverflows = nextStart + widthOf(next, LYRIC_TEXT_SIZE) > rightEnd
+        fadedAt(holeRight, rightEnd, rightFade = if (nextOverflows) TEXT_CUT_FADE_WIDTH else 0f) {
+            drawLine(measureLine(next, LYRIC_TEXT_SIZE, DIMMED_ALPHA), nextStart, SINGLE_BASELINE)
         }
     }
 
@@ -753,8 +847,8 @@ private class MiniIsland(
         if (' ' in text) text.indices.filter { text[it] == ' ' } else (1 until text.length).toList()
 
     /** [text] 开头在 [maxWidth] 里放得下的最长一段。 */
-    private fun headFitting(text: String, maxWidth: Float): String {
-        val cut = breakPoints(text).lastOrNull { widthOf(text.substring(0, it), LYRIC_TEXT_SIZE) <= maxWidth }
+    private fun headFitting(text: String, maxWidth: Float, size: Float = LYRIC_TEXT_SIZE): String {
+        val cut = breakPoints(text).lastOrNull { widthOf(text.substring(0, it), size) <= maxWidth }
         return text.substring(0, cut ?: 1)
     }
 
@@ -833,6 +927,7 @@ private fun MiniIslandCanvas(
 ) {
     val measurer = rememberTextMeasurer()
     val liveCover = LocalIslandLiveSong.current?.cover
+    val secondLineRatio = LocalIslandSecondLineRatio.current
     Canvas(
         modifier = modifier
             .padding(horizontal = 2.dp)
@@ -840,7 +935,7 @@ private fun MiniIslandCanvas(
             .fillMaxWidth()
             .aspectRatio(width / ISLAND_HEIGHT),
     ) {
-        MiniIsland(this, measurer, width, liveCover).draw()
+        MiniIsland(this, measurer, width, liveCover, secondLineRatio).draw()
     }
 }
 
@@ -869,8 +964,8 @@ internal fun LyricModeSchematic(
         when (mode) {
             RootConstants.HOOK_LYRIC_MODE_SINGLE_SIDE -> {
                 leftText(title, UPPER_BASELINE, weight = FontWeight.SemiBold)
-                leftText(artist, LOWER_BASELINE, SECOND_TEXT_SIZE, DIMMED_ALPHA)
-                rightText(lyric, progressFraction = WORD_SYNC_MID_FRACTION)
+                leftText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
+                rightText(lyric, progressFraction = WORD_SYNC_MID_FRACTION, lyric = live != null)
             }
             RootConstants.HOOK_LYRIC_MODE_FULL_ISLAND -> continuousLyric(longLyric)
             else -> separatedLyric(splitLeft, splitRight)
@@ -1343,27 +1438,34 @@ internal fun NextLyricPositionSchematic(
     position: Int,
     modifier: Modifier = Modifier,
 ) {
-    // 正在播放且有下一句时画当前这句和下一句；没有下一句时两种位置看不出区别，仍画示例。
+    // 正在播放且有下一句时画当前这句和下一句：字号固定，放不下的裁断并渐隐；「第二行」两行都按全岛的连续文字带排，
+    // 「右侧」下一句跟在当前句后面。没有下一句时两种位置看不出区别，仍画示例（专门写成放得下的短句）。
     val live = LocalIslandLiveSong.current?.takeIf { it.lyric.isNotBlank() && it.nextLyric.isNotBlank() }
-    val currentSplit = remember(live?.lyric) { live?.lyric?.let(::splitAcrossHole) }
-    val nextSplit = remember(live?.nextLyric) { live?.nextLyric?.let(::splitAcrossHole) }
-    val start = currentSplit?.first ?: stringResource(R.string.sample_island_next_line_second_upper_left)
-    val end = currentSplit?.second ?: stringResource(R.string.sample_island_next_line_second_upper_right)
-    val nextStart = nextSplit?.first ?: stringResource(R.string.sample_island_next_line_second_lower_left)
-    val nextEnd = nextSplit?.second ?: stringResource(R.string.sample_island_next_line_second_lower_right)
-    val rightCur = live?.lyric ?: stringResource(R.string.sample_island_next_line_right_cur)
-    val rightNext = live?.nextLyric ?: stringResource(R.string.sample_island_next_line_right_next)
+    val start = stringResource(R.string.sample_island_next_line_second_upper_left)
+    val end = stringResource(R.string.sample_island_next_line_second_upper_right)
+    val nextStart = stringResource(R.string.sample_island_next_line_second_lower_left)
+    val nextEnd = stringResource(R.string.sample_island_next_line_second_lower_right)
+    val rightCur = stringResource(R.string.sample_island_next_line_right_cur)
+    val rightNext = stringResource(R.string.sample_island_next_line_right_next)
     MiniIslandCanvas(modifier, NEXT_LINE_ISLAND_WIDTH) {
         capsule(NEXT_LINE_ISLAND_WIDTH)
         cover()
-        if (position == IslandNextLineMode.SECOND_LINE) {
-            leftText(start, UPPER_BASELINE, againstHole = true)
-            rightText(end, UPPER_BASELINE)
-            leftText(nextStart, LOWER_BASELINE, SECOND_TEXT_SIZE, DIMMED_ALPHA, againstHole = true)
-            rightText(nextEnd, LOWER_BASELINE, SECOND_TEXT_SIZE, DIMMED_ALPHA)
-        } else {
-            leftText(rightCur)
-            rightText(rightNext, alpha = DIMMED_ALPHA)
+        when {
+            live != null && position == IslandNextLineMode.SECOND_LINE -> {
+                stripLine(live.lyric, UPPER_BASELINE)
+                stripLine(live.nextLyric, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
+            }
+            live != null -> currentWithNextOnRight(live.lyric, live.nextLyric)
+            position == IslandNextLineMode.SECOND_LINE -> {
+                leftText(start, UPPER_BASELINE, againstHole = true)
+                rightText(end, UPPER_BASELINE)
+                leftText(nextStart, LOWER_BASELINE, secondSize, DIMMED_ALPHA, againstHole = true)
+                rightText(nextEnd, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
+            }
+            else -> {
+                leftText(rightCur)
+                rightText(rightNext, alpha = DIMMED_ALPHA)
+            }
         }
     }
 }
@@ -1410,7 +1512,7 @@ internal fun PureMusicModeSchematic(
                 capsule(PURE_MUSIC_WIDE_ISLAND_WIDTH)
                 cover()
                 leftText(title, UPPER_BASELINE, weight = FontWeight.SemiBold)
-                leftText(artist, LOWER_BASELINE, SECOND_TEXT_SIZE, DIMMED_ALPHA)
+                leftText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
                 rightText(placeholder)
             }
             RootConstants.ISLAND_PURE_MUSIC_MODE_SYSTEM_COMPACT -> {
@@ -1422,7 +1524,7 @@ internal fun PureMusicModeSchematic(
                 capsule(COMPACT_ISLAND_WIDTH)
                 cover()
                 rightText(title, UPPER_BASELINE, weight = FontWeight.SemiBold)
-                rightText(artist, LOWER_BASELINE, SECOND_TEXT_SIZE, DIMMED_ALPHA)
+                rightText(artist, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
             }
         }
     }
@@ -1445,17 +1547,17 @@ internal fun NextSongPreviewSchematic(
         capsule(NEXT_SONG_ISLAND_WIDTH)
         cover()
         when (style) {
-            RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_NONE -> rightText(lyric)
+            RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_NONE -> rightText(lyric, lyric = live != null)
             RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL -> {
                 leftText(label)
                 rightText(nextTitle, UPPER_BASELINE, weight = FontWeight.SemiBold)
-                rightText(nextArtist, LOWER_BASELINE, SECOND_TEXT_SIZE, DIMMED_ALPHA)
+                rightText(nextArtist, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
             }
             else -> {
                 // 默认权重：「歌名-歌手」在上，「下一首」在下。
-                leftText(lyricStart)
+                leftText(lyricStart, lyric = live != null)
                 rightText("$nextTitle-$nextArtist", UPPER_BASELINE)
-                rightText(label, LOWER_BASELINE, SECOND_TEXT_SIZE, DIMMED_ALPHA)
+                rightText(label, LOWER_BASELINE, secondSize, DIMMED_ALPHA)
             }
         }
     }

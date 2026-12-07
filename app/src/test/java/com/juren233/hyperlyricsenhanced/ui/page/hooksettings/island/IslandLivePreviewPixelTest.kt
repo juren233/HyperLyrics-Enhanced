@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.unit.dp
+import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
@@ -29,21 +30,23 @@ import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.LocalNowPlayingOverride
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.NowPlayingOverride
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
+import java.time.Duration
+import kotlin.math.abs
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import java.time.Duration
-import kotlin.math.abs
 
 /**
  * 「超级岛歌词」工作台的小岛示意图跟着当前播放走：封面位画当前封面，「应用图标」画当前播放器图标，
@@ -185,6 +188,8 @@ class IslandLivePreviewPixelTest {
 
     @Test
     fun nothingPlayingKeepsTheSampleContent() {
+        // 示例歌名、歌词是字符串资源，要带 -PhleTestResources 才读得到（CI 带着跑）；本地不带时跳过。
+        assumeTrue(runCatching { RuntimeEnvironment.getApplication().getString(R.string.sample_island_song_title) }.isSuccess)
         val shot = render(nowPlaying = null)
 
         val sampleSky = IslandSampleCover.Primary.toArgb()

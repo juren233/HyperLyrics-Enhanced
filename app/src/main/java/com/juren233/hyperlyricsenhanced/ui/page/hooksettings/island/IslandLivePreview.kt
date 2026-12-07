@@ -1,6 +1,7 @@
 /* Copyright 2026 juren233 */
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island
 
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -11,6 +12,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.scale
+import com.juren233.hyperlyricsenhanced.common.FloatPreferences
+import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.utils.CoverColorHelper
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.PreviewSong
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.rememberAppIcon
@@ -39,6 +42,13 @@ internal class IslandLiveSong(
 )
 
 internal val LocalIslandLiveSong = compositionLocalOf<IslandLiveSong?> { null }
+
+/** 「文字样式」里的「多行模式下文字大小比例」：示意图第二行字号按它缩放，与真机岛上第二行同一来源。 */
+internal val LocalIslandSecondLineRatio = compositionLocalOf { RootConstants.DEFAULT_HOOK_TEXT_SIZE_RATIO }
+
+/** 读「多行模式下文字大小比例」，与真机岛上（LyricStyleHelper）同一个键、同一个默认值。 */
+internal fun readIslandSecondLineRatio(prefs: SharedPreferences): Float =
+    FloatPreferences.read(prefs, RootConstants.KEY_HOOK_TEXT_SIZE_RATIO, RootConstants.DEFAULT_HOOK_TEXT_SIZE_RATIO)
 
 /** 只用来判断有没有在播放：示意图的示例文字各自取自字符串资源。 */
 private val NoSample = PreviewSong(title = "", artist = "", lyric = "")

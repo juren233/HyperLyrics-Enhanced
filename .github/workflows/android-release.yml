@@ -153,7 +153,7 @@ jobs:
             if ./gradlew --no-daemon --max-workers=4 :app:testDebugUnitTest --rerun \
                 --tests 'com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchersUsageTest' \
                 --tests 'com.juren233.hyperlyricsenhanced.online.cache.OnlineLyricCacheIpcTest' \
-                --build-cache -PciVersionName="$FULL_NAME"; then
+                --build-cache -PhleTestResources -PciVersionName="$FULL_NAME"; then
               exit 0
             fi
             if [[ "$attempt" -lt 5 ]]; then
@@ -185,8 +185,9 @@ jobs:
             tasks+=(:app:lintRelease)
           fi
 
+          # 单测加载 Android 资源，界面和预览测试在 CI 上实际执行。
           ./gradlew --no-daemon --max-workers=4 "${tasks[@]}" \
-            --build-cache -PciVersionName="$FULL_NAME"
+            --build-cache -PhleTestResources -PciVersionName="$FULL_NAME"
 
       - name: 安装 Python Setup Python
         uses: actions/setup-python@v6

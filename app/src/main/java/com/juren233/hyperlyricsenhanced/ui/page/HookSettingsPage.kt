@@ -12,6 +12,8 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +34,8 @@ import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.HyperIslandWorkspaceState
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.HyperIslandWorkspaceTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.LocalIslandLiveSong
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.LocalIslandSecondLineRatio
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.readIslandSecondLineRatio
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandComponentsTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandLayoutTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandLyricsTab
@@ -100,9 +104,17 @@ fun HookSettingsPage() {
         }
         // 各标签的小岛示意图在有歌播放时画当前这首（封面、歌词、播放器图标与 logo、封面取色）。
         val liveSong = rememberIslandLiveSong()
+        // 第二行字号比例在「文字样式」子页里改，回到这里时随偏好变化刷新。
+        val secondLineRatio by remember(state) {
+            derivedStateOf {
+                state.prefsRevision
+                readIslandSecondLineRatio(state.prefs)
+            }
+        }
         CompositionLocalProvider(
             LocalPageBlurBackdrop provides backdrop,
             LocalIslandLiveSong provides liveSong,
+            LocalIslandSecondLineRatio provides secondLineRatio,
         ) {
             Box(
                 modifier = Modifier

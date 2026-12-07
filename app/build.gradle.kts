@@ -48,7 +48,7 @@ android {
         applicationId = "com.juren233.hyperlyricsenhanced"
         minSdk = 33
         targetSdk = 37
-        versionCode = 250168
+        versionCode = 250169
         versionName = ciVersionName ?: "8.5.0-canary"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -138,7 +138,7 @@ android {
     }
 
     testOptions {
-        // 只在本地渲染界面预览时打开（-PhleTestResources），平时的单测和 CI 不受影响。
+        // 带 -PhleTestResources 时打开：CI 的单测都带它跑；本地不带时，依赖资源的测试自动跳过。
         unitTests.isIncludeAndroidResources = providers.gradleProperty("hleTestResources").isPresent
         unitTests.all {
             // Robolectric 在 JDK 17+ 上经 jdk.internal.access.SharedSecrets 读写 FileDescriptor 内部字段，
