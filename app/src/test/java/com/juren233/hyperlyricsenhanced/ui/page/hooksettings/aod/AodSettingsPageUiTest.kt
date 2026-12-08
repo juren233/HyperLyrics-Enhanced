@@ -7,6 +7,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -14,7 +23,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
@@ -22,13 +34,16 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
+import com.juren233.hyperlyricsenhanced.ui.component.TOP_BAR_BOTTOM_CONTENT_TEST_TAG
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Navigator
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.LocalNowPlayingOverride
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.NowPlayingOverride
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
+import kotlin.math.abs
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -227,5 +242,121 @@ class AodSettingsPageUiTest {
         assertEquals(1, previewCount("星が降る夜に"))
         assertEquals(1, previewCount("君の名前を呼んだ"))
         assertEquals(1, previewCount("星降る夜", substring = true))
+    }
+
+    private fun ancestors(node: SemanticsNode) = generateSequence(node.parent) { it.parent }
+
+    private fun scrollAxisValue(tab: AodSettingsTab): Float =
+        compose.onNodeWithTag(aodTabListTestTag(tab))
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.VerticalScrollAxisRange]
+            .value()
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w393dp-h560dp-xxhdpi")
+    fun `tabs remember independent scroll positions and preview stays fixed in top bar`() {
+        // 展开歌词页子项，让内容明显超过一屏，能完整滚出顶栏并验证独立滚动。
+        prefs.edit(commit = true) {
+            putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_TRANSLATION_DISPLAY,
+                RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_TRANSLATION,
+            )
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_SHOW_NEXT_LYRIC, true)
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_DUET_LYRICS, true)
+        }
+        launch { LockScreenAodSettingsPage(initialTab = 1) }
+
+        val topBarSlot = compose.onNodeWithTag(TOP_BAR_BOTTOM_CONTENT_TEST_TAG, useUnmergedTree = true).fetchSemanticsNode()
+        assertTrue(
+            "标签栏与预览应在列表外部的顶栏固定槽位里",
+            ancestors(topBarSlot).none { it.config.contains(SemanticsActions.ScrollToIndex) },
+        )
+        val previewNode = compose.onNodeWithTag(AOD_PREVIEW_TEST_TAG, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(
+            "AOD 预览应位于顶栏固定槽位内",
+            ancestors(previewNode).any { it.config.getOrNull(SemanticsProperties.TestTag) == TOP_BAR_BOTTOM_CONTENT_TEST_TAG },
+        )
+        val previewAtRest = compose.onNodeWithTag(AOD_PREVIEW_TEST_TAG, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertEquals(0f, scrollAxisValue(AodSettingsTab.LYRICS), 1f)
+
+        // 触控落在顶栏下方的可见列表区域内：在「歌词」页向下滚动，顶栏折叠后预览保持固定在顶栏下方。
+        val lastItemText = RuntimeEnvironment.getApplication().getString(R.string.title_center_group_vocals)
+        val topBarBottomPx = topBarSlot.boundsInRoot.bottom
+        compose.onNodeWithTag(aodTabListTestTag(AodSettingsTab.LYRICS)).performTouchInput {
+            val swipeStartY = bottom * 0.9f
+            val swipeEndY = (topBarBottomPx + 24f).coerceAtMost(swipeStartY - 100f)
+            swipe(start = Offset(centerX, swipeStartY), end = Offset(centerX, swipeEndY))
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag(aodTabListTestTag(AodSettingsTab.LYRICS)).performScrollToNode(hasText(lastItemText))
+        compose.waitForIdle()
+
+        compose.onNodeWithText("歌词内容").assertIsNotDisplayed()
+        compose.onNodeWithText(lastItemText).assertIsDisplayed()
+        val previewCollapsed = compose.onNodeWithTag(AOD_PREVIEW_TEST_TAG, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertTrue(
+            "顶栏收起后预览应随顶栏上移：${previewAtRest.top} -> ${previewCollapsed.top}",
+            previewCollapsed.top < previewAtRest.top,
+        )
+        assertEquals((previewAtRest.bottom - previewAtRest.top).value, (previewCollapsed.bottom - previewCollapsed.top).value, 1f)
+
+        val scrolledLyricsAxis = scrollAxisValue(AodSettingsTab.LYRICS)
+        assertTrue("向下滚动后歌词页滚动位置应大于 0，实际 $scrolledLyricsAxis", scrolledLyricsAxis > 0f)
+        val lastItemBoundsBeforeSwitch = compose.onNodeWithText(lastItemText).getUnclippedBoundsInRoot()
+
+        // 左滑切到「播放」页：起点避开右侧 Switch 控件，确保由横向分页消费手势。
+        val collapsedBottomPx = compose.onNodeWithTag(TOP_BAR_BOTTOM_CONTENT_TEST_TAG, useUnmergedTree = true)
+            .fetchSemanticsNode()
+            .boundsInRoot
+            .bottom
+        compose.onNodeWithTag(aodTabListTestTag(AodSettingsTab.LYRICS)).performTouchInput {
+            val y = (collapsedBottomPx + bottom) / 2f
+            swipe(
+                start = Offset(right * 0.65f, y),
+                end = Offset(right * 0.15f, y),
+                durationMillis = 150,
+            )
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag(aodTabListTestTag(AodSettingsTab.PLAYBACK)).assertIsDisplayed()
+        compose.onNodeWithText("暂停与切歌").assertIsDisplayed()
+        assertEquals("切换到播放页时播放页应仍在顶部", 0f, scrollAxisValue(AodSettingsTab.PLAYBACK), 1f)
+        val previewOnPlayback = compose.onNodeWithTag(AOD_PREVIEW_TEST_TAG, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        assertEquals(previewCollapsed.top.value, previewOnPlayback.top.value, 1f)
+
+        // 右滑切回「歌词」页：保持刚才的滚动位置，不回顶。
+        compose.onNodeWithTag(aodTabListTestTag(AodSettingsTab.PLAYBACK)).performTouchInput {
+            val y = (collapsedBottomPx + bottom) / 2f
+            swipe(
+                start = Offset(right * 0.15f, y),
+                end = Offset(right * 0.65f, y),
+                durationMillis = 150,
+            )
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("歌词内容").assertIsNotDisplayed()
+        compose.onNodeWithText(lastItemText).assertIsDisplayed()
+        val restoredLyricsAxis = scrollAxisValue(AodSettingsTab.LYRICS)
+        assertTrue(
+            "切回歌词页应保持先前的滚动位置：before=$scrolledLyricsAxis restored=$restoredLyricsAxis",
+            abs(scrolledLyricsAxis - restoredLyricsAxis) <= 2f,
+        )
+        val lastItemBoundsAfterSwitch = compose.onNodeWithText(lastItemText).getUnclippedBoundsInRoot()
+        assertEquals(lastItemBoundsBeforeSwitch.top.value, lastItemBoundsAfterSwitch.top.value, 2f)
+
+        // 点标签切到「动态效果」再切回「歌词」，同样保持各自滚动位置。
+        compose.onNodeWithText("动态效果").performClick()
+        compose.waitForIdle()
+        assertEquals("切换到动态效果页时该页应仍在顶部", 0f, scrollAxisValue(AodSettingsTab.EFFECTS), 1f)
+        compose.onNodeWithText("歌词").performClick()
+        compose.waitForIdle()
+        assertEquals(scrolledLyricsAxis, scrollAxisValue(AodSettingsTab.LYRICS), 2f)
+        compose.onNodeWithTag(AOD_PREVIEW_TEST_TAG, useUnmergedTree = true).assertIsDisplayed()
     }
 }

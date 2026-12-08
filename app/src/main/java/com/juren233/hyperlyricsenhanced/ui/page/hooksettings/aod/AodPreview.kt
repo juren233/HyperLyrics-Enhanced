@@ -111,13 +111,16 @@ private class AodLyricLook(
 )
 
 /**
- * 锁屏 AOD / 自定义 AOD 设置页里随标签栏吸顶的实时预览：在黑色息屏画面上按真机的布局、字体、配色排出歌词，
+ * 锁屏 AOD / 自定义 AOD 设置页里固定在顶栏下方的实时预览：在黑色息屏画面上按真机的布局、字体、配色排出歌词，
  * 有歌在播放时用当前播放的歌词、歌名、封面和播放器图标，没在播放时用示例歌曲；
  * 行的增减走全 App 统一的展开收起动画；逐字效果只画一帧静态进度，不放无限动画。
  * 行内容由 [AodMediaLyricPolicy.assembleContent] 算出，和真机同一套取舍（显示翻译时不显示下一句等）。
  */
 @Composable
-internal fun AodPreview(state: AodSettingsState) {
+internal fun AodPreview(
+    state: AodSettingsState,
+    modifier: Modifier = Modifier.settingsCard(),
+) {
     val sampleTranslation = stringResource(R.string.sample_aod_translation)
     val sample = remember(sampleTranslation) {
         PreviewSong(
@@ -131,7 +134,7 @@ internal fun AodPreview(state: AodSettingsState) {
     }
     // 有歌在播放时换成系统界面正在显示的歌词、歌名、封面和播放器图标，没在播放时用示例。
     val song = rememberPreviewSong(sample)
-    Card(modifier = Modifier.settingsCard()) {
+    Card(modifier = modifier) {
         BoxWithConstraints(modifier = Modifier.padding(16.dp).fillMaxWidth()) {
             val outer = LocalDensity.current
             val scale = constraints.maxWidth / (ScreenWidth.value * outer.density)

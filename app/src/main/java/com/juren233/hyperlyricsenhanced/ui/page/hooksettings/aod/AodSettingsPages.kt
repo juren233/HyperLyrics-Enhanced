@@ -7,35 +7,56 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.core.app.NotificationManagerCompat
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.service.LiveLyricService
-import com.juren233.hyperlyricsenhanced.ui.component.AdaptiveHeightHorizontalPager
 import com.juren233.hyperlyricsenhanced.ui.component.NumberInputDialog
 import com.juren233.hyperlyricsenhanced.ui.component.SimpleDialog
 import com.juren233.hyperlyricsenhanced.ui.component.SwipeableSegmentedTabs
-import com.juren233.hyperlyricsenhanced.ui.component.pinnedHeader
-import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderContentMinHeight
-import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderState
-import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.XposedLyricSettingPage
+import com.juren233.hyperlyricsenhanced.ui.component.TopBarTabsContentSpacing
+import com.juren233.hyperlyricsenhanced.ui.component.topBarBottomContent
+import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookConfigSaver
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookPrefs
+import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBar
+import com.juren233.hyperlyricsenhanced.ui.utils.LocalPageBlurBackdrop
+import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
+import com.juren233.hyperlyricsenhanced.ui.utils.rememberBlurBackdrop
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Back
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private data class FocusNotificationPrerequisites(
     val missingPostNotificationPermission: Boolean,
@@ -46,6 +67,9 @@ private data class FocusNotificationPrerequisites(
         get() = missingPostNotificationPermission ||
             missingNotificationListenerPermission
 }
+
+/** 各标签页列表的测试标签。 */
+internal fun aodTabListTestTag(tab: AodSettingsTab): String = "aod_tab_${tab.name}"
 
 @Composable
 fun LockScreenAodSettingsPage(initialTab: Int = 0) {
@@ -58,8 +82,8 @@ fun ClassicAodSettingsPage(initialTab: Int = 0) {
 }
 
 /**
- * 锁屏 AOD / 自定义 AOD 共用的设置页：标签栏和实时预览一起吸顶，下面按标签
- * 「动态效果 → 歌词 → 歌曲信息（仅自定义 AOD）→ 播放」分页。[initialTab] 只给预览渲染用。
+ * 锁屏 AOD / 自定义 AOD 共用的设置页：标签栏和实时预览固定在顶栏下方，下面按标签
+ * 「动态效果 → 歌词 → 歌曲信息（仅自定义 AOD）→ 播放」分页且各自记住滚动位置。[initialTab] 只给预览渲染用。
  */
 @Composable
 private fun AodSettingsPage(spec: AodSettingsSpec, initialTab: Int = 0) {
@@ -241,12 +265,15 @@ private fun AodSettingsPage(spec: AodSettingsSpec, initialTab: Int = 0) {
         },
     )
 
+    val navigator = LocalNavigator.current
+    val backdrop = rememberBlurBackdrop()
+    val blurActive = backdrop != null
+    val barColor = if (blurActive) Color.Transparent else MiuixTheme.colorScheme.surface
+    val topAppBarScrollBehavior = MiuixScrollBehavior()
     val tabs = spec.tabs
-    val listState = rememberLazyListState()
     val pagerState = rememberPagerState(initialPage = initialTab.coerceIn(0, tabs.lastIndex)) { tabs.size }
-    val tabsHeader = rememberPinnedHeaderState(key = "aod_tabs")
-    // 分页至少填满吸顶头以下的区域：头停住时切到较短的一页，列表不会被拉回。
-    val pagesMinHeight = rememberPinnedHeaderContentMinHeight(tabsHeader, listState)
+    // 每个标签各自记住滚动位置。
+    val listStates = tabs.map { tab -> key(tab) { rememberLazyListState() } }
     val textSizeActions = AodTextSizeActions(
         onMainClick = { showMainTextSizeDialog = true },
         onBackingClick = { showBackingTextSizeDialog = true },
@@ -254,38 +281,77 @@ private fun AodSettingsPage(spec: AodSettingsSpec, initialTab: Int = 0) {
         onSongInfoClick = { showSongInfoTextSizeDialog = true },
     )
 
-    // 标签栏和预览是同一个吸顶头，滚动时一起停在顶栏下方（与媒体通知卡片一致）。
-    XposedLyricSettingPage(
-        title = stringResource(spec.titleRes),
-        listState = listState,
-        pinnedHeader = tabsHeader,
-    ) {
-        pinnedHeader(tabsHeader, listState) {
-            Column {
-                SwipeableSegmentedTabs(
-                    labels = tabs.map { stringResource(it.label) },
-                    pagerState = pagerState,
-                    modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp),
-                )
-                AodPreview(state)
-            }
-        }
-        item(key = "aod_pages") {
-            AdaptiveHeightHorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxWidth(),
-                minHeight = pagesMinHeight,
-            ) { page ->
-                AodSettingsTabContent(
-                    tab = tabs[page],
-                    state = state,
-                    textSizeActions = textSizeActions,
-                    onSongInfoDisplayStyleSelected = { style ->
-                        if (style == RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION) {
-                            inspectFocusNotificationPrerequisites(true)
+    // 标签栏和实时预览固定在顶栏 bottomContent 里，各标签页拥有独立 LazyColumn，避免横向切页时互相拉回顶部。
+    Scaffold(
+        topBar = {
+            BlurredBar(backdrop, blurActive) {
+                TopAppBar(
+                    color = barColor,
+                    title = stringResource(spec.titleRes),
+                    scrollBehavior = topAppBarScrollBehavior,
+                    navigationIcon = {
+                        IconButton(onClick = { navigator.pop() }) {
+                            Icon(
+                                imageVector = MiuixIcons.Back,
+                                contentDescription = stringResource(R.string.back),
+                            )
+                        }
+                    },
+                    bottomContent = {
+                        Column(modifier = Modifier.topBarBottomContent()) {
+                            SwipeableSegmentedTabs(
+                                labels = tabs.map { stringResource(it.label) },
+                                pagerState = pagerState,
+                                modifier = Modifier.padding(bottom = 12.dp),
+                            )
+                            AodPreview(state = state, modifier = Modifier.fillMaxWidth())
                         }
                     },
                 )
+            }
+        },
+    ) { innerPadding ->
+        val top = innerPadding.calculateTopPadding()
+        val bottom = innerPadding.calculateBottomPadding()
+        val contentPadding = remember(top, bottom) {
+            PaddingValues(top = top + TopBarTabsContentSpacing, bottom = bottom + 16.dp)
+        }
+        CompositionLocalProvider(LocalPageBlurBackdrop provides backdrop) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier.fillMaxSize(),
+                ) { page ->
+                    val tab = tabs[page]
+                    LazyColumn(
+                        state = listStates[page],
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(aodTabListTestTag(tab))
+                            .pageScrollModifiers(
+                                enableScrollEndHaptic = true,
+                                showTopAppBar = true,
+                                topAppBarScrollBehavior = topAppBarScrollBehavior,
+                            ),
+                        contentPadding = contentPadding,
+                    ) {
+                        aodSettingsTabContent(
+                            tab = tab,
+                            state = state,
+                            textSizeActions = textSizeActions,
+                            onSongInfoDisplayStyleSelected = { style ->
+                                if (style == RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION) {
+                                    inspectFocusNotificationPrerequisites(true)
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
     }
