@@ -26,10 +26,12 @@ import bz2
 import hashlib
 import json
 import lzma
+import os
 import re
 import struct
 import sys
 import zipfile
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 PLUGIN_ASSET = "assets/providers/applemusic.hlp"
@@ -202,23 +204,13 @@ def file_entry(path: Path, name: str | None = None) -> dict:
     }
 
 
-def build_variant(
-    full_apk: Path,
-    slim_apk: Path,
-    full_asset_name: str,
-    bases: list[dict],
-    out_dir: Path,
-    variant: str,
-    version_code: int,
-) -> dict:
-    """一个构建类型（release/debug）的 manifest 条目，并把补丁写到 out_dir。
+def plan_patches(bases: list[dict], target_sha: str, variant: str, version_code: int) -> list[dict]:
+    """选出一个构建类型要出的补丁，顺序就是 manifest 里的顺序。
 
     bases 每项：{"versionCode": int, "apk": Path}；apk 是手机上可能装着的那个文件
     （旧版完整包或由它派生并签名的瘦包）。同一底包只出一份补丁。
     """
-    target = slim_apk.read_bytes()
-    target_sha = sha256_bytes(target)
-    patches = []
+    plans = []
     seen = set()
     for base in sorted(bases, key=lambda item: (-item["versionCode"], str(item["apk"]))):
         if base["versionCode"] >= version_code:
@@ -228,21 +220,65 @@ def build_variant(
         if apk_sha in seen or apk_sha == target_sha:
             continue
         seen.add(apk_sha)
-        patch = make_patch(patch_base(apk_path), target)
-        name = f"hle-{variant}-{base['versionCode']}-{apk_sha[:12]}-to-{version_code}.hlepatch"
-        (out_dir / name).write_bytes(patch)
-        patches.append({
+        plans.append({
+            "apk": apk_path,
             "fromVersionCode": base["versionCode"],
             "baseApkSha256": apk_sha,
-            "file": name,
-            "size": len(patch),
-            "sha256": sha256_bytes(patch),
+            "file": f"hle-{variant}-{base['versionCode']}-{apk_sha[:12]}-to-{version_code}.hlepatch",
         })
-    return {
-        "full": file_entry(full_apk, full_asset_name),
-        "slim": {"size": len(target), "sha256": target_sha},
-        "patches": patches,
-    }
+    return plans
+
+
+def write_patch(base_apk: Path, target_apk: Path, out_patch: Path) -> dict:
+    """生成一个补丁并写到 out_patch；在进程池的子进程里执行。"""
+    out_patch.write_bytes(make_patch(patch_base(base_apk), target_apk.read_bytes()))
+    return file_entry(out_patch)
+
+
+def write_patches(jobs: list[tuple[Path, Path, Path]], workers: int | None = None) -> list[dict]:
+    """多进程生成补丁，结果按 jobs 的顺序返回；任何一个失败就抛出。"""
+    workers = min(workers or os.cpu_count() or 1, len(jobs))
+    if workers <= 1:
+        return [write_patch(*job) for job in jobs]
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(write_patch, *zip(*jobs)))
+
+
+def build_variants(
+    specs: dict[str, dict],
+    out_dir: Path,
+    version_code: int,
+    workers: int | None = None,
+) -> dict[str, dict]:
+    """各构建类型（release/debug）的 manifest 条目，并把补丁写到 out_dir。
+
+    所有构建类型的补丁放进同一个进程池，核心不会在两个类型之间空等。
+    """
+    plans = {}
+    targets = {}
+    jobs = []
+    for variant, spec in specs.items():
+        slim_apk = Path(spec["slimApk"])
+        targets[variant] = {"size": slim_apk.stat().st_size, "sha256": sha256_file(slim_apk)}
+        plans[variant] = plan_patches(
+            [{"versionCode": int(b["versionCode"]), "apk": Path(b["apk"])} for b in spec.get("bases", [])],
+            targets[variant]["sha256"], variant, version_code,
+        )
+        jobs += [(plan["apk"], slim_apk, out_dir / plan["file"]) for plan in plans[variant]]
+    written = iter(write_patches(jobs, workers))
+    entries = {}
+    for variant, spec in specs.items():
+        full_apk = Path(spec["fullApk"])
+        entries[variant] = {
+            "full": file_entry(full_apk, github_asset_name(full_apk.name)),
+            "slim": targets[variant],
+            "patches": [{
+                "fromVersionCode": plan["fromVersionCode"],
+                "baseApkSha256": plan["baseApkSha256"],
+                **next(written),
+            } for plan in plans[variant]],
+        }
+    return entries
 
 
 def github_asset_name(name: str) -> str:
@@ -287,18 +323,7 @@ def main(argv: list[str]) -> int:
     elif args.command == "manifest":
         config = json.loads(args.config.read_text(encoding="utf-8"))
         args.out_dir.mkdir(parents=True, exist_ok=True)
-        variants = {}
-        for variant, spec in config["variants"].items():
-            variants[variant] = build_variant(
-                full_apk=Path(spec["fullApk"]),
-                slim_apk=Path(spec["slimApk"]),
-                full_asset_name=github_asset_name(Path(spec["fullApk"]).name),
-                bases=[{"versionCode": int(b["versionCode"]), "apk": Path(b["apk"])}
-                       for b in spec.get("bases", [])],
-                out_dir=args.out_dir,
-                variant=variant,
-                version_code=int(config["versionCode"]),
-            )
+        variants = build_variants(config["variants"], args.out_dir, int(config["versionCode"]))
         document = {
             "schema": MANIFEST_SCHEMA,
             "channel": config["channel"],

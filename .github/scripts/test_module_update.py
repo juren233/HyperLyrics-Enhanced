@@ -123,6 +123,46 @@ class ModuleUpdateTest(unittest.TestCase):
             self.assertEqual(mu.sha256_file(out / p["file"]), p["sha256"])
         self.assertEqual(doc["variants"]["release"]["slim"]["sha256"], mu.sha256_file(self.slim2))
 
+    def test_parallel_patches_match_serial_byte_for_byte(self):
+        full3, slim3 = self.tmp / "full3.apk", self.tmp / "slim3.apk"
+        make_full_apk(full3, 3)
+        mu.make_slim(full3, slim3)
+        bases = [{"versionCode": 1, "apk": str(self.full1)}, {"versionCode": 1, "apk": str(self.slim1)},
+                 {"versionCode": 2, "apk": str(self.full2)}, {"versionCode": 2, "apk": str(self.slim2)}]
+        spec = {"fullApk": str(full3), "slimApk": str(slim3), "bases": bases}
+        specs = {"release": spec, "debug": dict(spec, bases=bases[::-1])}
+        results = {}
+        for workers in (1, 4):
+            out = self.tmp / f"out-{workers}"
+            out.mkdir()
+            entries = mu.build_variants(specs, out, 3, workers=workers)
+            results[workers] = (json.dumps(entries, indent=2), {f.name: f.read_bytes() for f in out.iterdir()})
+        self.assertEqual(results[4], results[1])
+
+        # 每条记录指向自己那份补丁：构建号从新到旧，补丁能把对应底包还原成目标。
+        entries, files = json.loads(results[4][0]), results[4][1]
+        self.assertEqual(list(entries), ["release", "debug"])
+        self.assertEqual(len(files), 8)
+        by_sha = {mu.sha256_file(Path(b["apk"])): Path(b["apk"]) for b in bases}
+        for entry in entries.values():
+            self.assertEqual([p["fromVersionCode"] for p in entry["patches"]], [2, 2, 1, 1])
+            for p in entry["patches"]:
+                self.assertEqual(list(p), ["fromVersionCode", "baseApkSha256", "file", "size", "sha256"])
+                patch = files[p["file"]]
+                self.assertEqual((len(patch), mu.sha256_bytes(patch)), (p["size"], p["sha256"]))
+                self.assertEqual(mu.apply_patch(mu.patch_base(by_sha[p["baseApkSha256"]]), patch),
+                                 slim3.read_bytes())
+
+    def test_a_failed_parallel_patch_fails_the_whole_run(self):
+        broken = self.tmp / "broken.apk"
+        broken.write_bytes(b"not a zip")
+        specs = {"release": {"fullApk": str(self.full2), "slimApk": str(self.slim2), "bases": [
+            {"versionCode": 1, "apk": str(self.full1)}, {"versionCode": 1, "apk": str(broken)}]}}
+        out = self.tmp / "out"
+        out.mkdir()
+        with self.assertRaises(zipfile.BadZipFile):
+            mu.build_variants(specs, out, 2, workers=2)
+
     def test_github_asset_name(self):
         self.assertEqual(mu.github_asset_name("HyperLyrics Enhanced v1.apk"), "HyperLyrics.Enhanced.v1.apk")
 

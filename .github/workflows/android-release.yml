@@ -21,10 +21,12 @@ permissions:
   actions: read
 
 # 任务结构：
-#   gate    → 解析版本与渠道，决定是否构建
-#   check   → 单元测试与 Lint（与 build 并行）
-#   build   → 编译、签名；canary 在这里直接出包打标签、更新滚动的 canary 预发布，不等 check
-#   publish → 仅 stable / beta：等 check 与 build 都通过后才发布（附带应用内更新的补丁和 manifest）
+#   gate          → 解析版本与渠道，决定是否构建
+#   check         → 单元测试与更新脚本测试（与 lint、build 并行）
+#   lint          → 静态检查（与 check、build 并行）
+#   build         → 编译、签名；canary 在这里直接出包打标签、更新滚动的 canary 预发布，不等 check 和 lint
+#   update-assets → 仅 stable / beta：build 完成后生成应用内更新的补丁和 manifest，不等 check 和 lint
+#   publish       → 仅 stable / beta：check、lint、build、update-assets 全部通过后才发布
 jobs:
   gate:
     runs-on: ubuntu-latest
@@ -164,25 +166,17 @@ jobs:
           done
           exit 1
 
-      # lintRelease 需要先把 release 整套编译一遍（约 3.5～5 分钟），
-      # 只在真正要发 stable / beta 的推送上跑；canary 与 PR 只跑 Debug 检查。
-      - name: 本地逻辑与静态检查 Unit Tests and Lint
+      - name: 单元测试 Unit Tests
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          CHANNEL: ${{ needs.gate.outputs.channel }}
           FULL_NAME: ${{ needs.gate.outputs.full_name }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
 
           # 重跑（第 2 次及以后）时单元测试不取构建缓存里的结果，每次都实际执行。
+          tasks=(:app:testDebugUnitTest)
           if [[ "$RUN_ATTEMPT" -gt 1 ]]; then
-            tasks=(:app:testDebugUnitTest --rerun :app:lintDebug)
-          else
-            tasks=(:app:testDebugUnitTest :app:lintDebug)
-          fi
-          if [[ "$EVENT_NAME" != "pull_request" && ( "$CHANNEL" == "stable" || "$CHANNEL" == "beta" ) ]]; then
-            tasks+=(:app:lintRelease)
+            tasks+=(--rerun)
           fi
 
           # 单测加载 Android 资源，界面和预览测试在 CI 上实际执行。
@@ -233,10 +227,61 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: ${{ steps.robolectric-key.outputs.key }}
 
+  lint:
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 拉取代码 Checkout
+        uses: actions/checkout@v6
+
+      - name: 安装 JDK Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 安装 Android SDK Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools platforms;android-34 build-tools;34.0.0
+
+      - name: 配置 Gradle Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: wrapper
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: 授权脚本 Grant Permission
+        run: chmod +x gradlew
+
+      # lintRelease 需要先把 release 整套编译一遍（约 3.5～5 分钟），
+      # 只在真正要发 stable / beta 的推送上跑；canary 与 PR 只跑 Debug 检查。
+      - name: 静态检查 Lint
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CHANNEL: ${{ needs.gate.outputs.channel }}
+          FULL_NAME: ${{ needs.gate.outputs.full_name }}
+        run: |
+          set -euo pipefail
+
+          tasks=(:app:lintDebug)
+          if [[ "$EVENT_NAME" != "pull_request" && ( "$CHANNEL" == "stable" || "$CHANNEL" == "beta" ) ]]; then
+            tasks+=(:app:lintRelease)
+          fi
+
+          ./gradlew --no-daemon --max-workers=4 "${tasks[@]}" \
+            --build-cache -PhleTestResources -PciVersionName="$FULL_NAME"
+
   build:
     needs: gate
     if: needs.gate.outputs.skip != 'true'
     runs-on: ubuntu-latest
+    # 下游任务按这里的名字取产物，不自己拼：只重跑失败的任务时 run_attempt 会变，
+    # 而没重跑的任务保留上一轮的输出，名字始终对得上实际上传的那份。
+    outputs:
+      signed_apks: signed-apks-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - name: 拉取代码 Checkout
@@ -354,7 +399,7 @@ jobs:
           path: HyperLyrics Enhanced-debug-v${{ needs.gate.outputs.full_name }}-${{ needs.gate.outputs.code }}.apk
           if-no-files-found: error
 
-      # canary 不等 check：Lint 失败时整轮仍会标红，但这一版 canary 已经发出。
+      # canary 不等 check 和 lint：检查失败时整轮仍会标红，但这一版 canary 已经发出。
       - name: 创建 Canary 标签 Create Canary Tag
         if: github.event_name != 'pull_request' && needs.gate.outputs.channel == 'canary'
         env:
@@ -467,21 +512,21 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  publish:
-    needs: [gate, check, build]
+  update-assets:
+    needs: [gate, build]
     if: github.event_name != 'pull_request' && needs.gate.outputs.skip == 'false' && (needs.gate.outputs.channel == 'stable' || needs.gate.outputs.channel == 'beta')
     runs-on: ubuntu-latest
+    outputs:
+      update_assets: update-assets-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - name: 拉取代码 Checkout
         uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
 
       - name: 取回待发布 APK Download Signed APKs
         uses: actions/download-artifact@v7
         with:
-          name: signed-apks-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.build.outputs.signed_apks }}
           path: .
 
       - name: 安装 Android SDK Setup Android SDK
@@ -519,6 +564,37 @@ jobs:
             --bases-from-releases \
             --out-dir update-assets
           rm -f "$KS"
+
+      - name: 暂存应用内更新文件 Stage Update Assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: update-assets/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [gate, check, lint, build, update-assets]
+    if: github.event_name != 'pull_request' && needs.gate.outputs.skip == 'false' && (needs.gate.outputs.channel == 'stable' || needs.gate.outputs.channel == 'beta')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 拉取代码 Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: 取回待发布 APK Download Signed APKs
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.build.outputs.signed_apks }}
+          path: .
+
+      - name: 取回应用内更新文件 Download Update Assets
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.update-assets.outputs.update_assets }}
+          path: update-assets
 
       - name: 生成发布说明 Generate Release Body
         id: release_body

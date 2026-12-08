@@ -48,8 +48,8 @@ android {
         applicationId = "com.juren233.hyperlyricsenhanced"
         minSdk = 33
         targetSdk = 37
-        versionCode = 250177
-        versionName = ciVersionName ?: "8.5.0-beta"
+        versionCode = 250178
+        versionName = ciVersionName ?: "8.5.0-canary"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -138,9 +138,17 @@ android {
     }
 
     testOptions {
+        // GitHub Actions 会设 CI=true：只在 CI 上把单测分到多个进程跑，最多 4 个；本地照旧一个进程。
+        // 每个进程堆 1 GB（Gradle 默认 512 MB）：4 个进程加 Gradle、Kotlin 守护进程仍在 runner 的 16 GB 以内。
+        val ciTestForks = minOf(4, Runtime.getRuntime().availableProcessors())
+            .takeIf { providers.environmentVariable("CI").orNull == "true" }
         // 带 -PhleTestResources 时打开：CI 的单测都带它跑；本地不带时，依赖资源的测试自动跳过。
         unitTests.isIncludeAndroidResources = providers.gradleProperty("hleTestResources").isPresent
         unitTests.all {
+            if (ciTestForks != null) {
+                it.maxParallelForks = ciTestForks
+                it.maxHeapSize = "1g"
+            }
             // Robolectric 在 JDK 17+ 上经 jdk.internal.access.SharedSecrets 读写 FileDescriptor 内部字段，
             // JDK 21 不导出这些内部包时测试在初始化阶段就失败（IllegalAccessException）。
             it.jvmArgs(
