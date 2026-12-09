@@ -20,13 +20,13 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.MediaCardSurf
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.MediaCardSurface.Companion.BACKGROUND_LINEAR_GRADIENT
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.MediaCardSurface.Companion.BACKGROUND_SOFT_COVER
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.MediaCardSurface.Companion.BACKGROUND_SYSTEM
-import top.yukonga.miuix.kmp.basic.BasicComponent
+import com.juren233.hyperlyricsenhanced.ui.component.preference.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
 

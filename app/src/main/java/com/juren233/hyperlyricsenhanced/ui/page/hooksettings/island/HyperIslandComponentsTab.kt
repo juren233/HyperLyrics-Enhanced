@@ -20,11 +20,12 @@ import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
-import top.yukonga.miuix.kmp.basic.BasicComponent
+import com.juren233.hyperlyricsenhanced.ui.component.preference.BasicComponent
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsSection
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 
 /** 「组件」标签：音频封面、音频律动、边缘光效进度条；同一功能的开关、样式与子项同卡。 */
 internal fun LazyListScope.hyperIslandComponentsTab(state: HyperIslandWorkspaceState) {
@@ -117,11 +118,13 @@ private fun AppLogoTintBlock(state: HyperIslandWorkspaceState) {
             enter = SectionEnter,
             exit = SectionExit,
         ) {
-            BasicComponent(
-                title = stringResource(R.string.title_custom_font_color),
-                onClick = { state.showAppLogoCustomColorDialog = true },
-                endActions = { CustomFontColorPreview(color = state.appLogoCustomColor) },
-            )
+            SettingsSection(R.string.title_app_logo_tint) {
+                BasicComponent(
+                    title = stringResource(R.string.title_custom_font_color),
+                    onClick = { state.showAppLogoCustomColorDialog = true },
+                    endActions = { CustomFontColorPreview(color = state.appLogoCustomColor) },
+                )
+            }
         }
     }
 }
@@ -225,11 +228,13 @@ private fun EdgeGlowCard(state: HyperIslandWorkspaceState) {
             enter = SectionEnter,
             exit = SectionExit,
         ) {
-            BasicComponent(
-                title = stringResource(R.string.title_custom_font_color),
-                onClick = { state.showProgressCustomColorDialog = true },
-                endActions = { CustomFontColorPreview(color = state.progressCustomColor) },
-            )
+            SettingsSection(R.string.title_island_progress_color) {
+                BasicComponent(
+                    title = stringResource(R.string.title_custom_font_color),
+                    onClick = { state.showProgressCustomColorDialog = true },
+                    endActions = { CustomFontColorPreview(color = state.progressCustomColor) },
+                )
+            }
         }
         AnimatedVisibility(
             visible = IslandProgressColorMode.isEnabled(state.progressColorMode),

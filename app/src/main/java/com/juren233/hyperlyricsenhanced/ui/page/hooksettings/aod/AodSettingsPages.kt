@@ -44,6 +44,9 @@ import com.juren233.hyperlyricsenhanced.ui.component.topBarBottomContent
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookConfigSaver
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookPrefs
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsLocateEffect
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTab
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTabLocateEffect
 import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBar
 import com.juren233.hyperlyricsenhanced.ui.utils.LocalPageBlurBackdrop
 import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
@@ -272,6 +275,7 @@ private fun AodSettingsPage(spec: AodSettingsSpec, initialTab: Int = 0) {
     val topAppBarScrollBehavior = MiuixScrollBehavior()
     val tabs = spec.tabs
     val pagerState = rememberPagerState(initialPage = initialTab.coerceIn(0, tabs.lastIndex)) { tabs.size }
+    SettingsTabLocateEffect(pagerState)
     // 每个标签各自记住滚动位置。
     val listStates = tabs.map { tab -> key(tab) { rememberLazyListState() } }
     val textSizeActions = AodTextSizeActions(
@@ -328,28 +332,31 @@ private fun AodSettingsPage(spec: AodSettingsSpec, initialTab: Int = 0) {
                     modifier = Modifier.fillMaxSize(),
                 ) { page ->
                     val tab = tabs[page]
-                    LazyColumn(
-                        state = listStates[page],
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(aodTabListTestTag(tab))
-                            .pageScrollModifiers(
-                                enableScrollEndHaptic = true,
-                                showTopAppBar = true,
-                                topAppBarScrollBehavior = topAppBarScrollBehavior,
-                            ),
-                        contentPadding = contentPadding,
-                    ) {
-                        aodSettingsTabContent(
-                            tab = tab,
-                            state = state,
-                            textSizeActions = textSizeActions,
-                            onSongInfoDisplayStyleSelected = { style ->
-                                if (style == RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION) {
-                                    inspectFocusNotificationPrerequisites(true)
-                                }
-                            },
-                        )
+                    SettingsTab(page) {
+                        SettingsLocateEffect(listStates[page])
+                        LazyColumn(
+                            state = listStates[page],
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(aodTabListTestTag(tab))
+                                .pageScrollModifiers(
+                                    enableScrollEndHaptic = true,
+                                    showTopAppBar = true,
+                                    topAppBarScrollBehavior = topAppBarScrollBehavior,
+                                ),
+                            contentPadding = contentPadding,
+                        ) {
+                            aodSettingsTabContent(
+                                tab = tab,
+                                state = state,
+                                textSizeActions = textSizeActions,
+                                onSongInfoDisplayStyleSelected = { style ->
+                                    if (style == RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION) {
+                                        inspectFocusNotificationPrerequisites(true)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }

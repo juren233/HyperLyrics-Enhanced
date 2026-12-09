@@ -69,6 +69,10 @@ import com.juren233.hyperlyricsenhanced.ui.page.DynamicIslandNotificationPage
 import com.juren233.hyperlyricsenhanced.ui.page.HelpPage
 import com.juren233.hyperlyricsenhanced.ui.page.ChangelogPage
 import com.juren233.hyperlyricsenhanced.ui.page.ContributorsPage
+import com.juren233.hyperlyricsenhanced.ui.search.LocalSettingsLocator
+import com.juren233.hyperlyricsenhanced.ui.search.LocalSettingsPage
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsLocator
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsPage as SearchSettingsPage
 import com.juren233.hyperlyricsenhanced.ui.utils.rememberIsWideScreen
 
 /**
@@ -89,11 +93,21 @@ private inline fun <reified T : Route> NavEntryBuilder.appEntry(
     transition: NavTransition? = null,
     noinline content: @Composable (T) -> Unit,
 ) {
+    val wrapped: @Composable (T) -> Unit = { key ->
+        val settingsPage = SearchSettingsPage.ofRoute(key)
+        if (settingsPage != null) {
+            CompositionLocalProvider(LocalSettingsPage provides settingsPage) {
+                content(key)
+            }
+        } else {
+            content(key)
+        }
+    }
     @Suppress("UNCHECKED_CAST")
-    RouteContentRegistry.contents[T::class] = { key -> content(key as T) }
+    RouteContentRegistry.contents[T::class] = { key -> wrapped(key as T) }
     // contentKey 同时是 saveable 状态身份且必须能进 Bundle（NavSaveableStateHolder 的
     // SaveableStateProvider 限制），data object 路由实例本身不可存，用其值派生字符串
-    entry(contentKey = { it.toString() }, transition = transition, swipeDismiss = swipeDismiss, content = content)
+    entry(contentKey = { it.toString() }, transition = transition, swipeDismiss = swipeDismiss, content = wrapped)
 }
 
 @Composable
@@ -133,8 +147,13 @@ fun AppNavigation(startRoute: Route) {
     // 基础设置完成转场的图标画在导航之上，跨越页面切换继续演出。
     val setupOutro = rememberSetupOutroController()
     val setupOutroTransition = remember(setupOutro) { SetupOutroAwareTransition(setupOutro) }
+    val settingsLocator = remember { SettingsLocator() }
 
-    CompositionLocalProvider(LocalNavigator provides navigator, LocalSetupOutro provides setupOutro) {
+    CompositionLocalProvider(
+        LocalNavigator provides navigator,
+        LocalSetupOutro provides setupOutro,
+        LocalSettingsLocator provides settingsLocator,
+    ) {
         // 路由注册的单一事实源：appEntry 同时填充宽屏注册表并完成窄屏 entry 注册。
         val entryBuilder: NavEntryBuilder.() -> Unit = {
             appEntry<Route.Setup>(swipeDismiss = swipeDismiss, transition = setupOutroTransition) {

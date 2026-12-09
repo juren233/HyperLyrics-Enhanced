@@ -28,6 +28,7 @@ import com.juren233.hyperlyricsenhanced.ui.component.IslandGlyph
 import com.juren233.hyperlyricsenhanced.ui.component.SettingsTileGrid
 import com.juren233.hyperlyricsenhanced.ui.component.SettingsTileSpec
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsLocateEffect
 import top.yukonga.miuix.kmp.icon.extended.Community
 import top.yukonga.miuix.kmp.icon.extended.Lock
 import top.yukonga.miuix.kmp.icon.extended.Music
@@ -64,8 +65,8 @@ import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
-import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.WindowDropdownPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -144,6 +145,7 @@ fun SettingsPage(scrollToFeatureSwitches: Boolean = false) {
         val lazyListState = rememberLazyListState(
             initialFirstVisibleItemIndex = if (scrollToFeatureSwitches) FEATURE_ENTRIES_ITEM_INDEX else 0,
         )
+        SettingsLocateEffect(lazyListState)
         val top = innerPadding.calculateTopPadding()
         val bottom = innerPadding.calculateBottomPadding()
         val contentPadding = remember(top, bottom) {

@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsLocateEffect
 import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 
@@ -48,6 +49,7 @@ fun LyricNotificationConfigTab(
     bypassFocusLimitEnabled: Boolean,
     onBypassFocusLimitToggle: (Boolean) -> Unit
 ) {
+    SettingsLocateEffect(lazyListState, tab = NOTIFICATION_ISLAND_TAB_CONFIG)
     LazyColumn(
         state = lazyListState,
         modifier = Modifier.pageScrollModifiers(

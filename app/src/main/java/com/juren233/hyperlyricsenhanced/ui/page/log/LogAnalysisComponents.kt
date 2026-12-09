@@ -64,6 +64,7 @@ import com.juren233.hyperlyricsenhanced.ui.navigation.Route
 import com.juren233.hyperlyricsenhanced.ui.page.main.LocalAppProcessKiller
 import com.juren233.hyperlyricsenhanced.ui.page.main.restartAppProcesses
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalysisHealth
+import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalyzer
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogEvidence
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogFinding
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogFixAction
@@ -243,6 +244,7 @@ internal fun FindingDetails(
     startPadding: Dp,
     onReanalyze: () -> Unit,
     initiallyShowEvidence: Boolean,
+    hasRoot: Boolean = true,
 ) {
     val context = LocalContext.current
     val text = describe(finding)
@@ -284,7 +286,13 @@ internal fun FindingDetails(
         if (finding.actions.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 2.dp)) {
                 finding.actions.forEachIndexed { index, action ->
-                    FixActionButton(action = action, primary = index == 0, onDone = onReanalyze, context = context)
+                    FixActionButton(
+                        action = action,
+                        primary = index == 0,
+                        hasRoot = hasRoot,
+                        onDone = onReanalyze,
+                        context = context,
+                    )
                 }
             }
         }
@@ -292,7 +300,13 @@ internal fun FindingDetails(
 }
 
 @Composable
-private fun FixActionButton(action: LogFixAction, primary: Boolean, onDone: () -> Unit, context: Context) {
+private fun FixActionButton(
+    action: LogFixAction,
+    primary: Boolean,
+    hasRoot: Boolean,
+    onDone: () -> Unit,
+    context: Context,
+) {
     val navigator = LocalNavigator.current
     val scope = rememberCoroutineScope()
     var confirmRestart by remember { mutableStateOf(false) }
@@ -358,7 +372,7 @@ private fun FixActionButton(action: LogFixAction, primary: Boolean, onDone: () -
         SimpleDialog(
             show = confirmRestart,
             title = stringResource(R.string.log_analysis_restart_confirm_title, appLabels(context, action.packages)),
-            summary = stringResource(R.string.log_analysis_restart_confirm_summary),
+            summary = restartConfirmSummary(context, action.packages, hasRoot),
             onDismiss = { confirmRestart = false },
             onConfirm = {
                 confirmRestart = false
@@ -752,6 +766,27 @@ private fun evidenceText(evidence: LogEvidence): String {
             if (evidence.found) R.string.log_analysis_evidence_superlyric_found else R.string.log_analysis_evidence_superlyric_not_found,
         )
         is LogEvidence.PluginFileBroken -> stringResource(R.string.log_analysis_evidence_plugin_broken, evidence.pluginName)
+    }
+}
+
+/** 按实际将要重启的目标进程与 root 状态生成确认弹窗说明，不重复发起 root 检测。 */
+internal fun restartConfirmSummary(
+    context: Context,
+    packages: List<String>,
+    hasRoot: Boolean,
+): String {
+    val hasSystemUi = LogAnalyzer.SYSTEM_UI in packages
+    val musicPackages = packages.filterNot { it == LogAnalyzer.SYSTEM_UI }.distinct()
+    val parts = buildList {
+        if (!hasRoot) add(context.getString(R.string.log_analysis_restart_confirm_needs_root))
+        if (hasSystemUi) add(context.getString(R.string.log_analysis_restart_confirm_system_ui))
+        if (musicPackages.isNotEmpty()) {
+            add(context.getString(R.string.log_analysis_restart_confirm_music_app, appLabels(context, musicPackages)))
+        }
+    }
+    if (parts.isEmpty()) return ""
+    return parts.reduce { acc, part ->
+        context.getString(R.string.log_analysis_restart_confirm_sentence_join, acc, part)
     }
 }
 

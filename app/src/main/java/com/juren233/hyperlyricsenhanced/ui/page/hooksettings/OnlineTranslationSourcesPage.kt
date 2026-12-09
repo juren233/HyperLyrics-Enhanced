@@ -50,15 +50,17 @@ import com.juren233.hyperlyricsenhanced.online.model.Source
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.XposedLyricSettingPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookConfigSaver
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookPrefs
+import com.juren233.hyperlyricsenhanced.ui.search.settingsAnchor
 import com.juren233.hyperlyricsenhanced.ui.utils.LocaleUtils
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Music
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -315,6 +317,10 @@ private fun LazyListScope.enabledAppsSection(
                 .padding(horizontal = 12.dp)
                 .padding(bottom = 12.dp)
                 .fillMaxWidth()
+                .settingsAnchor(
+                    stringResource(R.string.title_online_translation_enabled_apps),
+                    cornerRadius = CardDefaults.CornerRadius,
+                )
         ) {
             val apps = installedApps
             Column {

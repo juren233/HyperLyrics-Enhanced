@@ -25,8 +25,8 @@ import com.juren233.hyperlyricsenhanced.ui.utils.AppUtils
 import com.juren233.hyperlyricsenhanced.ui.utils.rememberIsWideScreen
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.WindowDropdownPreference
 
 private fun setExcludeFromRecents(context: Context, exclude: Boolean) {
     try {

@@ -29,7 +29,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Community
 import top.yukonga.miuix.kmp.icon.extended.Lock
 import top.yukonga.miuix.kmp.icon.extended.Notes
-import top.yukonga.miuix.kmp.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
 
 /** 首页最多的列表项数，分帧组合时按此分阶段。 */
 const val HOME_SECTION_MAX = 7

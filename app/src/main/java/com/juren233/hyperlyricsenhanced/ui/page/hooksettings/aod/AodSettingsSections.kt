@@ -19,9 +19,9 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.VisualOption
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.WorkspaceCard
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** 改字号、歌曲信息字号的弹窗入口：由页面持有弹窗状态。 */
@@ -187,7 +187,7 @@ private fun AodSongInfoStyleCard(
     onDisplayStyleSelected: (Int) -> Unit,
 ) {
     WorkspaceCard {
-        CardOptionBlock {
+        CardOptionBlock(searchTitle = stringResource(R.string.title_aod_song_info_display_style)) {
             VisualOptionGrid(
                 values = listOf(
                     RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_NONE,

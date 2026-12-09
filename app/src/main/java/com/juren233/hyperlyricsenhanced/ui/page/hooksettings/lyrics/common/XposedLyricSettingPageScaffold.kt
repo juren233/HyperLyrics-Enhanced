@@ -13,6 +13,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import com.juren233.hyperlyricsenhanced.ui.search.BindPullDownSearch
+import com.juren233.hyperlyricsenhanced.ui.search.PullDownSearchBarSlot
+import com.juren233.hyperlyricsenhanced.ui.search.PullDownSearchHost
+import com.juren233.hyperlyricsenhanced.ui.search.PullDownSearchTopBarContent
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsLocateEffect
 import com.juren233.hyperlyricsenhanced.ui.utils.LocalPageBlurBackdrop
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -142,15 +147,24 @@ internal fun XposedLyricSettingPage(
     pinnedHeader: PinnedHeaderState? = null,
     /** 固定在顶栏里、标题下方的内容（如预览卡），即 TopAppBar 的 bottomContent；自身用 Modifier.topBarBottomContent() 定外边距。 */
     topBarBottomContent: (@Composable () -> Unit)? = null,
+    pullDownSearch: PullDownSearchHost? = null,
     bottomOverlayHeight: Dp = 0.dp,
     bottomOverlay: (@Composable BoxScope.() -> Unit)? = null,
     content: LazyListScope.() -> Unit
 ) {
+    SettingsLocateEffect(listState)
     val navigator = LocalNavigator.current
     val backdrop = rememberBlurBackdrop()
     val blurActive = backdrop != null
     val barColor = if (blurActive) Color.Transparent else MiuixTheme.colorScheme.surface
     val topAppBarScrollBehavior = MiuixScrollBehavior()
+    if (pullDownSearch != null) {
+        BindPullDownSearch(
+            state = pullDownSearch.state,
+            listState = listState,
+            topBarScrollBehavior = topAppBarScrollBehavior,
+        )
+    }
     val pinnedHeaderHeight = with(LocalDensity.current) { (pinnedHeader?.heightPx ?: 0).toDp() }
     val pinnedProgress by remember(listState, pinnedHeader) {
         derivedStateOf { pinnedHeader?.let(listState::pinnedHeaderProgress) ?: 0f }
@@ -191,14 +205,24 @@ internal fun XposedLyricSettingPage(
                             scrollBehavior = topAppBarScrollBehavior,
                             navigationIcon = navigationIconContent,
                             actions = { trailingContent?.invoke() },
-                            bottomContent = { topBarBottomContent?.invoke() },
+                            bottomContent = {
+                                topBarBottomContent?.invoke()
+                                pullDownSearch?.let {
+                                    PullDownSearchBarSlot(
+                                        host = it,
+                                        hasSubtitle = subtitle.isNotBlank(),
+                                    )
+                                }
+                            },
                         )
                     }
                     val hasLeadingSlot = leadingContent != null || showNavigationIcon
-                    if (hasLeadingSlot && trailingContent != null) {
-                        CompactBarTitle { barContent() }
-                    } else {
-                        barContent()
+                    PullDownSearchTopBarContent(pullDownSearch = pullDownSearch) {
+                        if (hasLeadingSlot && trailingContent != null) {
+                            CompactBarTitle { barContent() }
+                        } else {
+                            barContent()
+                        }
                     }
                 }
             }
@@ -244,12 +268,12 @@ internal fun XposedLyricSettingPage(
                 ) {
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier
-                            .pageScrollModifiers(
-                                enableScrollEndHaptic = true,
-                                showTopAppBar = true,
-                                topAppBarScrollBehavior = topAppBarScrollBehavior
-                            ),
+                        modifier = Modifier.pageScrollModifiers(
+                            enableScrollEndHaptic = true,
+                            showTopAppBar = true,
+                            topAppBarScrollBehavior = topAppBarScrollBehavior,
+                            pullDownSearch = pullDownSearch?.state,
+                        ),
                         contentPadding = contentPadding,
                         content = content
                     )

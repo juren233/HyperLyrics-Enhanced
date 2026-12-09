@@ -8,8 +8,8 @@ import androidx.compose.ui.res.stringResource
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 
 /** 「特殊功能」分组内容：警告横幅（适用于下面全部开关）+ 开关卡片。主页与设置页（主页隐藏时）共用。 */
 @Composable

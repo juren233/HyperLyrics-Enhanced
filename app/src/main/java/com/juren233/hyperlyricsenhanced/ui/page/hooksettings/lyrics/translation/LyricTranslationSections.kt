@@ -17,8 +17,8 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 
 fun LazyListScope.translationSections(
     /** 为 null 时该项不可用（置灰）；只对一个方向可用时副标题标出方向。 */

@@ -25,12 +25,12 @@ import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.lyricModeScopedSummary
 import kotlin.math.roundToInt
-import top.yukonga.miuix.kmp.basic.BasicComponent
+import com.juren233.hyperlyricsenhanced.ui.component.preference.BasicComponent
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -74,7 +74,7 @@ private fun DisplayModeCard(state: HyperIslandWorkspaceState) {
     ).map { stringResource(it) }
     WorkspaceCard {
         // 分类标题「显示模式」已在卡片上方，胶囊图不再重复标题。
-        CardOptionBlock {
+        CardOptionBlock(searchTitle = stringResource(R.string.title_island_display_mode)) {
             VisualOptionGrid(
                 values = modeValues,
                 labels = modeLabels,

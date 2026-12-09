@@ -63,7 +63,9 @@ import androidx.compose.ui.zIndex
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.online.OnlineTranslationSourcePreferences
 import com.juren233.hyperlyricsenhanced.online.model.Source
+import com.juren233.hyperlyricsenhanced.ui.search.settingsAnchor
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -140,7 +142,14 @@ internal fun OnlineSourceOrderList(
     }
 
     Box(
-        Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp).fillMaxWidth(),
+        Modifier
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 12.dp)
+            .fillMaxWidth()
+            .settingsAnchor(
+                stringResource(R.string.title_online_translation_platform_sources),
+                cornerRadius = CardDefaults.CornerRadius,
+            ),
     ) {
         // Keep the stock card as a background only. It must not clip the floating row/shadow.
         Card(Modifier.fillMaxWidth().height(SOURCE_ROW_HEIGHT * order.size)) {}

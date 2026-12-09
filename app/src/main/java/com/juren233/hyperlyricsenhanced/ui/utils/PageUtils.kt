@@ -29,6 +29,8 @@ import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.common.TopBarProgressiveBlurPreference
+import com.juren233.hyperlyricsenhanced.ui.search.PullDownSearchState
+import com.juren233.hyperlyricsenhanced.ui.search.pullDownSearch
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.blur.BlendColorEntry
 import top.yukonga.miuix.kmp.blur.BlurColors
@@ -62,9 +64,11 @@ fun Modifier.pageScrollModifiers(
     enableScrollEndHaptic: Boolean,
     showTopAppBar: Boolean,
     topAppBarScrollBehavior: ScrollBehavior,
+    pullDownSearch: PullDownSearchState? = null,
 ): Modifier = this
     .then(if (enableScrollEndHaptic) Modifier.scrollEndHaptic() else Modifier)
     .overScrollVertical()
+    .then(if (pullDownSearch != null) Modifier.pullDownSearch(pullDownSearch) else Modifier)
     .then(if (showTopAppBar) Modifier.nestedScroll(topAppBarScrollBehavior.nestedScrollConnection) else Modifier)
     .fillMaxHeight()
 

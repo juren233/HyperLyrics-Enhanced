@@ -38,7 +38,7 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.Xpose
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookConfigSaver
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookPrefs
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.BasicComponent
+import com.juren233.hyperlyricsenhanced.ui.component.preference.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.OkHsvHueSlider
 import top.yukonga.miuix.kmp.basic.OkHsvSaturationSlider
@@ -46,7 +46,7 @@ import top.yukonga.miuix.kmp.basic.OkHsvValueSlider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.color.core.Transforms
 import top.yukonga.miuix.kmp.color.space.OkHsv
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /**

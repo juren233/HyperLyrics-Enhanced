@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -79,6 +80,7 @@ import com.juren233.hyperlyricsenhanced.root.RootApplication
 import com.juren233.hyperlyricsenhanced.ui.component.AppWindowDialog
 import com.juren233.hyperlyricsenhanced.ui.component.EnhancedVersionNotice
 import com.juren233.hyperlyricsenhanced.ui.component.LyricHookPermissionSheet
+import com.juren233.hyperlyricsenhanced.ui.component.SearchStatus
 import com.juren233.hyperlyricsenhanced.ui.component.rememberLyricHookSwitchController
 import com.juren233.hyperlyricsenhanced.utils.MigrationData
 import com.juren233.hyperlyricsenhanced.utils.UpdateData
@@ -92,6 +94,15 @@ import com.juren233.hyperlyricsenhanced.service.LiveLyricService
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.PARALLEL_WINDOW_DIVIDER_ALPHA
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
+import com.juren233.hyperlyricsenhanced.ui.search.HomeTile
+import com.juren233.hyperlyricsenhanced.ui.search.LocalSettingsLocator
+import com.juren233.hyperlyricsenhanced.ui.search.LocalSettingsPage
+import com.juren233.hyperlyricsenhanced.ui.search.MainPageLayout
+import com.juren233.hyperlyricsenhanced.ui.search.PullDownSearchHost
+import com.juren233.hyperlyricsenhanced.ui.search.ResolvedSettingsSearchItem
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsPage as SearchSettingsPage
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsSearchOverlay
+import com.juren233.hyperlyricsenhanced.ui.search.rememberPullDownSearchState
 import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBottomBar
 import com.juren233.hyperlyricsenhanced.ui.utils.rememberBlurBackdrop
 import com.juren233.hyperlyricsenhanced.ui.utils.rememberIsWideScreen
@@ -345,8 +356,71 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
         }
     }
 
+    // --- 全局设置搜索 ---
+    val settingsLocator = LocalSettingsLocator.current
+    val searchLabel = stringResource(R.string.search_settings_placeholder)
+    var searchStatus by remember { mutableStateOf(SearchStatus(label = searchLabel)) }
+    SideEffect {
+        if (searchStatus.label != searchLabel) {
+            searchStatus = searchStatus.copy(label = searchLabel)
+        }
+    }
+    val pullDownSearchState = rememberPullDownSearchState(key = homePageVisible)
+    val pullDownSearchHost = remember(pullDownSearchState, searchStatus) {
+        PullDownSearchHost(
+            state = pullDownSearchState,
+            searchStatus = searchStatus,
+            onOpenSearch = { offsetY ->
+                searchStatus = searchStatus.copy(
+                    offsetY = offsetY,
+                    current = SearchStatus.Status.EXPANDING,
+                )
+            },
+            onSearchBarOffsetChanged = { offsetY ->
+                if (searchStatus.offsetY != offsetY && searchStatus.isCollapsed()) {
+                    searchStatus = searchStatus.copy(offsetY = offsetY)
+                }
+            },
+        )
+    }
+    val mainPageLayout = remember(
+        mainTabs,
+        hyperIslandEntryEnabled,
+        aodLyricsEntryEnabled,
+        dynamicIslandEntryEnabled,
+    ) {
+        MainPageLayout(
+            tabs = mainTabs,
+            homeTiles = buildSet {
+                if (hyperIslandEntryEnabled) add(HomeTile.HyperIsland)
+                if (aodLyricsEntryEnabled) add(HomeTile.AodLyrics)
+                if (dynamicIslandEntryEnabled) add(HomeTile.NotificationIsland)
+            },
+        )
+    }
+    val onSelectSearchResult: (ResolvedSettingsSearchItem) -> Unit = { item ->
+        val targetPage = item.entry.page
+        val mainTab = targetPage.mainTab
+        searchStatus = searchStatus.copy(
+            searchText = "",
+            current = SearchStatus.Status.COLLAPSED,
+        )
+        pullDownSearchState.snapClosed()
+        if (mainTab != null && mainTab in mainTabs) {
+            navigator.popUpTo(Route.Main)
+            val tabIndex = mainTabs.indexOf(mainTab)
+            if (mainPagerState.selectedPage != tabIndex) {
+                mainPagerState.animateToPage(tabIndex)
+            }
+            item.locateRequest?.let { settingsLocator?.locate(it) }
+        } else {
+            item.locateRequest?.let { settingsLocator?.locate(it) }
+            navigator.navigate(targetPage.route)
+        }
+    }
+
     // --- system back ---
-    BackHandler(enabled = mainPagerState.selectedPage != 0) {
+    BackHandler(enabled = mainPagerState.selectedPage != 0 && searchStatus.isCollapsed()) {
         mainPagerState.animateToPage(0)
     }
 
@@ -569,6 +643,14 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
 
     Scaffold(
         snackbarHost = { SnackbarHost(state = snackbarHostState) },
+        popupHost = {
+            SettingsSearchOverlay(
+                searchStatus = searchStatus,
+                onSearchStatusChange = { searchStatus = it },
+                mainPageLayout = mainPageLayout,
+                onSelectResult = onSelectSearchResult,
+            )
+        },
         modifier = Modifier.fillMaxSize(),
         bottomBar = {
             if (stage >= MAIN_STAGE_BARS) {
@@ -698,66 +780,74 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
                     ) { page ->
                         SetupOutroTrace.mark("page $page ${mainTabs.getOrNull(page)} compose start")
                         Box(Modifier.setupOutroTraceLayout("page $page"), propagateMinConstraints = true) {
-                            if (stage >= MAIN_STAGE_PAGE) when (mainTabs.getOrNull(page)) {
-                                MainTab.Home -> HomePage(
-                                    outerPadding = innerPadding,
-                                    availableUpdateVersion = availableUpdate?.displayVersion,
-                                    updatingVersion = updatingUpdate?.displayVersion,
-                                    showHyperIslandEntry = hyperIslandEntryEnabled,
-                                    showAodLyricsEntry = aodLyricsEntryEnabled,
-                                    showDynamicIslandEntry = dynamicIslandEntryEnabled,
-                                    lyricHookSwitches = lyricHookSwitches,
-                                    enableHyperIsland = enableHyperIsland,
-                                    onHyperIslandToggle = toggleHyperIsland,
-                                    enableAodLyrics = enableAodLyrics,
-                                    onAodLyricsToggle = toggleAodLyrics,
-                                    onHyperIslandConfigClick = { navigator.navigate(Route.HookSettings) },
-                                    onHyperIslandTouchConfigClick = { navigator.navigate(Route.HyperIslandTouchSettings) },
-                                    onMediaCardConfigClick = { navigator.navigate(Route.MediaCardSettings) },
-                                    onLyricSettingsClick = { navigator.navigate(Route.LyricSettings) },
-                                    onDynamicIslandConfigClick = { navigator.navigate(Route.DynamicIslandNotification) },
-                                    onLockScreenAodConfigClick = { navigator.navigate(Route.LockScreenAodSettings) },
-                                    onClassicAodConfigClick = { navigator.navigate(Route.ClassicAodSettings) },
-                                    onRefreshClick = onOneTapRefreshClick,
-                                    onAppSettingsClick = { navigator.navigate(Route.Settings()) },
-                                    sectionLimit = stage - MAIN_STAGE_PAGE,
-                                )
-                                MainTab.AppleMusic -> AppleMusicOptimizationPage(
-                                    outerPadding = innerPadding,
-                                    showNavigationIcon = false,
-                                    // 主页仍在时左上角设置入口由主页提供，本页不重复显示；主页隐藏（本页即首页）时才显示。
-                                    embeddedInMainPage = !homePageVisible,
-                                    // 主页仍在时保持本页原有的标题 + 副标题，只有主页被隐藏（本页即首页）时才收起为应用名。
-                                    collapseTitleToAppName = !homePageVisible,
-                                    // 主页隐藏时本页即首页，顶栏右侧同样提供一键刷新入口。
-                                    showRefreshAction = !homePageVisible,
-                                    onRefreshClick = onOneTapRefreshClick,
-                                    onAppSettingsClick = { navigator.navigate(Route.Settings()) },
-                                )
-                                MainTab.About -> AboutPage(
-                                    outerPadding = innerPadding,
-                                    aboutAppVersion = aboutAppVersion,
-                                    availableUpdateVersion = availableUpdate?.displayVersion,
-                                    updatingVersion = updatingUpdate?.displayVersion,
-                                    aboutDeviceName = aboutDeviceName,
-                                    aboutDeviceModel = aboutDeviceModel,
-                                    aboutOsVersion = aboutOsVersion,
-                                    aboutAndroidVersion = aboutAndroidVersion,
-                                    onHelpClick = { navigator.navigate(Route.Help) },
-                                    onLicensesClick = { navigator.navigate(Route.Licenses) },
-                                    onChangelogClick = { navigator.navigate(Route.Changelog) },
-                                    onContributorsClick = { navigator.navigate(Route.Contributors) },
-                                    onVersionClick = { manualUpdateCheck.start(scope) },
-                                    onHeroStateChanged = { state ->
-                                        if (aboutHeroVisualState != state) {
-                                            aboutHeroVisualState = state
-                                        }
-                                    },
-                                )
-                                MainTab.Unsupported -> UnsupportedDevicePage(
-                                    onEnterAppSettings = { navigator.navigate(Route.Settings(scrollToFeatureSwitches = true)) },
-                                )
-                                null -> Unit
+                            if (stage >= MAIN_STAGE_PAGE) {
+                                val tab = mainTabs.getOrNull(page)
+                                val settingsPage = tab?.let(SearchSettingsPage::ofMainTab)
+                                CompositionLocalProvider(LocalSettingsPage provides settingsPage) {
+                                    when (tab) {
+                                        MainTab.Home -> HomePage(
+                                            outerPadding = innerPadding,
+                                            availableUpdateVersion = availableUpdate?.displayVersion,
+                                            updatingVersion = updatingUpdate?.displayVersion,
+                                            showHyperIslandEntry = hyperIslandEntryEnabled,
+                                            showAodLyricsEntry = aodLyricsEntryEnabled,
+                                            showDynamicIslandEntry = dynamicIslandEntryEnabled,
+                                            lyricHookSwitches = lyricHookSwitches,
+                                            enableHyperIsland = enableHyperIsland,
+                                            onHyperIslandToggle = toggleHyperIsland,
+                                            enableAodLyrics = enableAodLyrics,
+                                            onAodLyricsToggle = toggleAodLyrics,
+                                            onHyperIslandConfigClick = { navigator.navigate(Route.HookSettings) },
+                                            onHyperIslandTouchConfigClick = { navigator.navigate(Route.HyperIslandTouchSettings) },
+                                            onMediaCardConfigClick = { navigator.navigate(Route.MediaCardSettings) },
+                                            onLyricSettingsClick = { navigator.navigate(Route.LyricSettings) },
+                                            onDynamicIslandConfigClick = { navigator.navigate(Route.DynamicIslandNotification) },
+                                            onLockScreenAodConfigClick = { navigator.navigate(Route.LockScreenAodSettings) },
+                                            onClassicAodConfigClick = { navigator.navigate(Route.ClassicAodSettings) },
+                                            onRefreshClick = onOneTapRefreshClick,
+                                            onAppSettingsClick = { navigator.navigate(Route.Settings()) },
+                                            pullDownSearch = pullDownSearchHost,
+                                            sectionLimit = stage - MAIN_STAGE_PAGE,
+                                        )
+                                        MainTab.AppleMusic -> AppleMusicOptimizationPage(
+                                            outerPadding = innerPadding,
+                                            showNavigationIcon = false,
+                                            // 主页仍在时左上角设置入口由主页提供，本页不重复显示；主页隐藏（本页即首页）时才显示。
+                                            embeddedInMainPage = !homePageVisible,
+                                            // 主页仍在时保持本页原有的标题 + 副标题，只有主页被隐藏（本页即首页）时才收起为应用名。
+                                            collapseTitleToAppName = !homePageVisible,
+                                            // 主页隐藏时本页即首页，顶栏右侧同样提供一键刷新入口。
+                                            showRefreshAction = !homePageVisible,
+                                            onRefreshClick = onOneTapRefreshClick,
+                                            onAppSettingsClick = { navigator.navigate(Route.Settings()) },
+                                            pullDownSearch = pullDownSearchHost,
+                                        )
+                                        MainTab.About -> AboutPage(
+                                            outerPadding = innerPadding,
+                                            aboutAppVersion = aboutAppVersion,
+                                            availableUpdateVersion = availableUpdate?.displayVersion,
+                                            updatingVersion = updatingUpdate?.displayVersion,
+                                            aboutDeviceName = aboutDeviceName,
+                                            aboutDeviceModel = aboutDeviceModel,
+                                            aboutOsVersion = aboutOsVersion,
+                                            aboutAndroidVersion = aboutAndroidVersion,
+                                            onHelpClick = { navigator.navigate(Route.Help) },
+                                            onLicensesClick = { navigator.navigate(Route.Licenses) },
+                                            onChangelogClick = { navigator.navigate(Route.Changelog) },
+                                            onContributorsClick = { navigator.navigate(Route.Contributors) },
+                                            onVersionClick = { manualUpdateCheck.start(scope) },
+                                            onHeroStateChanged = { state ->
+                                                if (aboutHeroVisualState != state) {
+                                                    aboutHeroVisualState = state
+                                                }
+                                            },
+                                        )
+                                        MainTab.Unsupported -> UnsupportedDevicePage(
+                                            onEnterAppSettings = { navigator.navigate(Route.Settings(scrollToFeatureSwitches = true)) },
+                                        )
+                                        null -> Unit
+                                    }
+                                }
                             }
                         }
                         SetupOutroTrace.mark("page $page compose end")

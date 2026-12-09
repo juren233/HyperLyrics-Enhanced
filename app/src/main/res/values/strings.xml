@@ -15,6 +15,12 @@
     <string name="github">GitHub</string>
     <string name="unknown">未知</string>
     <string name="search">搜索</string>
+    <string name="search_settings_placeholder">搜索设置</string>
+    <string name="search_settings_hint">输入设置名称或功能描述进行搜索</string>
+    <string name="search_settings_empty">没有找到与「%1$s」相关的设置</string>
+    <plurals name="search_settings_result_count">
+        <item quantity="other">共找到 %1$d 项设置</item>
+    </plurals>
 
     <!-- ———————————————————————— MainPage ———————————————————————— -->
     <string name="home">主页</string>
@@ -1368,7 +1374,10 @@
     <string name="log_analysis_systemui_restart_body">模块在系统界面里报错，并要求重启系统界面后重试。</string>
     <string name="log_analysis_action_restart">一键重启</string>
     <string name="log_analysis_restart_confirm_title">重启 %1$s？</string>
-    <string name="log_analysis_restart_confirm_summary">需要 root 权限。系统界面会闪一下；音乐 App 会被关闭，需要重新打开。</string>
+    <string name="log_analysis_restart_confirm_needs_root">需要 root 权限。</string>
+    <string name="log_analysis_restart_confirm_system_ui">系统界面会闪一下。</string>
+    <string name="log_analysis_restart_confirm_music_app">%1$s 会被关闭，需要重新打开。</string>
+    <string name="log_analysis_restart_confirm_sentence_join">%1$s%2$s</string>
     <string name="log_analysis_restart_done">已重启</string>
     <string name="log_analysis_restart_failed">重启失败，可能没有 root 权限</string>
 

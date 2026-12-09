@@ -163,7 +163,7 @@ internal fun LazyListScope.logAnalysisDetailItems(
                                 color = MiuixTheme.colorScheme.onSurface,
                             )
                         }
-                        FindingDetails(finding, 0.dp, onAnalyze, index == expandedEvidenceIndex)
+                        FindingDetails(finding, 0.dp, onAnalyze, index == expandedEvidenceIndex, hasRoot = report.hasRoot)
                     }
                 }
             }

@@ -1,0 +1,140 @@
+/* Copyright 2026 juren233 */
+package com.juren233.hyperlyricsenhanced.ui.component.preference
+
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import com.juren233.hyperlyricsenhanced.ui.search.settingsAnchor
+import top.yukonga.miuix.kmp.basic.DropdownEntry
+import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.BasicComponent as MiuixBasicComponent
+import top.yukonga.miuix.kmp.preference.ArrowPreference as MiuixArrowPreference
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference as MiuixOverlayDropdownPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference as MiuixSwitchPreference
+import top.yukonga.miuix.kmp.preference.WindowDropdownPreference as MiuixWindowDropdownPreference
+import top.yukonga.miuix.kmp.preference.WindowSpinnerPreference as MiuixWindowSpinnerPreference
+
+/*
+ * 设置页用的设置项：外观与行为就是 Miuix 的同名组件，只多挂一个 [settingsAnchor]，
+ * 从设置搜索跳过来时能滚到这一项并高亮。设置页一律用这里的，不直接用 Miuix 的。
+ */
+
+@Composable
+fun SwitchPreference(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    title: String,
+    modifier: Modifier = Modifier,
+    summary: String? = null,
+    startAction: @Composable (() -> Unit)? = null,
+    enabled: Boolean = true,
+) = MiuixSwitchPreference(
+    checked = checked,
+    onCheckedChange = onCheckedChange,
+    title = title,
+    modifier = modifier.settingsAnchor(title),
+    summary = summary,
+    startAction = startAction,
+    enabled = enabled,
+)
+
+@Composable
+fun ArrowPreference(
+    title: String,
+    modifier: Modifier = Modifier,
+    summary: String? = null,
+    endActions: @Composable RowScope.() -> Unit = {},
+    onClick: (() -> Unit)? = null,
+    holdDownState: Boolean = false,
+    enabled: Boolean = true,
+) = MiuixArrowPreference(
+    title = title,
+    modifier = modifier.settingsAnchor(title),
+    summary = summary,
+    endActions = endActions,
+    onClick = onClick,
+    holdDownState = holdDownState,
+    enabled = enabled,
+)
+
+@Composable
+fun OverlayDropdownPreference(
+    items: List<String>,
+    selectedIndex: Int,
+    title: String,
+    modifier: Modifier = Modifier,
+    summary: String? = null,
+    enabled: Boolean = true,
+    onSelectedIndexChange: ((Int) -> Unit)? = null,
+) = MiuixOverlayDropdownPreference(
+    items = items,
+    selectedIndex = selectedIndex,
+    title = title,
+    modifier = modifier.settingsAnchor(title),
+    summary = summary,
+    enabled = enabled,
+    onSelectedIndexChange = onSelectedIndexChange,
+)
+
+@Composable
+fun OverlayDropdownPreference(
+    entry: DropdownEntry,
+    title: String,
+    modifier: Modifier = Modifier,
+) = MiuixOverlayDropdownPreference(
+    entry = entry,
+    title = title,
+    modifier = modifier.settingsAnchor(title),
+)
+
+@Composable
+fun WindowDropdownPreference(
+    items: List<String>,
+    selectedIndex: Int,
+    title: String,
+    modifier: Modifier = Modifier,
+    summary: String? = null,
+    onSelectedIndexChange: ((Int) -> Unit)? = null,
+) = MiuixWindowDropdownPreference(
+    items = items,
+    selectedIndex = selectedIndex,
+    title = title,
+    modifier = modifier.settingsAnchor(title),
+    summary = summary,
+    onSelectedIndexChange = onSelectedIndexChange,
+)
+
+@Composable
+fun WindowSpinnerPreference(
+    items: List<DropdownItem>,
+    selectedIndex: Int,
+    title: String,
+    modifier: Modifier = Modifier,
+    onSelectedIndexChange: ((Int) -> Unit)? = null,
+) = MiuixWindowSpinnerPreference(
+    items = items,
+    selectedIndex = selectedIndex,
+    title = title,
+    modifier = modifier.settingsAnchor(title),
+    onSelectedIndexChange = onSelectedIndexChange,
+)
+
+/** 标题 + 副标题 + 右侧内容 / 底部内容（滑块等）的设置项。 */
+@Composable
+fun BasicComponent(
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    summary: String? = null,
+    endActions: @Composable (RowScope.() -> Unit)? = null,
+    bottomAction: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+    holdDownState: Boolean = false,
+) = MiuixBasicComponent(
+    modifier = modifier.settingsAnchor(title),
+    title = title,
+    summary = summary,
+    endActions = endActions,
+    bottomAction = bottomAction,
+    onClick = onClick,
+    holdDownState = holdDownState,
+)

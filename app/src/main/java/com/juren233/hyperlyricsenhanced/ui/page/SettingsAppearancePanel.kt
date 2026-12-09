@@ -65,6 +65,7 @@ import com.juren233.hyperlyricsenhanced.ui.component.SettingsTileSpec
 import com.juren233.hyperlyricsenhanced.ui.component.animateToggleWeights
 import com.juren233.hyperlyricsenhanced.ui.component.animatedTileColors
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
+import com.juren233.hyperlyricsenhanced.ui.search.settingsAnchor
 import com.juren233.hyperlyricsenhanced.ui.utils.MonetPalette
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import top.yukonga.miuix.kmp.basic.Card
@@ -139,7 +140,9 @@ internal fun SettingsAppearancePanel() {
     Column {
         // 深浅模式：三张预览卡并排，点选即切换。
         Row(
-            modifier = Modifier.settingsCard(),
+            modifier = Modifier
+                .settingsCard()
+                .settingsAnchor(stringResource(R.string.title_appearance), cornerRadius = CardDefaults.CornerRadius),
             horizontalArrangement = Arrangement.spacedBy(PanelGap),
         ) {
             val labels = listOf(
@@ -418,7 +421,11 @@ private fun AccentSwatchCard(themeMode: Int, selected: Int, onSelect: (Int) -> U
     val swatchColors = accentSwatchColors(themeMode)
     val systemColors = systemSwatchColors(themeMode)
     Card(modifier = Modifier.settingsCard()) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Column(
+            modifier = Modifier
+                .settingsAnchor(stringResource(R.string.title_monet))
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = stringResource(R.string.title_monet),

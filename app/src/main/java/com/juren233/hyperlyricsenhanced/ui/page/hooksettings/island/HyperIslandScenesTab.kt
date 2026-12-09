@@ -13,8 +13,8 @@ import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.lyricModeScopedSummary
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 
 /** 「场景」标签，按听歌的时间顺序排列：歌词预览、前奏与间奏、无歌词与纯音乐、切歌与暂停。 */
 internal fun LazyListScope.hyperIslandScenesTab(state: HyperIslandWorkspaceState) {

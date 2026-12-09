@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.juren233.hyperlyricsenhanced.ui.search.settingsAnchor
 import java.util.Locale
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -1179,7 +1180,8 @@ internal fun SettingsTile(tile: SettingsTileSpec, modifier: Modifier) {
     Card(
         modifier = modifier
             .height(TileHeight)
-            .alpha(if (tile.enabled) 1f else 0.45f),
+            .alpha(if (tile.enabled) 1f else 0.45f)
+            .settingsAnchor(tile.title, cornerRadius = CardDefaults.CornerRadius),
         colors = CardDefaults.defaultColors(color = container, contentColor = content),
         pressFeedbackType = if (tile.enabled) CardPressFeedback else PressFeedbackType.None,
         showIndication = tile.enabled,

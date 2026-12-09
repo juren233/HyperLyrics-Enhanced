@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import com.juren233.hyperlyricsenhanced.ui.search.settingsAnchor
 import top.yukonga.miuix.kmp.basic.BasicComponentColors
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -53,7 +54,7 @@ fun ProComponent(
     role: Role? = null,
 ) {
     ProComponent(
-        modifier = modifier,
+        modifier = modifier.settingsAnchor(title),
         startAction = startAction,
         endActions = endActions,
         bottomAction = bottomAction,

@@ -25,6 +25,11 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.ui.component.AppSettingsIconButton
 import com.juren233.hyperlyricsenhanced.ui.component.CompactBarTitle
 import com.juren233.hyperlyricsenhanced.ui.component.LyricHookSwitchController
+import com.juren233.hyperlyricsenhanced.ui.search.BindPullDownSearch
+import com.juren233.hyperlyricsenhanced.ui.search.PullDownSearchBarSlot
+import com.juren233.hyperlyricsenhanced.ui.search.PullDownSearchHost
+import com.juren233.hyperlyricsenhanced.ui.search.PullDownSearchTopBarContent
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsLocateEffect
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -61,6 +66,7 @@ fun HomePage(
     onClassicAodConfigClick: () -> Unit,
     onRefreshClick: () -> Unit,
     onAppSettingsClick: () -> Unit,
+    pullDownSearch: PullDownSearchHost? = null,
     sectionLimit: Int = Int.MAX_VALUE,
 ) {
     val backdrop = rememberBlurBackdrop()
@@ -68,6 +74,14 @@ fun HomePage(
     val barColor = if (blurActive) Color.Transparent else MiuixTheme.colorScheme.surface
     val topAppBarScrollBehavior = MiuixScrollBehavior()
     val lazyListState = rememberLazyListState()
+    SettingsLocateEffect(lazyListState)
+    if (pullDownSearch != null) {
+        BindPullDownSearch(
+            state = pullDownSearch.state,
+            listState = lazyListState,
+            topBarScrollBehavior = topAppBarScrollBehavior,
+        )
+    }
     val prefs = rememberHookPrefs()
     var lyricSource by remember {
         mutableStateOf(prefs.getString(RootConstants.KEY_HOOK_LYRIC_SOURCE, RootConstants.DEFAULT_HOOK_LYRIC_SOURCE))
@@ -87,24 +101,29 @@ fun HomePage(
         topBar = {
             BlurredBar(backdrop, blurActive) {
                 // 顶栏左右都有按钮时，收起标题用略小字号。
-                CompactBarTitle {
-                    TopAppBar(
-                        color = barColor,
-                        title = "HyperLyrics Enhanced",
-                        scrollBehavior = topAppBarScrollBehavior,
-                        navigationIcon = {
-                            AppSettingsIconButton(onClick = onAppSettingsClick)
-                        },
-                        actions = {
-                            IconButton(onClick = onRefreshClick) {
-                                Icon(
-                                    imageVector = MiuixIcons.Refresh,
-                                    contentDescription = stringResource(R.string.title_one_tap_refresh),
-                                    modifier = Modifier.size(26.dp),
-                                )
-                            }
-                        },
-                    )
+                PullDownSearchTopBarContent(pullDownSearch = pullDownSearch) {
+                    CompactBarTitle {
+                        TopAppBar(
+                            color = barColor,
+                            title = "HyperLyrics Enhanced",
+                            scrollBehavior = topAppBarScrollBehavior,
+                            navigationIcon = {
+                                AppSettingsIconButton(onClick = onAppSettingsClick)
+                            },
+                            actions = {
+                                IconButton(onClick = onRefreshClick) {
+                                    Icon(
+                                        imageVector = MiuixIcons.Refresh,
+                                        contentDescription = stringResource(R.string.title_one_tap_refresh),
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+                            },
+                            bottomContent = {
+                                pullDownSearch?.let { PullDownSearchBarSlot(it) }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -124,6 +143,7 @@ fun HomePage(
                     enableScrollEndHaptic = true,
                     showTopAppBar = true,
                     topAppBarScrollBehavior = topAppBarScrollBehavior,
+                    pullDownSearch = pullDownSearch?.state,
                 ),
                 contentPadding = contentPadding,
             ) {

@@ -24,6 +24,7 @@ import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderState
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.XposedLyricSettingPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookConfigSaver
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookPrefs
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTabLocateEffect
 import kotlin.math.abs
 
 /**
@@ -40,6 +41,7 @@ fun MediaCardSettingsPage(initialTab: Int = 0, previewTimeMillis: Long? = null) 
     }
     val listState = rememberLazyListState()
     val pagerState = rememberPagerState(initialPage = initialTab) { states.size }
+    SettingsTabLocateEffect(pagerState)
     val tabsHeader = rememberPinnedHeaderState(key = "media_card_tabs")
     // 分页至少填满吸顶头以下的区域：头停住时切到较短的一页，列表不会被拉回。
     val pagesMinHeight = rememberPinnedHeaderContentMinHeight(tabsHeader, listState)

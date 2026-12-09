@@ -526,6 +526,7 @@ internal object LogAnalyzer {
                     )
                 }
             },
+            hasRoot = env.logSource != ModuleLogSourceStatus.NoRoot,
         )
     }
 

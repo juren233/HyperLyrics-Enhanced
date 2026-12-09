@@ -34,8 +34,11 @@ internal data class LogCheckResult(
 /** 卡片头部的总体状态：决定大图标颜色和状态语。 */
 internal enum class LogAnalysisHealth { CLEAN, WARNINGS_ONLY, HAS_ERRORS }
 
-/** 一次分析的完整结果：每个检查项一行，报错 / 警告 / 通过按检查项计数。 */
-internal data class LogAnalysisReport(val checks: List<LogCheckResult>) {
+/** 一次分析的完整结果：每个检查项一行，报错 / 警告 / 通过按检查项计数；[hasRoot] 记录分析时是否具备 root 权限。 */
+internal data class LogAnalysisReport(
+    val checks: List<LogCheckResult>,
+    val hasRoot: Boolean = true,
+) {
     val errorCount: Int get() = checks.count { it.status == LogCheckStatus.ERROR }
     val warningCount: Int get() = checks.count { it.status == LogCheckStatus.WARNING }
     val passCount: Int get() = checks.count { it.status == LogCheckStatus.PASS }

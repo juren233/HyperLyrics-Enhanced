@@ -14,6 +14,13 @@
     <string name="github">GitHub</string>
     <string name="unknown">Unknown</string>
     <string name="search">Search</string>
+    <string name="search_settings_placeholder">Search settings</string>
+    <string name="search_settings_hint">Search by setting title or description</string>
+    <string name="search_settings_empty">No settings matching "%1$s"</string>
+    <plurals name="search_settings_result_count">
+        <item quantity="one">%1$d setting found</item>
+        <item quantity="other">%1$d settings found</item>
+    </plurals>
 
     <!-- ———————————————————————— MainPage ———————————————————————— -->
     <string name="home">Home</string>
@@ -1381,7 +1388,10 @@
     <string name="log_analysis_systemui_restart_body">The module reported an error in System UI and asked for System UI to be restarted.</string>
     <string name="log_analysis_action_restart">Restart</string>
     <string name="log_analysis_restart_confirm_title">Restart %1$s?</string>
-    <string name="log_analysis_restart_confirm_summary">Needs root. System UI will flicker; music apps will be closed and need to be reopened.</string>
+    <string name="log_analysis_restart_confirm_needs_root">Needs root.</string>
+    <string name="log_analysis_restart_confirm_system_ui">System UI will flicker.</string>
+    <string name="log_analysis_restart_confirm_music_app">%1$s will be closed and will need to be reopened.</string>
+    <string name="log_analysis_restart_confirm_sentence_join">%1$s %2$s</string>
     <string name="log_analysis_restart_done">Restarted</string>
     <string name="log_analysis_restart_failed">Restart failed, root access may be missing</string>
 

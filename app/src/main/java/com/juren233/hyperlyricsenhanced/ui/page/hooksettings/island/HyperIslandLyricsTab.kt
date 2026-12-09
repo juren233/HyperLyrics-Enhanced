@@ -16,7 +16,7 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.animationLabelRes
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.display.fontColorModeLabelRes
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.display.readFontColorMode
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
 
 /** 「歌词」标签：两张卡的每一行显示当前生效配置的摘要，点进去是对应子页。 */
 internal fun LazyListScope.hyperIslandLyricsTab(state: HyperIslandWorkspaceState) {

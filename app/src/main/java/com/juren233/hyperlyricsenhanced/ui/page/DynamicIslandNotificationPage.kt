@@ -39,6 +39,8 @@ import com.juren233.hyperlyricsenhanced.lyric.ConfigRepository
 import com.juren233.hyperlyricsenhanced.lyric.DynamicLyricData
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTab
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTabLocateEffect
 import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBar
 import com.juren233.hyperlyricsenhanced.ui.utils.rememberBlurBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -126,6 +128,7 @@ fun DynamicIslandNotificationPage() {
         stringResource(R.string.title_lyric_whitelist)
     )
     val pagerState = rememberPagerState { tabs.size }
+    SettingsTabLocateEffect(pagerState)
     val coroutineScope = rememberCoroutineScope()
 
     val msgAppExists = stringResource(R.string.toast_app_exists)
@@ -364,7 +367,8 @@ fun DynamicIslandNotificationPage() {
                 userScrollEnabled = true,
                 beyondViewportPageCount = 1
             ) { page ->
-                when (page) {
+                SettingsTab(page) {
+                    when (page) {
                     0 -> {
                         LyricNotificationConfigTab(
                             lazyListState = configLazyListState,
@@ -541,6 +545,7 @@ fun DynamicIslandNotificationPage() {
                             packageToDelete = packageToDelete
                         )
                     }
+                }
                 }
             }
         }

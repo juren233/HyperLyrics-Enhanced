@@ -12,11 +12,12 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsSection
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 fun LazyListScope.lyricScrollSections(
@@ -92,40 +93,42 @@ fun LazyListScope.lyricScrollSections(
             }
             if (marqueeMetadataScope != null) {
                 SmallTitle(text = stringResource(id = R.string.title_scroll_single_side_song_info))
-                Card(modifier = Modifier.settingsCard()) {
-                    Column {
-                        SwitchPreference(
-                            title = stringResource(id = R.string.title_marquee_metadata_mode),
-                            summary = lyricModeScopedSummary(
-                                marqueeMetadataScope,
-                                stringResource(id = R.string.summary_marquee_metadata_mode),
-                            ),
-                            checked = marqueeMetadataMode,
-                            onCheckedChange = onMarqueeMetadataModeChange
-                        )
-                        AnimatedVisibility(visible = marqueeMetadataMode, enter = SectionEnter, exit = SectionExit) {
-                            Column {
-                                ArrowPreference(
-                                    title = stringResource(id = R.string.title_marquee_metadata_speed),
-                                    endActions = { ScrollValueText("$marqueeMetadataSpeed") },
-                                    onClick = onMarqueeMetadataSpeedClick,
-                                )
-                                ArrowPreference(
-                                    title = stringResource(id = R.string.title_marquee_metadata_delay),
-                                    endActions = { ScrollValueText(stringResource(id = R.string.format_ms, marqueeMetadataDelay)) },
-                                    onClick = onMarqueeMetadataDelayClick,
-                                )
-                                SwitchPreference(
-                                    title = stringResource(id = R.string.title_marquee_metadata_infinite),
-                                    checked = marqueeMetadataInfinite,
-                                    onCheckedChange = onMarqueeMetadataInfiniteChange,
-                                )
-                                AnimatedVisibility(visible = marqueeMetadataInfinite, enter = SectionEnter, exit = SectionExit) {
+                SettingsSection(R.string.title_scroll_single_side_song_info) {
+                    Card(modifier = Modifier.settingsCard()) {
+                        Column {
+                            SwitchPreference(
+                                title = stringResource(id = R.string.title_marquee_metadata_mode),
+                                summary = lyricModeScopedSummary(
+                                    marqueeMetadataScope,
+                                    stringResource(id = R.string.summary_marquee_metadata_mode),
+                                ),
+                                checked = marqueeMetadataMode,
+                                onCheckedChange = onMarqueeMetadataModeChange
+                            )
+                            AnimatedVisibility(visible = marqueeMetadataMode, enter = SectionEnter, exit = SectionExit) {
+                                Column {
                                     ArrowPreference(
-                                        title = stringResource(id = R.string.title_marquee_metadata_loop),
-                                        endActions = { ScrollValueText(stringResource(id = R.string.format_ms, marqueeMetadataLoopDelay)) },
-                                        onClick = onMarqueeMetadataLoopClick,
+                                        title = stringResource(id = R.string.title_marquee_metadata_speed),
+                                        endActions = { ScrollValueText("$marqueeMetadataSpeed") },
+                                        onClick = onMarqueeMetadataSpeedClick,
                                     )
+                                    ArrowPreference(
+                                        title = stringResource(id = R.string.title_marquee_metadata_delay),
+                                        endActions = { ScrollValueText(stringResource(id = R.string.format_ms, marqueeMetadataDelay)) },
+                                        onClick = onMarqueeMetadataDelayClick,
+                                    )
+                                    SwitchPreference(
+                                        title = stringResource(id = R.string.title_marquee_metadata_infinite),
+                                        checked = marqueeMetadataInfinite,
+                                        onCheckedChange = onMarqueeMetadataInfiniteChange,
+                                    )
+                                    AnimatedVisibility(visible = marqueeMetadataInfinite, enter = SectionEnter, exit = SectionExit) {
+                                        ArrowPreference(
+                                            title = stringResource(id = R.string.title_marquee_metadata_loop),
+                                            endActions = { ScrollValueText(stringResource(id = R.string.format_ms, marqueeMetadataLoopDelay)) },
+                                            onClick = onMarqueeMetadataLoopClick,
+                                        )
+                                    }
                                 }
                             }
                         }

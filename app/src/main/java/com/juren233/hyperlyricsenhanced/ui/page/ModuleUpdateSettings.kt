@@ -64,10 +64,10 @@ import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.SnackbarDuration
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.preference.WindowDropdownPreference
-import top.yukonga.miuix.kmp.preference.WindowSpinnerPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.WindowDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.WindowSpinnerPreference
 
 /**
  * 设置页「更新」分类：模块自动更新的通道、频率、Debug 调试包与立即切换。

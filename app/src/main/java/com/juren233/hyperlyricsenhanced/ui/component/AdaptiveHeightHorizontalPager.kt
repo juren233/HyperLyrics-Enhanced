@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTab
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -61,7 +62,8 @@ internal fun AdaptiveHeightHorizontalPager(
                         }
                     },
             ) {
-                pageContent(page)
+                // 分页就是设置页里的标签：标明各页是第几个，设置搜索按它定位。
+                SettingsTab(page) { pageContent(page) }
             }
         }
     }

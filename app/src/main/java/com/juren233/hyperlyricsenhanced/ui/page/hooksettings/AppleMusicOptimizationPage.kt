@@ -43,6 +43,7 @@ import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphs
 import com.juren233.hyperlyricsenhanced.ui.component.SuperSwitchPreference
 import com.juren233.hyperlyricsenhanced.ui.component.SwipeableSegmentedTabs
 import com.juren233.hyperlyricsenhanced.ui.component.pinnedHeader
+import com.juren233.hyperlyricsenhanced.ui.search.PullDownSearchHost
 import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderContentMinHeight
 import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderState
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
@@ -52,6 +53,7 @@ import com.juren233.hyperlyricsenhanced.ui.navigation.Route
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.XposedLyricSettingPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookConfigSaver
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookPrefs
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTabLocateEffect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
@@ -62,15 +64,15 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Music
-import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private enum class AppleMusicPluginGate { Loading, Missing, Disabled, Ready }
 
 /** 本页设置的分类标签，顺序即标签与分页的顺序。 */
-private enum class AppleMusicSettingsTab(@param:StringRes val label: Int) {
+internal enum class AppleMusicSettingsTab(@param:StringRes val label: Int) {
     Lyrics(R.string.tab_apple_music_lyrics),
     Language(R.string.tab_apple_music_language),
     Playback(R.string.tab_apple_music_playback),
@@ -86,6 +88,7 @@ fun AppleMusicOptimizationPage(
     showRefreshAction: Boolean = false,
     onRefreshClick: () -> Unit = {},
     onAppSettingsClick: () -> Unit = {},
+    pullDownSearch: PullDownSearchHost? = null,
 ) {
     val prefs = rememberHookPrefs()
     val saveConfig = rememberHookConfigSaver(prefs)
@@ -540,6 +543,7 @@ fun AppleMusicOptimizationPage(
     )
 
     val tabPagerState = rememberPagerState { AppleMusicSettingsTab.entries.size }
+    SettingsTabLocateEffect(tabPagerState)
     val tabsHeader = rememberPinnedHeaderState(key = "apple_music_tabs")
     // 分页至少填满标签栏以下的区域：标签栏停住时切到较短的分类，列表不会被拉回、标签栏不会被顶开。
     val tabPagesMinHeight = rememberPinnedHeaderContentMinHeight(tabsHeader, listState)
@@ -558,6 +562,7 @@ fun AppleMusicOptimizationPage(
         } else {
             stringResource(R.string.title_apple_music_collapsed)
         },
+        pullDownSearch = if (embeddedInMainPage) pullDownSearch else null,
         // 内嵌在主页面且本页即首页（主页被隐藏）时，左上角提供应用设置入口；
         // 主页仍在时设置入口由主页提供，这里不重复显示。
         leadingContent = if (embeddedInMainPage) {

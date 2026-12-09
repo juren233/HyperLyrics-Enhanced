@@ -41,6 +41,9 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandL
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandLyricsTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.hyperIslandScenesTab
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.rememberHyperIslandWorkspaceState
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsLocateEffect
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTab
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTabLocateEffect
 import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBar
 import com.juren233.hyperlyricsenhanced.ui.utils.LocalPageBlurBackdrop
 import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
@@ -70,6 +73,7 @@ fun HookSettingsPage() {
     val prefs = remember { context.getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE) }
     val state = rememberHyperIslandWorkspaceState(prefs)
     val pagerState = rememberPagerState { HyperIslandWorkspaceTab.entries.size }
+    SettingsTabLocateEffect(pagerState)
     // 每个标签各自记住滚动位置。
     val listStates = HyperIslandWorkspaceTab.entries.map { rememberLazyListState() }
 
@@ -125,23 +129,26 @@ fun HookSettingsPage() {
                     modifier = Modifier.fillMaxSize(),
                 ) { page ->
                     val tab = HyperIslandWorkspaceTab.entries[page]
-                    LazyColumn(
-                        state = listStates[page],
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(hyperIslandTabListTestTag(tab))
-                            .pageScrollModifiers(
-                                enableScrollEndHaptic = true,
-                                showTopAppBar = true,
-                                topAppBarScrollBehavior = topAppBarScrollBehavior,
-                            ),
-                        contentPadding = contentPadding,
-                    ) {
-                        when (tab) {
-                            HyperIslandWorkspaceTab.Layout -> hyperIslandLayoutTab(state)
-                            HyperIslandWorkspaceTab.Components -> hyperIslandComponentsTab(state)
-                            HyperIslandWorkspaceTab.Scenes -> hyperIslandScenesTab(state)
-                            HyperIslandWorkspaceTab.Lyrics -> hyperIslandLyricsTab(state)
+                    SettingsTab(page) {
+                        SettingsLocateEffect(listStates[page])
+                        LazyColumn(
+                            state = listStates[page],
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(hyperIslandTabListTestTag(tab))
+                                .pageScrollModifiers(
+                                    enableScrollEndHaptic = true,
+                                    showTopAppBar = true,
+                                    topAppBarScrollBehavior = topAppBarScrollBehavior,
+                                ),
+                            contentPadding = contentPadding,
+                        ) {
+                            when (tab) {
+                                HyperIslandWorkspaceTab.Layout -> hyperIslandLayoutTab(state)
+                                HyperIslandWorkspaceTab.Components -> hyperIslandComponentsTab(state)
+                                HyperIslandWorkspaceTab.Scenes -> hyperIslandScenesTab(state)
+                                HyperIslandWorkspaceTab.Lyrics -> hyperIslandLyricsTab(state)
+                            }
                         }
                     }
                 }

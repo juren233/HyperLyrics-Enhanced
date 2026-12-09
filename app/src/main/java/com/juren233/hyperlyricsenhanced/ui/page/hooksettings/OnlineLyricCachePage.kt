@@ -49,7 +49,7 @@ import com.juren233.hyperlyricsenhanced.online.cache.OnlineLyricCacheLimit
 import com.juren233.hyperlyricsenhanced.ui.component.NumberInputDialog
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
 import androidx.compose.runtime.mutableIntStateOf
 import com.juren233.hyperlyricsenhanced.online.cache.OnlineLyricCacheIpc
 import com.juren233.hyperlyricsenhanced.online.cache.OnlineLyricCacheLastUsed
@@ -79,7 +79,7 @@ import com.juren233.hyperlyricsenhanced.ui.utils.LocaleUtils
 import com.juren233.hyperlyricsenhanced.ui.utils.isMonet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.BasicComponent
+import com.juren233.hyperlyricsenhanced.ui.component.preference.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -96,7 +96,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Filter
 import top.yukonga.miuix.kmp.icon.extended.Layers
-import top.yukonga.miuix.kmp.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowCascadingListPopup
 

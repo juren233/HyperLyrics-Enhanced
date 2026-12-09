@@ -69,6 +69,7 @@ import com.juren233.hyperlyricsenhanced.ui.component.SuperSwitchPreference
 import com.juren233.hyperlyricsenhanced.ui.component.TagComponent
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
+import com.juren233.hyperlyricsenhanced.ui.search.settingsAnchor
 import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBar
 import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
 import com.juren233.hyperlyricsenhanced.ui.utils.rememberBlurBackdrop
@@ -721,7 +722,7 @@ internal fun ProviderDelayEditor(
                 DelayEditorHeading(
                     title = stringResource(R.string.title_lyric_delay),
                     summary = stringResource(R.string.summary_lyric_delay),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).settingsAnchor(stringResource(R.string.title_lyric_delay)),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(

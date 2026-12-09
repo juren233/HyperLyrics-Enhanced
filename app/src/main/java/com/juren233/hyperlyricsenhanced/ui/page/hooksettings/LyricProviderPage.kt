@@ -66,6 +66,9 @@ import com.juren233.hyperlyricsenhanced.ui.component.stateChangeTween
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
 import com.juren233.hyperlyricsenhanced.ui.page.main.restartAppProcesses
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsLocateEffect
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTab
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsTabLocateEffect
 import com.juren233.hyperlyricsenhanced.ui.utils.BlurredBar
 import com.juren233.hyperlyricsenhanced.ui.utils.LocalPageBlurBackdrop
 import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
@@ -162,6 +165,7 @@ internal fun LyricProviderScreen(
     val providerErrorTexts = rememberProviderErrorTexts()
     val autoUpdate = rememberProviderAutoUpdateChoice()
     val pagerState = rememberPagerState { LyriconTab.entries.size }
+    SettingsTabLocateEffect(pagerState)
     val pluginsListState = rememberLazyListState()
     val legacyListState = rememberLazyListState()
 
@@ -482,40 +486,43 @@ internal fun LyricProviderScreen(
                             LyriconTab.Plugins -> LYRICON_PLUGINS_LIST_TEST_TAG
                             LyriconTab.Legacy -> LYRICON_LEGACY_LIST_TEST_TAG
                         }
-                        LyriconTabRefreshList(
-                            listState = listState,
-                            listTestTag = listTag,
-                            topAppBarScrollBehavior = topAppBarScrollBehavior,
-                            refreshContentPadding = refreshContentPadding,
-                            listContentPadding = listContentPadding,
-                            onRefresh = {
-                                loadLocalState(context, providerUiStateFlow, officialUiStateFlow)
-                            },
-                        ) {
-                            when (tab) {
-                                LyriconTab.Plugins -> lyriconPluginsSections(
-                                    official = officialUiState.value,
-                                    autoUpdate = autoUpdate,
-                                    onOpenDownloads = { navigator.navigate(Route.LyricProviderDownloads) },
-                                    pluginContent = {
-                                        OfficialProviderTabContent(
-                                            officialUiState = officialUiState.value,
-                                            expandedStates = expandedStates,
-                                            onOfficialEnabledChange = setOfficialProviderEnabled,
-                                            onUpdateOfficial = updateOfficialProvider,
-                                            onRepairOfficial = repairOfficialProvider,
-                                            onRemoveOfficial = removeOfficialProvider,
-                                            onApplyNowOfficial = applyNowOfficialProvider,
-                                        )
-                                    },
-                                )
-                                LyriconTab.Legacy -> item(key = "lyricon_legacy_content") {
-                                    LegacyProviderTabContent(
-                                        uiState = providerUiState.value,
-                                        groupedModules = groupedModules,
-                                        expandedStates = expandedStates,
-                                        legacyProviderReleaseHome = legacyProviderReleaseHome,
+                        SettingsTab(page) {
+                            SettingsLocateEffect(listState)
+                            LyriconTabRefreshList(
+                                listState = listState,
+                                listTestTag = listTag,
+                                topAppBarScrollBehavior = topAppBarScrollBehavior,
+                                refreshContentPadding = refreshContentPadding,
+                                listContentPadding = listContentPadding,
+                                onRefresh = {
+                                    loadLocalState(context, providerUiStateFlow, officialUiStateFlow)
+                                },
+                            ) {
+                                when (tab) {
+                                    LyriconTab.Plugins -> lyriconPluginsSections(
+                                        official = officialUiState.value,
+                                        autoUpdate = autoUpdate,
+                                        onOpenDownloads = { navigator.navigate(Route.LyricProviderDownloads) },
+                                        pluginContent = {
+                                            OfficialProviderTabContent(
+                                                officialUiState = officialUiState.value,
+                                                expandedStates = expandedStates,
+                                                onOfficialEnabledChange = setOfficialProviderEnabled,
+                                                onUpdateOfficial = updateOfficialProvider,
+                                                onRepairOfficial = repairOfficialProvider,
+                                                onRemoveOfficial = removeOfficialProvider,
+                                                onApplyNowOfficial = applyNowOfficialProvider,
+                                            )
+                                        },
                                     )
+                                    LyriconTab.Legacy -> item(key = "lyricon_legacy_content") {
+                                        LegacyProviderTabContent(
+                                            uiState = providerUiState.value,
+                                            groupedModules = groupedModules,
+                                            expandedStates = expandedStates,
+                                            legacyProviderReleaseHome = legacyProviderReleaseHome,
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -104,6 +104,7 @@ import com.juren233.hyperlyricsenhanced.ui.component.heroPalette
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
 import com.juren233.hyperlyricsenhanced.ui.component.toggleColor
 import com.juren233.hyperlyricsenhanced.ui.component.topBarBottomContent
+import com.juren233.hyperlyricsenhanced.ui.search.settingsAnchor
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
@@ -134,15 +135,20 @@ internal fun WorkspaceCard(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
-/** 卡片内的可视化选项区块容器（标题 + 现有副标题 + 选项宫格 / 分段控件）；左右内边距与设置项一致。 */
+/**
+ * 卡片内的可视化选项区块容器（标题 + 现有副标题 + 选项宫格 / 分段控件）；左右内边距与设置项一致。
+ * 标题已写在卡片上方、这里不重复显示时，用 [searchTitle] 告诉设置搜索这一块叫什么。
+ */
 @Composable
 internal fun CardOptionBlock(
     title: String? = null,
     summary: String? = null,
+    searchTitle: String? = title,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         modifier = Modifier
+            .settingsAnchor(searchTitle)
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {

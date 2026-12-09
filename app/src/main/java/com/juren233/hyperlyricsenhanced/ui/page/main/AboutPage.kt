@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.juren233.hyperlyricsenhanced.R
+import com.juren233.hyperlyricsenhanced.ui.search.SettingsLocateEffect
 import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -47,6 +48,7 @@ fun AboutPage(
 ) {
     val topAppBarScrollBehavior = MiuixScrollBehavior()
     val lazyListState = rememberLazyListState()
+    SettingsLocateEffect(lazyListState)
     val density = LocalDensity.current
     val backgroundFadeDistance = with(density) { 352.dp.toPx() }
     val logoFadeStart = with(density) { 70.dp.toPx() }
