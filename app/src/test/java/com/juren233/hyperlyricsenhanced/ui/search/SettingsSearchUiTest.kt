@@ -20,8 +20,10 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -647,5 +649,94 @@ class SettingsSearchUiTest {
             "过冲回顶并继续上滑挤压后搜索框应收起消失",
             compose.onAllNodesWithText(searchPlaceholder).fetchSemanticsNodes().isEmpty(),
         )
+    }
+
+    @Test
+    fun `home search excludes settings of disabled feature entries and updates when toggled`() {
+        mountMainApp(
+            hyperIsland = true,
+            aod = false,
+            dynamicIsland = false,
+            appleMusic = false,
+            themeMode = 1,
+        )
+
+        val searchPlaceholder = app.getString(R.string.search_settings_placeholder)
+        val homeHeroText = app.getString(R.string.title_lyric_source)
+        compose.onNodeWithText(homeHeroText).performTouchInput {
+            swipeDown(startY = centerY, endY = bottom + 260f, durationMillis = 300L)
+        }
+        settleUi()
+
+        compose.onNodeWithText(searchPlaceholder).performClick()
+        settleUi()
+
+        // 已关闭的功能入口（AOD、通知型灵动岛、Apple Music）及其设置项搜不到。
+        val closedLockScreenAod = app.getString(R.string.title_lock_screen_aod)
+        compose.onNode(hasSetTextAction()).performTextInput(closedLockScreenAod)
+        settleUi()
+        compose.onNodeWithText(app.getString(R.string.search_settings_empty, closedLockScreenAod)).assertIsDisplayed()
+
+        val closedNotificationConfig = app.getString(R.string.title_dynamic_island_config)
+        compose.onNode(hasSetTextAction()).performTextReplacement(closedNotificationConfig)
+        settleUi()
+        compose.onNodeWithText(app.getString(R.string.search_settings_empty, closedNotificationConfig)).assertIsDisplayed()
+
+        val closedAppleMusicSetting = app.getString(R.string.title_apple_music_hide_mandarin_pinyin)
+        compose.onNode(hasSetTextAction()).performTextReplacement(closedAppleMusicSetting)
+        settleUi()
+        compose.onNodeWithText(app.getString(R.string.search_settings_empty, closedAppleMusicSetting)).assertIsDisplayed()
+
+        // 已开启的「米系超级岛歌词」仍可搜到。
+        val islandProgressColor = app.getString(R.string.title_island_progress_color)
+        compose.onNode(hasSetTextAction()).performTextReplacement(islandProgressColor)
+        settleUi()
+        compose.onNodeWithText("超级岛歌词 › 组件").assertIsDisplayed()
+
+        // 取消搜索，进入应用设置，开启「米系息屏歌词」并关闭「米系超级岛歌词」。
+        compose.onNodeWithText(app.getString(android.R.string.cancel)).performClick()
+        settleUi()
+        compose.onNodeWithContentDescription(app.getString(R.string.title_app_settings)).performClick()
+        settleUi()
+
+        compose.onNode(
+            hasText(app.getString(R.string.title_aod_lyrics)) and
+                hasText(app.getString(R.string.feature_entry_state_hidden)),
+        ).performScrollTo().performClick()
+        settleUi()
+        compose.onNode(
+            hasText(app.getString(R.string.title_miui_systemui_enhancement)) and
+                hasText(app.getString(R.string.feature_entry_state_shown)),
+        ).performScrollTo().performClick()
+        settleUi()
+        compose.onNodeWithContentDescription(app.getString(R.string.back)).performClick()
+        settleUi()
+
+        // 回到主页重新打开搜索：刚关闭的超级岛设置（含子页面/触控/媒体卡片）已搜不到，刚开启的 AOD 可搜到。
+        compose.onNodeWithText(searchPlaceholder).performClick()
+        settleUi()
+
+        compose.onNode(hasSetTextAction()).performTextInput(islandProgressColor)
+        settleUi()
+        compose.onNodeWithText(app.getString(R.string.search_settings_empty, islandProgressColor)).assertIsDisplayed()
+
+        val islandTouchTap = app.getString(R.string.island_touch_tap)
+        compose.onNode(hasSetTextAction()).performTextReplacement(islandTouchTap)
+        settleUi()
+        compose.onNodeWithText(app.getString(R.string.search_settings_empty, islandTouchTap)).assertIsDisplayed()
+
+        val mediaCardBg = app.getString(R.string.media_card_background_style)
+        compose.onNode(hasSetTextAction()).performTextReplacement(mediaCardBg)
+        settleUi()
+        compose.onNodeWithText(app.getString(R.string.search_settings_empty, mediaCardBg)).assertIsDisplayed()
+
+        val verbatimGradient = app.getString(R.string.title_gradient_progress)
+        compose.onNode(hasSetTextAction()).performTextReplacement(verbatimGradient)
+        settleUi()
+        compose.onNodeWithText(app.getString(R.string.search_settings_empty, verbatimGradient)).assertIsDisplayed()
+
+        compose.onNode(hasSetTextAction()).performTextReplacement(closedLockScreenAod)
+        settleUi()
+        compose.onNodeWithText("主页").assertIsDisplayed()
     }
 }

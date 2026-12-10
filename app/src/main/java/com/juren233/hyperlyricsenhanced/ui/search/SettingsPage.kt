@@ -16,6 +16,7 @@ import top.yukonga.miuix.kmp.nav.core.NavKey
  * @param parent 上级页面，以及入口所在的标签（[parentTab]），用来拼位置路径；为空表示入口在主页面。
  * @param entryTitle 这一页的入口名，搜到后直接打开这一页；默认与 [title] 相同，null 表示入口本身不作为结果。
  * @param entrySummary 入口的副标题。
+ * @param requiredHomeTile 这一页依赖的主页功能入口磁贴；对应入口关闭时搜索也不展示它与它的子页面。
  */
 enum class SettingsPage(
     @param:StringRes val title: Int,
@@ -25,6 +26,7 @@ enum class SettingsPage(
     @param:StringRes val parentTab: Int? = null,
     @param:StringRes val entryTitle: Int? = title,
     @param:StringRes val entrySummary: Int? = null,
+    val requiredHomeTile: HomeTile? = null,
 ) {
     Home(R.string.home, Route.Main, mainTab = MainTab.Home, entryTitle = null),
     AppleMusic(
@@ -35,15 +37,25 @@ enum class SettingsPage(
     ),
     About(R.string.about, Route.Main, mainTab = MainTab.About, entryTitle = null),
     AppSettings(R.string.title_settings_page, Route.Settings()),
-    HyperIsland(R.string.title_hyper_island_lyrics, Route.HookSettings, entryTitle = R.string.title_hyper_island_lyrics_config),
-    HyperIslandTouch(R.string.title_island_touch_config, Route.HyperIslandTouchSettings),
-    MediaCards(R.string.title_media_cards, Route.MediaCardSettings),
-    LockScreenAod(R.string.title_lock_screen_aod, Route.LockScreenAodSettings),
-    ClassicAod(R.string.title_classic_aod, Route.ClassicAodSettings),
+    HyperIsland(
+        R.string.title_hyper_island_lyrics,
+        Route.HookSettings,
+        entryTitle = R.string.title_hyper_island_lyrics_config,
+        requiredHomeTile = HomeTile.HyperIsland,
+    ),
+    HyperIslandTouch(
+        R.string.title_island_touch_config,
+        Route.HyperIslandTouchSettings,
+        requiredHomeTile = HomeTile.HyperIsland,
+    ),
+    MediaCards(R.string.title_media_cards, Route.MediaCardSettings, requiredHomeTile = HomeTile.HyperIsland),
+    LockScreenAod(R.string.title_lock_screen_aod, Route.LockScreenAodSettings, requiredHomeTile = HomeTile.AodLyrics),
+    ClassicAod(R.string.title_classic_aod, Route.ClassicAodSettings, requiredHomeTile = HomeTile.AodLyrics),
     NotificationIsland(
         R.string.title_dynamic_island_lyrics,
         Route.DynamicIslandNotification,
         entryTitle = R.string.title_dynamic_island_config,
+        requiredHomeTile = HomeTile.NotificationIsland,
     ),
     LyricSettings(R.string.title_lyric_settings, Route.LyricSettings),
 
@@ -133,6 +145,12 @@ enum class SettingsPage(
         parent == null -> listOf(title)
         else -> parentPath
     }
+
+    /** 在主页面当前的 [layout] 下是否能到达这一页（自身与上级页面对应的功能入口都未关闭）。 */
+    fun isReachableIn(layout: MainPageLayout): Boolean =
+        (mainTab == null || mainTab in layout.tabs) &&
+            (requiredHomeTile == null || (layout.homeVisible && requiredHomeTile in layout.homeTiles)) &&
+            (parent == null || parent.isReachableIn(layout))
 
     private val parentPath: List<Int> get() = parent?.path.orEmpty() + listOfNotNull(parentTab)
 

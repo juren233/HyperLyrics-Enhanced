@@ -111,6 +111,106 @@ class SettingsSearchCatalogTest {
     }
 
     @Test
+    fun `entriesFor excludes disabled feature pages and their child pages`() {
+        val hyperIslandPages = setOf(
+            SettingsPage.HyperIsland,
+            SettingsPage.HyperIslandTouch,
+            SettingsPage.MediaCards,
+            SettingsPage.CoverWhitelist,
+            SettingsPage.RealRhythm,
+            SettingsPage.LyricDisplay,
+            SettingsPage.LyricTranslation,
+            SettingsPage.VerbatimLyric,
+            SettingsPage.LyricScroll,
+            SettingsPage.LyricAnimation,
+        )
+        val aodPages = setOf(SettingsPage.LockScreenAod, SettingsPage.ClassicAod)
+        val appleMusicPages = setOf(
+            SettingsPage.AppleMusic,
+            SettingsPage.LyricsImageBackgroundColor,
+            SettingsPage.LyricsImageBackground,
+        )
+        val aboutPages = setOf(
+            SettingsPage.About,
+            SettingsPage.Help,
+            SettingsPage.Changelog,
+            SettingsPage.Contributors,
+            SettingsPage.Licenses,
+        )
+
+        // 关闭「米系超级岛歌词」入口：超级岛工作台及其全部子页、触控与媒体卡片均不可搜到，应用设置里的入口磁贴保留。
+        val noHyperIsland = SettingsSearchCatalog.entriesFor(
+            MainPageLayout(
+                tabs = listOf(MainTab.Home, MainTab.AppleMusic, MainTab.About),
+                homeTiles = setOf(HomeTile.AodLyrics, HomeTile.NotificationIsland),
+            ),
+        )
+        assertTrue(noHyperIsland.none { it.page in hyperIslandPages })
+        assertTrue(noHyperIsland.none { it.mainTile == HomeTile.HyperIsland })
+        assertTrue(noHyperIsland.any { it.page == SettingsPage.AppSettings && it.title == R.string.title_miui_systemui_enhancement })
+        assertTrue(noHyperIsland.any { it.page == SettingsPage.LockScreenAod })
+        assertTrue(noHyperIsland.any { it.page == SettingsPage.NotificationIsland })
+        assertTrue(noHyperIsland.any { it.page == SettingsPage.AppleMusic })
+
+        // 关闭「米系息屏歌词」入口：锁屏 AOD 与自定义 AOD 均不可搜到。
+        val noAod = SettingsSearchCatalog.entriesFor(
+            MainPageLayout(
+                tabs = listOf(MainTab.Home, MainTab.AppleMusic, MainTab.About),
+                homeTiles = setOf(HomeTile.HyperIsland, HomeTile.NotificationIsland),
+            ),
+        )
+        assertTrue(noAod.none { it.page in aodPages })
+        assertTrue(noAod.none { it.mainTile == HomeTile.AodLyrics })
+        assertTrue(noAod.any { it.page == SettingsPage.HyperIsland })
+
+        // 关闭「通知型灵动岛歌词」入口：通知型灵动岛配置页不可搜到。
+        val noDynamicIsland = SettingsSearchCatalog.entriesFor(
+            MainPageLayout(
+                tabs = listOf(MainTab.Home, MainTab.AppleMusic, MainTab.About),
+                homeTiles = setOf(HomeTile.HyperIsland, HomeTile.AodLyrics),
+            ),
+        )
+        assertTrue(noDynamicIsland.none { it.page == SettingsPage.NotificationIsland })
+        assertTrue(noDynamicIsland.none { it.mainTile == HomeTile.NotificationIsland })
+        assertTrue(noDynamicIsland.any { it.page == SettingsPage.HyperIsland })
+
+        // 关闭「Apple Music 体验优化」入口：Apple Music 页及其子页均不可搜到，应用设置里的入口磁贴保留。
+        val noAppleMusic = SettingsSearchCatalog.entriesFor(
+            MainPageLayout(
+                tabs = listOf(MainTab.Home, MainTab.About),
+                homeTiles = setOf(HomeTile.HyperIsland, HomeTile.AodLyrics, HomeTile.NotificationIsland),
+            ),
+        )
+        assertTrue(noAppleMusic.none { it.page in appleMusicPages })
+        assertTrue(noAppleMusic.any { it.page == SettingsPage.AppSettings && it.title == R.string.title_apple_music_optimization_page })
+
+        // 仅 Apple Music 模式：三个主页功能入口全部关闭，对应所有页面均不应保留。
+        val appleMusicOnly = SettingsSearchCatalog.entriesFor(
+            MainPageLayout(
+                tabs = listOf(MainTab.AppleMusic, MainTab.About),
+                homeTiles = emptySet(),
+            ),
+        )
+        assertTrue(appleMusicOnly.none { it.page in hyperIslandPages })
+        assertTrue(appleMusicOnly.none { it.page in aodPages })
+        assertTrue(appleMusicOnly.none { it.page == SettingsPage.NotificationIsland })
+        assertTrue(appleMusicOnly.any { it.page == SettingsPage.AppleMusic })
+        assertTrue(appleMusicOnly.any { it.page == SettingsPage.LyricsImageBackground })
+
+        // 全部功能入口关闭（不支持设备页）：功能页与关于页均被排除，应用设置与歌词设置保留并重映射至应用设置。
+        val unsupportedOnly = SettingsSearchCatalog.entriesFor(
+            MainPageLayout(
+                tabs = listOf(MainTab.Unsupported),
+                homeTiles = emptySet(),
+            ),
+        )
+        assertTrue(unsupportedOnly.none { it.page in hyperIslandPages + aodPages + appleMusicPages + aboutPages })
+        assertTrue(unsupportedOnly.none { it.page == SettingsPage.NotificationIsland || it.page == SettingsPage.Home })
+        assertTrue(unsupportedOnly.any { it.page == SettingsPage.AppSettings })
+        assertTrue(unsupportedOnly.any { it.page == SettingsPage.LyricSettings })
+    }
+
+    @Test
     fun `appleMusicOnly layout resolves localized paths without home`() {
         assumeTrue(runCatching { app.getString(R.string.search_settings_placeholder) }.isSuccess)
 

@@ -331,6 +331,16 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
                     dynamicIslandEntryEnabled = p.getBoolean(UIConstants.KEY_FEATURE_ENTRY_DYNAMIC_ISLAND, true)
                 UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC ->
                     appleMusicEntryEnabled = p.getBoolean(UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC, appleMusicInstalled)
+                null -> {
+                    floatingNavBarEnabled = MoreSettingsPreferences.floatingNavBar(p)
+                    parallelWindowUiEnabled = MoreSettingsPreferences.parallelWindowUi(p)
+                    enableHyperIsland = p.getBoolean(RootConstants.KEY_HOOK_ENABLE_HYPER_ISLAND, RootConstants.DEFAULT_HOOK_ENABLE_HYPER_ISLAND)
+                    enableAodLyrics = p.getBoolean(RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS, RootConstants.DEFAULT_HOOK_ENABLE_AOD_LYRICS)
+                    hyperIslandEntryEnabled = p.getBoolean(UIConstants.KEY_FEATURE_ENTRY_HYPER_ISLAND, xiaomiDevice)
+                    aodLyricsEntryEnabled = p.getBoolean(UIConstants.KEY_FEATURE_ENTRY_AOD_LYRICS, xiaomiDevice)
+                    dynamicIslandEntryEnabled = p.getBoolean(UIConstants.KEY_FEATURE_ENTRY_DYNAMIC_ISLAND, true)
+                    appleMusicEntryEnabled = p.getBoolean(UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC, appleMusicInstalled)
+                }
             }
         }
     }

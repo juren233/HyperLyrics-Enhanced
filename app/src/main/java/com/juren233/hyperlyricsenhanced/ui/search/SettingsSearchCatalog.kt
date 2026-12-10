@@ -75,11 +75,12 @@ object SettingsSearchCatalog {
         }
     }
 
-    /** 按主页面当前的样子能到达的设置项。主页隐藏时，主页上的特殊功能在应用设置里，入口路径也不再显示主页。 */
+    /** 按主页面当前的样子能到达的设置项。对应功能入口关闭的页面与磁贴不纳入；主页隐藏时，主页上的特殊功能在应用设置里，入口路径也不再显示主页。 */
     fun entriesFor(layout: MainPageLayout): List<SettingsSearchEntry> = entries.mapNotNull { entry ->
         when {
-            entry.mainTile != null -> entry.takeIf { it.mainTile in layout.homeTiles }
+            entry.mainTile != null -> entry.takeIf { layout.homeVisible && it.mainTile in layout.homeTiles }
             entry.page == SettingsPage.Home && !layout.homeVisible -> entry.copy(page = SettingsPage.AppSettings)
+            !entry.page.isReachableIn(layout) -> null
             entry.opensPage && !layout.homeVisible && entry.page.parent == null ->
                 entry.copy(pathOverride = entry.page.entryPath(homeVisible = false))
             else -> entry
