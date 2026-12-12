@@ -154,6 +154,8 @@ import top.yukonga.miuix.kmp.icon.extended.Music
 import top.yukonga.miuix.kmp.icon.extended.Tune
 import top.yukonga.miuix.kmp.interfaces.ExperimentalScrollBarApi
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.MiuixPopupUtils
+import androidx.compose.ui.zIndex
 import androidx.core.net.toUri
 
 /** 底栏渐进模糊向上延伸的渐隐高度，与顶栏 PageUtils.TOP_BAR_BLUR_FADE_HEIGHT 一致。 */
@@ -660,6 +662,13 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
                 mainPageLayout = mainPageLayout,
                 onSelectResult = onSelectSearchResult,
             )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(10f),
+            ) {
+                MiuixPopupUtils.MiuixPopupHost()
+            }
         },
         modifier = Modifier.fillMaxSize(),
         bottomBar = {

@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -24,14 +25,17 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.R
+import com.juren233.hyperlyricsenhanced.common.FloatPreferences
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
 import com.juren233.hyperlyricsenhanced.ui.component.TOP_BAR_BOTTOM_CONTENT_TEST_TAG
@@ -358,5 +362,120 @@ class AodSettingsPageUiTest {
         compose.waitForIdle()
         assertEquals(scrolledLyricsAxis, scrollAxisValue(AodSettingsTab.LYRICS), 2f)
         compose.onNodeWithTag(AOD_PREVIEW_TEST_TAG, useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `selecting standby hides card effects and next lyric option while switching preview`() {
+        launch(nowPlaying = playing()) { LockScreenAodSettingsPage() }
+        assertEquals(1, count("显示样式"))
+        assertEquals(1, count("歌词卡片"))
+        assertEquals(1, count("全屏Standby"))
+        assertEquals(1, count("逐字效果"))
+        assertEquals(1, count("灵动圆点"))
+        assertEquals(1, count("歌词滚动"))
+        compose.onNodeWithTag(AOD_STANDBY_PREVIEW_TEST_TAG).assertDoesNotExist()
+
+        compose.onNodeWithText("全屏Standby").performClick()
+        compose.waitForIdle()
+
+        assertEquals(
+            RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, -1),
+        )
+        assertEquals(0, count("逐字效果"))
+        assertEquals(0, count("灵动圆点"))
+        assertEquals(0, count("歌词滚动"))
+        assertEquals(1, count("歌词模糊效果"))
+        assertEquals(1, count("原生模糊"))
+        assertEquals(1, count("模糊值自定义"))
+        assertEquals(1, count("3–6.5 dp"))
+        assertEquals(1, count("歌词模糊动画"))
+        compose.onNodeWithTag(AOD_STANDBY_PREVIEW_TEST_TAG, useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(1, previewCount("测试歌名"))
+        assertEquals(1, previewCount("测试歌手"))
+        assertEquals(1, previewCount("测试歌词第一句"))
+        assertEquals(1, previewCount("测试歌词第二句"))
+
+        // 切回「歌词卡片」时 Standby 模糊 3 项应平滑收起。
+        compose.onNodeWithText("歌词卡片").performClick()
+        compose.waitForIdle()
+        assertEquals(0, count("歌词模糊效果"))
+        assertEquals(0, count("模糊值自定义"))
+        assertEquals(0, count("歌词模糊动画"))
+
+        // 再切回 Standby 验证弹窗与状态持久化；切「歌词」标签页验证显示下一句歌词隐藏。
+        compose.onNodeWithText("全屏Standby").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("歌词").performClick()
+        compose.waitForIdle()
+        assertEquals(0, count("显示下一句歌词"))
+        assertEquals(1, count("翻译/发音显示"))
+        assertEquals(1, count("纯音乐隐藏占位歌词"))
+    }
+
+    @Test
+    fun `standby blur settings support dropdown modes, custom range dialogs, animation switch, and stay absent in classic aod`() {
+        launch(nowPlaying = playing()) { LockScreenAodSettingsPage() }
+        compose.onNodeWithText("全屏Standby").performClick()
+        compose.waitForIdle()
+
+        // 默认「原生模糊」，打开 FloatRangeInputDialog 修改自定义范围并保存。
+        compose.onNodeWithText("模糊值自定义").performClick()
+        compose.waitForIdle()
+        val inputsNative = compose.onAllNodes(hasSetTextAction())
+        assertEquals(2, inputsNative.fetchSemanticsNodes().size)
+        inputsNative[0].performTextReplacement("2.5")
+        inputsNative[1].performTextReplacement("8")
+        compose.onNodeWithText("确认").performClick()
+        compose.waitForIdle()
+        assertEquals(2.5f, FloatPreferences.read(prefs, RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP, -1f), 0.001f)
+        assertEquals(8f, FloatPreferences.read(prefs, RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP, -1f), 0.001f)
+        assertEquals(1, count("2.5–8 dp"))
+
+        // 打开「歌词模糊效果」悬浮列表切换为「高级材质」（英文规范名 Advanced textures），显示 px 范围与整数弹窗。
+        compose.onNodeWithText("歌词模糊效果").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("高级材质").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            AppleLyricsBlurPolicy.ADVANCED_MATERIAL,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT, -1),
+        )
+        assertEquals(1, count("13–26 px"))
+
+        compose.onNodeWithText("模糊值自定义").performClick()
+        compose.waitForIdle()
+        val inputsAdv = compose.onAllNodes(hasSetTextAction())
+        assertEquals(2, inputsAdv.fetchSemanticsNodes().size)
+        inputsAdv[0].performTextReplacement("10")
+        inputsAdv[1].performTextReplacement("30")
+        compose.onNodeWithText("确认").performClick()
+        compose.waitForIdle()
+        assertEquals(10, prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX, -1))
+        assertEquals(30, prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX, -1))
+        assertEquals(1, count("10–30 px"))
+
+        // 打开「歌词模糊动画」开关。
+        compose.onNodeWithText("歌词模糊动画").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            true,
+            prefs.getBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION, false),
+        )
+
+        // 切到「不开启」后隐藏自定义与动画两项。
+        compose.onNodeWithText("歌词模糊效果").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("不开启").performClick()
+        compose.waitForIdle()
+        assertEquals(0, count("模糊值自定义"))
+        assertEquals(0, count("歌词模糊动画"))
+
+        // 自定义 AOD 不应包含 Standby 模糊 3 项。
+        controller?.let(ComposeMainDispatcher::closeActivity)
+        launch(nowPlaying = playing()) { ClassicAodSettingsPage() }
+        assertEquals(0, count("歌词模糊效果"))
+        assertEquals(0, count("模糊值自定义"))
+        assertEquals(0, count("歌词模糊动画"))
     }
 }

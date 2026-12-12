@@ -12,6 +12,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.CardOptionBlock
@@ -20,6 +21,7 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.WorkspaceCar
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.LyricsBlurRangeValue
 import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
 import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -59,14 +61,46 @@ internal fun LazyListScope.aodSettingsTabContent(
     state: AodSettingsState,
     textSizeActions: AodTextSizeActions,
     onSongInfoDisplayStyleSelected: (Int) -> Unit,
+    onStandbyBlurValuesClick: () -> Unit = {},
 ) {
     when (tab) {
         AodSettingsTab.EFFECTS -> {
-            item(key = "aod_effects_title") {
-                SmallTitle(text = stringResource(R.string.title_aod_section_lyric_motion))
+            if (state.spec.hasStyleSelector) {
+                item(key = "aod_style_title") {
+                    SmallTitle(text = stringResource(R.string.title_lock_screen_aod_style))
+                }
+                item(key = "aod_style") {
+                    AodStyleCard(state)
+                }
             }
-            item(key = "aod_effects") {
-                AodDynamicEffectsCard(state)
+            item(key = "aod_effects_group") {
+                AnimatedVisibility(
+                    visible = !state.isStandbyStyle,
+                    enter = SectionEnter,
+                    exit = SectionExit,
+                ) {
+                    Column {
+                        SmallTitle(text = stringResource(R.string.title_aod_section_lyric_motion))
+                        AodDynamicEffectsCard(state)
+                    }
+                }
+            }
+            if (state.spec.hasStyleSelector) {
+                item(key = "aod_standby_effects_group") {
+                    AnimatedVisibility(
+                        visible = state.isStandbyStyle,
+                        enter = SectionEnter,
+                        exit = SectionExit,
+                    ) {
+                        Column {
+                            SmallTitle(text = stringResource(R.string.title_aod_section_lyric_motion))
+                            AodStandbyBlurCard(
+                                state = state,
+                                onBlurValuesClick = onStandbyBlurValuesClick,
+                            )
+                        }
+                    }
+                }
             }
         }
         AodSettingsTab.LYRICS -> {
@@ -133,22 +167,30 @@ private fun AodContentCard(state: AodSettingsState) {
                 )
             }
         }
-        SwitchPreference(
-            title = stringResource(R.string.title_next_lyric_line),
-            summary = stringResource(R.string.summary_aod_show_next_lyric),
-            checked = state.showNextLyric,
-            onCheckedChange = state::updateShowNextLyric,
-        )
-        AnimatedVisibility(visible = state.showNextLyric, enter = SectionEnter, exit = SectionExit) {
-            OverlayDropdownPreference(
-                title = stringResource(R.string.title_aod_next_lyric_style),
-                items = listOf(
-                    stringResource(R.string.option_aod_next_lyric_backing),
-                    stringResource(R.string.option_aod_next_lyric_translation),
-                ),
-                selectedIndex = state.nextLyricStyle,
-                onSelectedIndexChange = state::updateNextLyricStyle,
-            )
+        AnimatedVisibility(
+            visible = !state.isStandbyStyle,
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            Column {
+                SwitchPreference(
+                    title = stringResource(R.string.title_next_lyric_line),
+                    summary = stringResource(R.string.summary_aod_show_next_lyric),
+                    checked = state.showNextLyric,
+                    onCheckedChange = state::updateShowNextLyric,
+                )
+                AnimatedVisibility(visible = state.showNextLyric, enter = SectionEnter, exit = SectionExit) {
+                    OverlayDropdownPreference(
+                        title = stringResource(R.string.title_aod_next_lyric_style),
+                        items = listOf(
+                            stringResource(R.string.option_aod_next_lyric_backing),
+                            stringResource(R.string.option_aod_next_lyric_translation),
+                        ),
+                        selectedIndex = state.nextLyricStyle,
+                        onSelectedIndexChange = state::updateNextLyricStyle,
+                    )
+                }
+            }
         }
         SwitchPreference(
             title = stringResource(R.string.title_aod_hide_pure_music_placeholder),
@@ -330,6 +372,26 @@ private fun AodDuetCard(state: AodSettingsState) {
 }
 
 @Composable
+private fun AodStyleCard(state: AodSettingsState) {
+    WorkspaceCard {
+        CardOptionBlock(searchTitle = stringResource(R.string.title_lock_screen_aod_style)) {
+            VisualOptionGrid(
+                values = listOf(
+                    RootConstants.LOCK_SCREEN_AOD_STYLE_CARD,
+                    RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+                ),
+                labels = listOf(
+                    stringResource(R.string.option_lock_screen_aod_style_card),
+                    stringResource(R.string.option_lock_screen_aod_style_standby),
+                ),
+                selected = state.aodStyle,
+                onSelect = state::updateAodStyle,
+            ) { AodLockScreenStyleGlyph(it) }
+        }
+    }
+}
+
+@Composable
 private fun AodDynamicEffectsCard(state: AodSettingsState) {
     WorkspaceCard {
         if (state.spec.wordSyncEffectKey != null) {
@@ -354,6 +416,62 @@ private fun AodDynamicEffectsCard(state: AodSettingsState) {
                 summary = stringResource(R.string.summary_aod_lyric_scroll),
                 checked = state.lyricScroll,
                 onCheckedChange = state::updateLyricScroll,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AodStandbyBlurCard(
+    state: AodSettingsState,
+    onBlurValuesClick: () -> Unit,
+) {
+    WorkspaceCard {
+        OverlayDropdownPreference(
+            title = stringResource(R.string.title_apple_music_lyrics_blur_effect),
+            items = listOf(
+                stringResource(R.string.option_apple_music_lyrics_blur_effect_off),
+                stringResource(R.string.option_apple_music_lyrics_blur_effect_native),
+                stringResource(R.string.option_apple_music_lyrics_blur_effect_advanced_material),
+            ),
+            selectedIndex = state.standbyBlurEffect,
+            onSelectedIndexChange = state::updateStandbyBlurEffect,
+        )
+        AnimatedVisibility(
+            visible = state.standbyBlurEffect != AppleLyricsBlurPolicy.OFF,
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            ArrowPreference(
+                title = stringResource(R.string.title_apple_music_lyrics_blur_custom_values),
+                endActions = {
+                    if (state.standbyBlurEffect == AppleLyricsBlurPolicy.NATIVE) {
+                        LyricsBlurRangeValue(
+                            minRadius = state.standbyNativeBlurMinRadiusDp,
+                            maxRadius = state.standbyNativeBlurMaxRadiusDp,
+                            unit = "dp",
+                        )
+                    } else {
+                        LyricsBlurRangeValue(
+                            minRadius = state.standbyAdvancedBlurMinRadiusPx.toFloat(),
+                            maxRadius = state.standbyAdvancedBlurMaxRadiusPx.toFloat(),
+                            unit = "px",
+                        )
+                    }
+                },
+                onClick = onBlurValuesClick,
+            )
+        }
+        AnimatedVisibility(
+            visible = state.standbyBlurEffect != AppleLyricsBlurPolicy.OFF,
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            SwitchPreference(
+                title = stringResource(R.string.title_apple_music_lyrics_blur_animation),
+                summary = stringResource(R.string.summary_apple_music_lyrics_blur_animation),
+                checked = state.standbyBlurAnimation,
+                onCheckedChange = state::updateStandbyBlurAnimation,
             )
         }
     }

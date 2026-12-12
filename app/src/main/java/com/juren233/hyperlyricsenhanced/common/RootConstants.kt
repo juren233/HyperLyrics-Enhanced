@@ -68,6 +68,20 @@ object RootConstants {
         "key_hook_lock_screen_aod_interlude_dots"
     const val KEY_HOOK_LOCK_SCREEN_AOD_LYRIC_SCROLL =
         "key_hook_lock_screen_aod_lyric_scroll"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STYLE =
+        "key_hook_lock_screen_aod_style"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT =
+        "key_hook_lock_screen_aod_standby_blur_effect"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION =
+        "key_hook_lock_screen_aod_standby_blur_animation"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP =
+        "key_hook_lock_screen_aod_standby_native_blur_min_radius_dp"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP =
+        "key_hook_lock_screen_aod_standby_native_blur_max_radius_dp"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX =
+        "key_hook_lock_screen_aod_standby_advanced_blur_min_radius_px"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX =
+        "key_hook_lock_screen_aod_standby_advanced_blur_max_radius_px"
     const val KEY_HOOK_CLASSIC_AOD_MAIN_TEXT_SIZE =
         "key_hook_classic_aod_main_text_size"
     const val KEY_HOOK_CLASSIC_AOD_BACKING_TEXT_SIZE =
@@ -468,6 +482,16 @@ object RootConstants {
     const val DEFAULT_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_MAX_RADIUS_PX = AppleMusicPreferenceKeys.DEFAULT_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_MAX_RADIUS_PX
     const val MIN_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX = AppleMusicPreferenceKeys.MIN_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX
     const val MAX_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX = AppleMusicPreferenceKeys.MAX_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT = APPLE_MUSIC_LYRICS_BLUR_EFFECT_NATIVE
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION = false
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP =
+        DEFAULT_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_MIN_RADIUS_DP
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP =
+        DEFAULT_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_MAX_RADIUS_DP
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX =
+        DEFAULT_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_MIN_RADIUS_PX
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX =
+        DEFAULT_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_MAX_RADIUS_PX
     const val DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT = AppleMusicPreferenceKeys.DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT
     const val DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT_WEIGHT = AppleMusicPreferenceKeys.DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT_WEIGHT
     const val MIN_HOOK_LYRICON_PROVIDER_DELAY = -5000
@@ -530,6 +554,9 @@ object RootConstants {
     const val DEFAULT_HOOK_AOD_INTERLUDE_DOTS = false
     /** 「动态效果」类的「歌词滚动」：无翻译无发音且显示下一句歌词时，换句按超级岛的「下一句上浮」滚动。 */
     const val DEFAULT_HOOK_AOD_LYRIC_SCROLL = false
+    const val LOCK_SCREEN_AOD_STYLE_CARD = 0
+    const val LOCK_SCREEN_AOD_STYLE_STANDBY = 1
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE = LOCK_SCREEN_AOD_STYLE_CARD
     const val AOD_NEXT_SONG_PREVIEW_POSITION_LEFT = 0
     const val AOD_NEXT_SONG_PREVIEW_POSITION_CENTER = 1
     const val AOD_NEXT_SONG_PREVIEW_POSITION_RIGHT = 2

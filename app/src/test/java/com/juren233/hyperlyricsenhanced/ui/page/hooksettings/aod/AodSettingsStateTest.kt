@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,6 +48,8 @@ class AodSettingsStateTest {
         assertEquals(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_PAUSE_STYLE, spec.pauseStyleKey)
         assertEquals(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_TRANSLATION_DISPLAY, spec.translationDisplayKey)
         assertEquals(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_WORD_SYNC_EFFECT, spec.wordSyncEffectKey)
+        assertEquals(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, spec.styleKey)
+        assertTrue(spec.hasStyleSelector)
         assertEquals(RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_MAIN_TEXT_SIZE, spec.defaultMainTextSize)
         assertEquals(RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_BACKING_TEXT_SIZE, spec.defaultBackingTextSize)
         assertEquals(RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_TRANSLATION_TEXT_SIZE, spec.defaultTranslationTextSize)
@@ -66,6 +69,8 @@ class AodSettingsStateTest {
         assertEquals(RootConstants.KEY_HOOK_CLASSIC_AOD_SONG_INFO_SHOW_ICON, spec.songInfoShowIconKey)
         assertEquals(RootConstants.DEFAULT_HOOK_CLASSIC_AOD_MAIN_TEXT_SIZE, spec.defaultMainTextSize)
         assertTrue(spec.hasSongInfo)
+        assertFalse(spec.hasStyleSelector)
+        assertEquals(null, spec.styleKey)
     }
 
     @Test
@@ -133,5 +138,105 @@ class AodSettingsStateTest {
         state.updateSongInfoTextSize(20)
         assertTrue(saved.isEmpty())
         assertEquals(RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_NONE, state.songInfoDisplayStyle)
+    }
+
+    @Test
+    fun `lock screen aod style defaults to card, sanitizes invalid values, and persists updates`() {
+        val defaultState = state(AodSettingsSpec.LockScreen)
+        assertEquals(RootConstants.LOCK_SCREEN_AOD_STYLE_CARD, defaultState.aodStyle)
+        assertFalse(defaultState.isStandbyStyle)
+
+        defaultState.updateAodStyle(RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+        assertEquals(RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY, defaultState.aodStyle)
+        assertTrue(defaultState.isStandbyStyle)
+        assertEquals(
+            listOf<Pair<String, Any>>(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE to RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+            ),
+            saved,
+        )
+
+        prefs.edit(commit = true) { putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, 99) }
+        val invalidState = state(AodSettingsSpec.LockScreen)
+        assertEquals(RootConstants.LOCK_SCREEN_AOD_STYLE_CARD, invalidState.aodStyle)
+        assertFalse(invalidState.isStandbyStyle)
+
+        val classicState = state(AodSettingsSpec.Classic)
+        saved.clear()
+        classicState.updateAodStyle(RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+        classicState.updateStandbyBlurEffect(AppleLyricsBlurPolicy.ADVANCED_MATERIAL)
+        classicState.updateStandbyBlurAnimation(true)
+        classicState.updateStandbyNativeBlurRadiusRange(2f, 8f)
+        classicState.updateStandbyAdvancedBlurRadiusRange(10, 30)
+        assertTrue(saved.isEmpty())
+        assertFalse(classicState.isStandbyStyle)
+    }
+
+    @Test
+    fun `standby blur keys exist only on lock screen spec and persist sanitized values`() {
+        val lockSpec = AodSettingsSpec.LockScreen
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT,
+            lockSpec.standbyBlurEffectKey,
+        )
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION,
+            lockSpec.standbyBlurAnimationKey,
+        )
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP,
+            lockSpec.standbyNativeBlurMinRadiusDpKey,
+        )
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP,
+            lockSpec.standbyNativeBlurMaxRadiusDpKey,
+        )
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX,
+            lockSpec.standbyAdvancedBlurMinRadiusPxKey,
+        )
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX,
+            lockSpec.standbyAdvancedBlurMaxRadiusPxKey,
+        )
+
+        val classicSpec = AodSettingsSpec.Classic
+        assertEquals(null, classicSpec.standbyBlurEffectKey)
+        assertEquals(null, classicSpec.standbyBlurAnimationKey)
+        assertEquals(null, classicSpec.standbyNativeBlurMinRadiusDpKey)
+        assertEquals(null, classicSpec.standbyNativeBlurMaxRadiusDpKey)
+        assertEquals(null, classicSpec.standbyAdvancedBlurMinRadiusPxKey)
+        assertEquals(null, classicSpec.standbyAdvancedBlurMaxRadiusPxKey)
+
+        val defaultState = state(lockSpec)
+        assertEquals(AppleLyricsBlurPolicy.NATIVE, defaultState.standbyBlurEffect)
+        assertFalse(defaultState.standbyBlurAnimation)
+        assertEquals(3f, defaultState.standbyNativeBlurMinRadiusDp, 0.001f)
+        assertEquals(6.5f, defaultState.standbyNativeBlurMaxRadiusDp, 0.001f)
+        assertEquals(13, defaultState.standbyAdvancedBlurMinRadiusPx)
+        assertEquals(26, defaultState.standbyAdvancedBlurMaxRadiusPx)
+
+        defaultState.updateStandbyBlurEffect(AppleLyricsBlurPolicy.ADVANCED_MATERIAL)
+        defaultState.updateStandbyBlurAnimation(true)
+        defaultState.updateStandbyNativeBlurRadiusRange(8f, 2f)
+        defaultState.updateStandbyAdvancedBlurRadiusRange(40, 120)
+
+        assertEquals(AppleLyricsBlurPolicy.ADVANCED_MATERIAL, defaultState.standbyBlurEffect)
+        assertTrue(defaultState.standbyBlurAnimation)
+        assertEquals(2f, defaultState.standbyNativeBlurMinRadiusDp, 0.001f)
+        assertEquals(8f, defaultState.standbyNativeBlurMaxRadiusDp, 0.001f)
+        assertEquals(40, defaultState.standbyAdvancedBlurMinRadiusPx)
+        assertEquals(100, defaultState.standbyAdvancedBlurMaxRadiusPx)
+        assertEquals(
+            listOf<Pair<String, Any>>(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT to AppleLyricsBlurPolicy.ADVANCED_MATERIAL,
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION to true,
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP to 2f,
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP to 8f,
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX to 40,
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX to 100,
+            ),
+            saved,
+        )
     }
 }

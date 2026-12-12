@@ -7,6 +7,8 @@ import androidx.compose.ui.Modifier
 import com.juren233.hyperlyricsenhanced.ui.search.settingsAnchor
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.BasicComponent as MiuixBasicComponent
 import top.yukonga.miuix.kmp.preference.ArrowPreference as MiuixArrowPreference
 import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference as MiuixOverlayDropdownPreference
@@ -138,3 +140,27 @@ fun BasicComponent(
     onClick = onClick,
     holdDownState = holdDownState,
 )
+
+/** 歌词模糊自定义范围展示文案（Apple Music 与全屏 Standby 共用格式）。 */
+internal fun formatLyricsBlurRangeText(
+    minRadius: Float,
+    maxRadius: Float,
+    unit: String,
+): String = "${minRadius.displayValue()}–${maxRadius.displayValue()} $unit"
+
+private fun Float.displayValue(): String =
+    if (this % 1f == 0f) toInt().toString() else toString()
+
+/** 歌词模糊自定义范围展示值（Apple Music 与全屏 Standby 共用格式）。 */
+@Composable
+fun LyricsBlurRangeValue(
+    minRadius: Float,
+    maxRadius: Float,
+    unit: String,
+) {
+    Text(
+        text = formatLyricsBlurRangeText(minRadius, maxRadius, unit),
+        fontSize = MiuixTheme.textStyles.body2.fontSize,
+        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+    )
+}

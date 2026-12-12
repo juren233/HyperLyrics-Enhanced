@@ -127,10 +127,9 @@ internal fun NotificationMediaAodLyricHooker.applyAodPluginState(aodView: Any, s
     )
     val songInfo = currentClassicAodEmbeddedSongInfo()
     val fullAodActive = synchronized(NotificationMediaAodLyricHooker.states) {
-        NotificationMediaAodLyricHooker.states.values.any { controllerState ->
-            controllerState.overlay?.root?.isShown == true &&
-                controllerState.aodActive
-        }
+        NotificationMediaAodLyricHooker.isAnyLockScreenAodActive(
+            NotificationMediaAodLyricHooker.states.values
+        )
     }
     val enabled = NotificationMediaAodLyricHooker.isEnabled()
     val viewShown = view.isShown

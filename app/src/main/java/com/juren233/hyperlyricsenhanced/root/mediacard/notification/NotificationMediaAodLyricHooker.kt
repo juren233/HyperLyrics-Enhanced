@@ -70,6 +70,7 @@ object NotificationMediaAodLyricHooker {
         "com.android.systemui.doze.DozeUi\$\$ExternalSyntheticLambda0"
     internal const val AOD_PLUGIN_VIEW_CLASS = "com.miui.aod.AODView"
     internal const val OVERLAY_TAG = "hyperlyrics_aod_media_lyrics"
+    internal const val STANDBY_OVERLAY_TAG = "hyperlyrics_aod_standby_overlay"
     internal const val AOD_PLUGIN_OVERLAY_TAG = "hyperlyrics_aod_notification_lyrics"
     internal const val POSITION_POLL_INTERVAL_MS = 100L
     internal const val NO_LYRIC_PREVIEW_REFRESH_INTERVAL_MS = 500L
@@ -91,7 +92,7 @@ object NotificationMediaAodLyricHooker {
     // 与歌词切换转场同时长、同曲线，卡片高度和歌词一起落地。
     internal const val LOCK_SCREEN_AOD_HEIGHT_ANIMATION_MS = AodLyricTransitionPolicy.MOVE_DURATION_MS
     // Hidden PowerManager level that permits frame submission while the display is dozing.
-    private const val DRAW_WAKE_LOCK_LEVEL = 0x80
+    internal const val DRAW_WAKE_LOCK_LEVEL = 0x80
 
     internal val mainHandler = Handler(Looper.getMainLooper())
     private val hookedClassLoaders = Collections.synchronizedSet(
@@ -392,6 +393,7 @@ object NotificationMediaAodLyricHooker {
         synchronized(states) { states.entries.toList() }.forEach { (_, state) ->
             restoreActions(state)
             removeOverlay(state)
+            removeStandbyOverlay(state)
         }
         states.clear()
         synchronized(aodPluginStates) { aodPluginStates.values.toList() }.forEach {
@@ -408,10 +410,15 @@ object NotificationMediaAodLyricHooker {
 
     fun hideLockScreenOverlays() = runOnMain {
         synchronized(states) { states.values.toList() }.forEach { state ->
-            val overlay = state.overlay ?: return@forEach
-            if (overlay.root.isShown) {
-                overlay.root.visibility = View.GONE
-                HookLogger.i(TAG, "亮屏事件已隐藏锁屏 AOD 歌词覆盖层")
+            state.overlay?.let { overlay ->
+                if (overlay.root.isShown) {
+                    overlay.root.visibility = View.GONE
+                    HookLogger.i(TAG, "亮屏事件已隐藏锁屏 AOD 歌词覆盖层")
+                }
+            }
+            if (state.standbyOverlay != null) {
+                removeStandbyOverlay(state)
+                HookLogger.i(TAG, "亮屏事件已移除全屏 Standby AOD 覆盖层")
             }
         }
     }
@@ -430,7 +437,10 @@ object NotificationMediaAodLyricHooker {
 
             if (methodName == "bindMediaData" || methodName == "detach") {
                 restoreActions(state)
-                if (methodName == "detach") removeOverlay(state)
+                if (methodName == "detach") {
+                    removeOverlay(state)
+                    removeStandbyOverlay(state)
+                }
             }
 
             val result = chain.proceed()
@@ -495,8 +505,8 @@ object NotificationMediaAodLyricHooker {
             runOnMain {
                 var hiddenCount = 0
                 synchronized(states) { states.values.toList() }.forEach { state ->
-                    val overlay = state.overlay ?: return@forEach
-                    if (BuildConfig.DEBUG) {
+                    val overlay = state.overlay
+                    if (BuildConfig.DEBUG && overlay != null) {
                         HookLogger.i(
                             TAG,
                             "AOD_HEADER_VIS header=0x" +
@@ -511,9 +521,15 @@ object NotificationMediaAodLyricHooker {
                                 }"
                         )
                     }
-                    if (becomesVisible && overlay.root.isShown) {
+                    if (becomesVisible) {
+                        if (overlay != null && overlay.root.isShown) {
                             overlay.root.visibility = View.GONE
-                        hiddenCount++
+                            hiddenCount++
+                        }
+                        if (state.standbyOverlay != null) {
+                            removeStandbyOverlay(state)
+                            hiddenCount++
+                        }
                     }
                 }
                 if (becomesVisible && hiddenCount > 0) {
@@ -580,6 +596,38 @@ object NotificationMediaAodLyricHooker {
             chain.thisObject?.let(refreshApi::captureHost)
             return result
         }
+    }
+
+    internal fun removeLockScreenCardOverlay(state: ControllerState) {
+        removeOverlay(state)
+    }
+
+    internal fun removeStandbyOverlay(state: ControllerState) {
+        val standby = state.standbyOverlay ?: return
+        state.standbyOverlay = null
+        standby.release()
+    }
+
+    internal fun releaseOtherStandbyOverlaysForHost(
+        currentState: ControllerState,
+        hostContainer: ViewGroup,
+    ) {
+        val snapshot = synchronized(states) { states.values.toList() }
+        snapshot.forEach { otherState ->
+            if (otherState !== currentState &&
+                otherState.standbyOverlay?.hostContainer === hostContainer
+            ) {
+                removeStandbyOverlay(otherState)
+            }
+        }
+    }
+
+    internal fun isAnyLockScreenAodActive(
+        controllerStates: Iterable<ControllerState>,
+    ): Boolean = controllerStates.any { controllerState ->
+        controllerState.aodActive &&
+            (controllerState.overlay?.root?.isShown == true ||
+                controllerState.standbyOverlay?.root?.isShown == true)
     }
 
     private fun removeOverlay(state: ControllerState) {

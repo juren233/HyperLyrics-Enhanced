@@ -310,5 +310,34 @@ class SettingsSearchCatalogTest {
         assertTrue(SettingsSearchIndex.search(enItems, "built-in plugins").any { it.entry.title == R.string.title_lyric_source })
         val enProgress = SettingsSearchIndex.search(enItems, "Progress Bar Color").first { it.entry.page == SettingsPage.HyperIsland }
         assertEquals("HyperIsland Lyrics › Components", enProgress.locationPath)
+
+        // 锁屏 AOD Standby 模糊条目双语命中且父项兜底指向「显示样式」，自定义 AOD 不包含这些条目。
+        val zhBlurCustom = zhItems.firstOrNull {
+            it.entry.page == SettingsPage.LockScreenAod &&
+                it.entry.title == R.string.title_apple_music_lyrics_blur_custom_values
+        }
+        assertNotNull(zhBlurCustom)
+        assertEquals(
+            listOf(
+                SettingsAnchorKey(zhRes.getString(R.string.title_apple_music_lyrics_blur_custom_values), null),
+                SettingsAnchorKey(zhRes.getString(R.string.title_apple_music_lyrics_blur_effect), null),
+                SettingsAnchorKey(zhRes.getString(R.string.title_lock_screen_aod_style), null),
+            ),
+            zhBlurCustom!!.locateRequest!!.keys,
+        )
+        assertTrue(
+            zhItems.none {
+                it.entry.page == SettingsPage.ClassicAod &&
+                    it.entry.title == R.string.title_apple_music_lyrics_blur_effect
+            },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Lyrics Blur Effect")
+                .any { it.entry.page == SettingsPage.LockScreenAod },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Smooth blur transition")
+                .any { it.entry.page == SettingsPage.LockScreenAod },
+        )
     }
 }

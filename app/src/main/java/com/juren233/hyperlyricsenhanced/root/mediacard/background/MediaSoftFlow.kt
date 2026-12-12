@@ -527,6 +527,7 @@ internal class MediaFlowBackgroundView(
     private var tone = MediaFlowTone.DARK
     private var transitionViewport: Rect? = null
     private val visibleRect = Rect()
+    private var released = false
 
     init {
         isClickable = false
@@ -541,6 +542,7 @@ internal class MediaFlowBackgroundView(
         tone: MediaFlowTone,
         playing: Boolean
     ) {
+        if (released) return
         animationTime = timeline.currentTimeSeconds()
         if (BuildConfig.DEBUG && this.playing != playing) {
             HookLogger.i("MediaFlowCrossfade", "event=playback view=${System.identityHashCode(this)} " +
@@ -619,7 +621,7 @@ internal class MediaFlowBackgroundView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (width <= 0 || height <= 0) return
+        if (released || width <= 0 || height <= 0) return
         artworkFraction = crossfade.draw(SystemClock.uptimeMillis())
         if (BuildConfig.DEBUG && diagnosticFirstDraw) {
             diagnosticFirstDraw = false
@@ -708,7 +710,7 @@ internal class MediaFlowBackgroundView(
     }
 
     private fun shouldScheduleFrames(): Boolean =
-        (playing || crossfade.active) && isAttachedToWindow && windowVisibility == VISIBLE
+        !released && (playing || crossfade.active) && isAttachedToWindow && windowVisibility == VISIBLE
 
     private fun isEffectivelyVisible(): Boolean {
         if (!isShown || !getGlobalVisibleRect(visibleRect) || visibleRect.isEmpty) return false
@@ -730,6 +732,14 @@ internal class MediaFlowBackgroundView(
         crossfade.suspendDrawing()
         if (frameScheduled) Choreographer.getInstance().removeFrameCallback(this)
         frameScheduled = false
+    }
+
+    fun release() {
+        if (released) return
+        released = true
+        stopFrames()
+        appleRenderer?.release()
+        paint.shader = null
     }
 
     companion object {

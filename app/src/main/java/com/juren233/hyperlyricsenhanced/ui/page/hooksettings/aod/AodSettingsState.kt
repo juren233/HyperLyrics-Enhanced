@@ -3,6 +3,7 @@ package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -10,6 +11,9 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodMediaLyricPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyAdvancedBlurRange
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyBlurEffect
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNativeBlurRange
 
 /** 锁屏 AOD 与自定义 AOD 两页各自的存储键与默认字号；歌曲信息五项只有自定义 AOD 有。 */
 internal data class AodSettingsSpec(
@@ -37,14 +41,22 @@ internal data class AodSettingsSpec(
     val wordSyncEffectKey: String? = null,
     val interludeDotsKey: String? = null,
     val lyricScrollKey: String? = null,
+    val styleKey: String? = null,
+    val standbyBlurEffectKey: String? = null,
+    val standbyBlurAnimationKey: String? = null,
+    val standbyNativeBlurMinRadiusDpKey: String? = null,
+    val standbyNativeBlurMaxRadiusDpKey: String? = null,
+    val standbyAdvancedBlurMinRadiusPxKey: String? = null,
+    val standbyAdvancedBlurMaxRadiusPxKey: String? = null,
     val defaultMainTextSize: Int,
     val defaultBackingTextSize: Int,
     val defaultTranslationTextSize: Int,
 ) {
     /** 自定义 AOD 才有「歌曲信息」一组；锁屏 AOD 的歌名歌手由系统媒体卡片自己显示。 */
     val hasSongInfo: Boolean get() = songInfoDisplayStyleKey != null
+    val hasStyleSelector: Boolean get() = styleKey != null
     val hasDynamicEffects: Boolean
-        get() = wordSyncEffectKey != null || interludeDotsKey != null || lyricScrollKey != null
+        get() = wordSyncEffectKey != null || interludeDotsKey != null || lyricScrollKey != null || styleKey != null
 
     companion object {
         val LockScreen = AodSettingsSpec(
@@ -67,6 +79,17 @@ internal data class AodSettingsSpec(
             wordSyncEffectKey = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_WORD_SYNC_EFFECT,
             interludeDotsKey = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_INTERLUDE_DOTS,
             lyricScrollKey = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_LYRIC_SCROLL,
+            styleKey = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE,
+            standbyBlurEffectKey = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT,
+            standbyBlurAnimationKey = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION,
+            standbyNativeBlurMinRadiusDpKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP,
+            standbyNativeBlurMaxRadiusDpKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP,
+            standbyAdvancedBlurMinRadiusPxKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX,
+            standbyAdvancedBlurMaxRadiusPxKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX,
             defaultMainTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_MAIN_TEXT_SIZE,
             defaultBackingTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_BACKING_TEXT_SIZE,
             defaultTranslationTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_TRANSLATION_TEXT_SIZE,
@@ -209,6 +232,53 @@ internal class AodSettingsState(
         } ?: RootConstants.DEFAULT_HOOK_AOD_LYRIC_SCROLL
     )
         private set
+    var aodStyle by mutableIntStateOf(
+        spec.styleKey?.let {
+            AodMediaLyricPolicy.sanitizeLockScreenStyle(
+                prefs.getInt(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE)
+            )
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE
+    )
+        private set
+    var standbyBlurEffect by mutableIntStateOf(
+        spec.standbyBlurEffectKey?.let { prefs.readStandbyBlurEffect(it) }
+            ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT
+    )
+        private set
+    var standbyBlurAnimation by mutableStateOf(
+        spec.standbyBlurAnimationKey?.let {
+            prefs.getBoolean(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION)
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION
+    )
+        private set
+    private val initialStandbyNativeBlurRange =
+        if (spec.standbyNativeBlurMinRadiusDpKey != null && spec.standbyNativeBlurMaxRadiusDpKey != null) {
+            prefs.readStandbyNativeBlurRange(
+                minKey = spec.standbyNativeBlurMinRadiusDpKey,
+                maxKey = spec.standbyNativeBlurMaxRadiusDpKey,
+            )
+        } else {
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP to
+                RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP
+        }
+    var standbyNativeBlurMinRadiusDp by mutableFloatStateOf(initialStandbyNativeBlurRange.first)
+        private set
+    var standbyNativeBlurMaxRadiusDp by mutableFloatStateOf(initialStandbyNativeBlurRange.second)
+        private set
+    private val initialStandbyAdvancedBlurRange =
+        if (spec.standbyAdvancedBlurMinRadiusPxKey != null && spec.standbyAdvancedBlurMaxRadiusPxKey != null) {
+            prefs.readStandbyAdvancedBlurRange(
+                minKey = spec.standbyAdvancedBlurMinRadiusPxKey,
+                maxKey = spec.standbyAdvancedBlurMaxRadiusPxKey,
+            )
+        } else {
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX to
+                RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX
+        }
+    var standbyAdvancedBlurMinRadiusPx by mutableIntStateOf(initialStandbyAdvancedBlurRange.first)
+        private set
+    var standbyAdvancedBlurMaxRadiusPx by mutableIntStateOf(initialStandbyAdvancedBlurRange.second)
+        private set
     var nextSongPreviewPosition by mutableIntStateOf(
         prefs.getInt(
             spec.nextSongPreviewPositionKey,
@@ -247,6 +317,8 @@ internal class AodSettingsState(
 
     val translationDisplayed: Boolean
         get() = translationDisplayMode != RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_OFF
+    val isStandbyStyle: Boolean
+        get() = spec.hasStyleSelector && aodStyle == RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY
 
     fun updateMainTextSize(value: Int) { mainTextSize = value; save(spec.mainTextSizeKey, value) }
     fun updateBackingTextSize(value: Int) { backingTextSize = value; save(spec.backingTextSizeKey, value) }
@@ -298,6 +370,41 @@ internal class AodSettingsState(
         val key = spec.lyricScrollKey ?: return
         lyricScroll = value
         save(key, value)
+    }
+    fun updateAodStyle(value: Int) {
+        val key = spec.styleKey ?: return
+        val sanitized = AodMediaLyricPolicy.sanitizeLockScreenStyle(value)
+        aodStyle = sanitized
+        save(key, sanitized)
+    }
+    fun updateStandbyBlurEffect(value: Int) {
+        val key = spec.standbyBlurEffectKey ?: return
+        val sanitized = AodMediaLyricPolicy.sanitizeStandbyBlurEffect(value)
+        standbyBlurEffect = sanitized
+        save(key, sanitized)
+    }
+    fun updateStandbyBlurAnimation(value: Boolean) {
+        val key = spec.standbyBlurAnimationKey ?: return
+        standbyBlurAnimation = value
+        save(key, value)
+    }
+    fun updateStandbyNativeBlurRadiusRange(minDp: Float, maxDp: Float) {
+        val minKey = spec.standbyNativeBlurMinRadiusDpKey ?: return
+        val maxKey = spec.standbyNativeBlurMaxRadiusDpKey ?: return
+        val (safeMin, safeMax) = AodMediaLyricPolicy.sanitizeStandbyNativeBlurRange(minDp, maxDp)
+        standbyNativeBlurMinRadiusDp = safeMin
+        standbyNativeBlurMaxRadiusDp = safeMax
+        save(minKey, safeMin)
+        save(maxKey, safeMax)
+    }
+    fun updateStandbyAdvancedBlurRadiusRange(minPx: Int, maxPx: Int) {
+        val minKey = spec.standbyAdvancedBlurMinRadiusPxKey ?: return
+        val maxKey = spec.standbyAdvancedBlurMaxRadiusPxKey ?: return
+        val (safeMin, safeMax) = AodMediaLyricPolicy.sanitizeStandbyAdvancedBlurRange(minPx, maxPx)
+        standbyAdvancedBlurMinRadiusPx = safeMin
+        standbyAdvancedBlurMaxRadiusPx = safeMax
+        save(minKey, safeMin)
+        save(maxKey, safeMax)
     }
     fun updateSongInfoDisplayStyle(value: Int) {
         val key = spec.songInfoDisplayStyleKey ?: return

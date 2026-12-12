@@ -61,8 +61,11 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.interfaces.ExperimentalScrollBarApi
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.MiuixPopupUtils
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 
 @Composable
 fun PoetryPage() {
@@ -139,6 +142,13 @@ fun PoetryPage() {
                     }
                     item { Spacer(Modifier.height(16.dp)) }
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(10f),
+            ) {
+                MiuixPopupUtils.MiuixPopupHost()
             }
         }
     ) { padding ->

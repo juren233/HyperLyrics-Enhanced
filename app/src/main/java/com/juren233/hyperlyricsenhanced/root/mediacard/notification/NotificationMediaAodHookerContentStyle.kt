@@ -33,6 +33,7 @@ import android.widget.TextView
 import android.view.animation.DecelerateInterpolator
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
+import com.juren233.hyperlyricsenhanced.common.FloatPreferences
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricDisplayTextPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
@@ -256,7 +257,10 @@ internal fun NotificationMediaAodLyricHooker.lockScreenAodTextStyle(): AodTextSt
     lockScreenAodTextStyle(prefs)
 
 /** 锁屏 AOD 的显示设置；[prefs] 为空时全部取默认值。 */
-internal fun lockScreenAodTextStyle(prefs: SharedPreferences?): AodTextStyleConfig = with(prefs) { AodTextStyleConfig(
+internal fun lockScreenAodTextStyle(prefs: SharedPreferences?): AodTextStyleConfig = with(prefs) {
+    val nativeBlurRange = prefs.readStandbyNativeBlurRange()
+    val advancedBlurRange = prefs.readStandbyAdvancedBlurRange()
+    AodTextStyleConfig(
     mainTextSize = readAodTextSize(
         key = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_MAIN_TEXT_SIZE,
         defaultValue = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_MAIN_TEXT_SIZE,
@@ -333,6 +337,20 @@ internal fun lockScreenAodTextStyle(prefs: SharedPreferences?): AodTextStyleConf
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_LYRIC_SCROLL,
         RootConstants.DEFAULT_HOOK_AOD_LYRIC_SCROLL,
     ) ?: RootConstants.DEFAULT_HOOK_AOD_LYRIC_SCROLL,
+    lockScreenStyle = readLockScreenAodStyle(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE
+    ),
+    standbyBlurEffect = readStandbyBlurEffect(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT
+    ),
+    standbyBlurAnimation = prefs?.getBoolean(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION,
+    ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION,
+    standbyNativeBlurMinRadiusDp = nativeBlurRange.first,
+    standbyNativeBlurMaxRadiusDp = nativeBlurRange.second,
+    standbyAdvancedBlurMinRadiusPx = advancedBlurRange.first,
+    standbyAdvancedBlurMaxRadiusPx = advancedBlurRange.second,
 ) }
 
 internal fun NotificationMediaAodLyricHooker.classicAodTextStyle(): AodTextStyleConfig =
@@ -454,4 +472,60 @@ internal fun SharedPreferences?.readAodPauseStyle(key: String): Int =
         RootConstants.AOD_PAUSE_STYLE_RESTORE,
         RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS,
     )
+
+internal fun SharedPreferences?.readLockScreenAodStyle(key: String): Int =
+    AodMediaLyricPolicy.sanitizeLockScreenStyle(
+        this?.getInt(
+            key,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE,
+        ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE
+    )
+
+internal fun SharedPreferences?.readStandbyBlurEffect(key: String): Int =
+    AodMediaLyricPolicy.sanitizeStandbyBlurEffect(
+        this?.getInt(
+            key,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT,
+        ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT
+    )
+
+internal fun SharedPreferences?.readStandbyNativeBlurRange(
+    minKey: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP,
+    maxKey: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP,
+): Pair<Float, Float> {
+    val configuredMin = if (this != null) {
+        FloatPreferences.read(
+            this,
+            minKey,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP,
+        )
+    } else {
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP
+    }
+    val configuredMax = if (this != null) {
+        FloatPreferences.read(
+            this,
+            maxKey,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP,
+        )
+    } else {
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP
+    }
+    return AodMediaLyricPolicy.sanitizeStandbyNativeBlurRange(configuredMin, configuredMax)
+}
+
+internal fun SharedPreferences?.readStandbyAdvancedBlurRange(
+    minKey: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX,
+    maxKey: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX,
+): Pair<Int, Int> {
+    val configuredMin = this?.getInt(
+        minKey,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX,
+    ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX
+    val configuredMax = this?.getInt(
+        maxKey,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX,
+    ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX
+    return AodMediaLyricPolicy.sanitizeStandbyAdvancedBlurRange(configuredMin, configuredMax)
+}
 

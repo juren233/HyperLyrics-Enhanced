@@ -32,6 +32,7 @@ import android.view.animation.DecelerateInterpolator
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWhitespacePolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
@@ -109,6 +110,17 @@ internal data class AodTextStyleConfig(
     val wordSyncEffect: Boolean = RootConstants.DEFAULT_HOOK_AOD_WORD_SYNC_EFFECT,
     val interludeDots: Boolean = RootConstants.DEFAULT_HOOK_AOD_INTERLUDE_DOTS,
     val lyricScroll: Boolean = RootConstants.DEFAULT_HOOK_AOD_LYRIC_SCROLL,
+    val lockScreenStyle: Int = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE,
+    val standbyBlurEffect: Int = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT,
+    val standbyBlurAnimation: Boolean = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION,
+    val standbyNativeBlurMinRadiusDp: Float =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP,
+    val standbyNativeBlurMaxRadiusDp: Float =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP,
+    val standbyAdvancedBlurMinRadiusPx: Int =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX,
+    val standbyAdvancedBlurMaxRadiusPx: Int =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX,
 ) {
     val translationDisplay: Boolean
         get() = translationDisplayMode != RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_OFF
@@ -142,6 +154,22 @@ internal object AodMediaLyricPolicy {
         (playing || pauseStyle == RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS) &&
         hasLyric &&
         packageMatches
+
+    fun shouldShowStandby(
+        enabled: Boolean,
+        fullAod: Boolean,
+        playing: Boolean,
+        hasContent: Boolean,
+        packageMatches: Boolean,
+        pauseStyle: Int = RootConstants.DEFAULT_HOOK_AOD_PAUSE_STYLE,
+    ): Boolean = shouldShow(
+        enabled = enabled,
+        fullAod = fullAod,
+        playing = playing,
+        hasLyric = hasContent,
+        packageMatches = packageMatches,
+        pauseStyle = pauseStyle,
+    )
 
     fun shouldShowNextSongPreview(
         enabled: Boolean,
@@ -326,6 +354,7 @@ internal object AodMediaLyricPolicy {
         centerGroupVocals: Boolean = RootConstants.DEFAULT_HOOK_AOD_CENTER_GROUP_VOCALS,
         translationDisplayMode: Int = RootConstants.DEFAULT_HOOK_AOD_TRANSLATION_DISPLAY_MODE,
         translationFallback: Boolean = RootConstants.DEFAULT_HOOK_AOD_TRANSLATION_FALLBACK,
+        defaultNonDuetAlignment: AodLyricAlignment = AodLyricAlignment.CENTER,
     ): AodLyricContent {
         val normalizedMain = main.normalized()
         val rawTranslation = translation.normalized()
@@ -413,6 +442,7 @@ internal object AodMediaLyricPolicy {
                 alignedRight = mainAlignedRight,
                 groupVocals = mainGroupVocals,
                 centerGroupVocals = centerGroupVocals,
+                defaultAlignment = defaultNonDuetAlignment,
             ),
             backingAlignment = lyricAlignment(
                 duetLyrics = duetLyrics,
@@ -420,6 +450,7 @@ internal object AodMediaLyricPolicy {
                 alignedRight = backingAlignedRight,
                 groupVocals = false,
                 centerGroupVocals = centerGroupVocals,
+                defaultAlignment = defaultNonDuetAlignment,
             ),
             overlappingAlignment = lyricAlignment(
                 duetLyrics = duetLyrics,
@@ -427,6 +458,7 @@ internal object AodMediaLyricPolicy {
                 alignedRight = overlappingAlignedRight,
                 groupVocals = false,
                 centerGroupVocals = centerGroupVocals,
+                defaultAlignment = defaultNonDuetAlignment,
             ),
             overlappingBackingAlignment = lyricAlignment(
                 duetLyrics = duetLyrics,
@@ -434,6 +466,7 @@ internal object AodMediaLyricPolicy {
                 alignedRight = overlappingBackingAlignedRight,
                 groupVocals = false,
                 centerGroupVocals = centerGroupVocals,
+                defaultAlignment = defaultNonDuetAlignment,
             ),
             nextAlignment = lyricAlignment(
                 duetLyrics = duetLyrics,
@@ -441,6 +474,7 @@ internal object AodMediaLyricPolicy {
                 alignedRight = nextAlignedRight,
                 groupVocals = nextGroupVocals,
                 centerGroupVocals = centerGroupVocals,
+                defaultAlignment = defaultNonDuetAlignment,
             ),
         )
     }
@@ -528,12 +562,44 @@ internal object AodMediaLyricPolicy {
         alignedRight: Boolean,
         groupVocals: Boolean,
         centerGroupVocals: Boolean,
+        defaultAlignment: AodLyricAlignment = AodLyricAlignment.CENTER,
     ): AodLyricAlignment = when {
-        !duetLyrics -> AodLyricAlignment.CENTER
+        !duetLyrics -> defaultAlignment
         centerNonDuetSong -> AodLyricAlignment.CENTER
         groupVocals && centerGroupVocals -> AodLyricAlignment.CENTER
         alignedRight -> AodLyricAlignment.RIGHT
         else -> AodLyricAlignment.LEFT
+    }
+
+    fun sanitizeLockScreenStyle(value: Int): Int = value.takeIf {
+        it == RootConstants.LOCK_SCREEN_AOD_STYLE_CARD ||
+            it == RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY
+    } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE
+
+    fun sanitizeStandbyBlurEffect(value: Int): Int = AppleLyricsBlurPolicy.normalizeMode(value)
+
+    fun sanitizeStandbyNativeBlurRange(minDp: Float, maxDp: Float): Pair<Float, Float> {
+        val safeMin = minDp.coerceIn(
+            RootConstants.MIN_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP,
+            RootConstants.MAX_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP,
+        )
+        val safeMax = maxDp.coerceIn(
+            RootConstants.MIN_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP,
+            RootConstants.MAX_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP,
+        )
+        return minOf(safeMin, safeMax) to maxOf(safeMin, safeMax)
+    }
+
+    fun sanitizeStandbyAdvancedBlurRange(minPx: Int, maxPx: Int): Pair<Int, Int> {
+        val safeMin = minPx.coerceIn(
+            RootConstants.MIN_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX,
+            RootConstants.MAX_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX,
+        )
+        val safeMax = maxPx.coerceIn(
+            RootConstants.MIN_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX,
+            RootConstants.MAX_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX,
+        )
+        return minOf(safeMin, safeMax) to maxOf(safeMin, safeMax)
     }
 
     fun sanitizeTextSize(value: Int, defaultValue: Int, min: Int, max: Int): Int =

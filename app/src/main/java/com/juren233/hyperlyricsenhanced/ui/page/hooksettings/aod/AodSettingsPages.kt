@@ -35,8 +35,11 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.service.LiveLyricService
+import com.juren233.hyperlyricsenhanced.ui.component.FloatRangeInputDialog
 import com.juren233.hyperlyricsenhanced.ui.component.NumberInputDialog
+import com.juren233.hyperlyricsenhanced.ui.component.NumberRangeInputDialog
 import com.juren233.hyperlyricsenhanced.ui.component.SimpleDialog
 import com.juren233.hyperlyricsenhanced.ui.component.SwipeableSegmentedTabs
 import com.juren233.hyperlyricsenhanced.ui.component.TopBarTabsContentSpacing
@@ -161,6 +164,7 @@ private fun AodSettingsPage(spec: AodSettingsSpec, initialTab: Int = 0) {
     var showBackingTextSizeDialog by remember { mutableStateOf(false) }
     var showTranslationTextSizeDialog by remember { mutableStateOf(false) }
     var showSongInfoTextSizeDialog by remember { mutableStateOf(false) }
+    var showStandbyBlurValuesDialog by remember { mutableStateOf(false) }
 
     NumberInputDialog(
         show = showMainTextSizeDialog,
@@ -221,6 +225,58 @@ private fun AodSettingsPage(spec: AodSettingsSpec, initialTab: Int = 0) {
         max = RootConstants.MAX_HOOK_AOD_TRANSLATION_TEXT_SIZE,
         onDismiss = { showSongInfoTextSizeDialog = false },
         onConfirm = state::updateSongInfoTextSize,
+    )
+    FloatRangeInputDialog(
+        show = showStandbyBlurValuesDialog &&
+            state.spec.hasStyleSelector &&
+            state.standbyBlurEffect == AppleLyricsBlurPolicy.NATIVE,
+        title = stringResource(R.string.title_apple_music_lyrics_blur_custom_values),
+        minLabel = stringResource(
+            R.string.label_apple_music_lyrics_blur_min_value,
+            "dp",
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP,
+            RootConstants.MIN_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP,
+            RootConstants.MAX_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP,
+        ),
+        maxLabel = stringResource(
+            R.string.label_apple_music_lyrics_blur_max_value,
+            "dp",
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP,
+            RootConstants.MIN_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP,
+            RootConstants.MAX_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP,
+        ),
+        initialMinValue = state.standbyNativeBlurMinRadiusDp,
+        initialMaxValue = state.standbyNativeBlurMaxRadiusDp,
+        allowedMin = RootConstants.MIN_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP,
+        allowedMax = RootConstants.MAX_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP,
+        onDismiss = { showStandbyBlurValuesDialog = false },
+        onConfirm = state::updateStandbyNativeBlurRadiusRange,
+    )
+    NumberRangeInputDialog(
+        show = showStandbyBlurValuesDialog &&
+            state.spec.hasStyleSelector &&
+            state.standbyBlurEffect == AppleLyricsBlurPolicy.ADVANCED_MATERIAL,
+        title = stringResource(R.string.title_apple_music_lyrics_blur_custom_values),
+        minLabel = stringResource(
+            R.string.label_apple_music_lyrics_blur_min_value,
+            "px",
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX,
+            RootConstants.MIN_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX,
+            RootConstants.MAX_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX,
+        ),
+        maxLabel = stringResource(
+            R.string.label_apple_music_lyrics_blur_max_value,
+            "px",
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX,
+            RootConstants.MIN_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX,
+            RootConstants.MAX_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX,
+        ),
+        initialMinValue = state.standbyAdvancedBlurMinRadiusPx,
+        initialMaxValue = state.standbyAdvancedBlurMaxRadiusPx,
+        allowedMin = RootConstants.MIN_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX,
+        allowedMax = RootConstants.MAX_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_RADIUS_PX,
+        onDismiss = { showStandbyBlurValuesDialog = false },
+        onConfirm = state::updateStandbyAdvancedBlurRadiusRange,
     )
     val missingPostNotificationText =
         stringResource(R.string.dialog_aod_focus_missing_post_notification)
@@ -355,6 +411,7 @@ private fun AodSettingsPage(spec: AodSettingsSpec, initialTab: Int = 0) {
                                         inspectFocusNotificationPrerequisites(true)
                                     }
                                 },
+                                onStandbyBlurValuesClick = { showStandbyBlurValuesDialog = true },
                             )
                         }
                     }

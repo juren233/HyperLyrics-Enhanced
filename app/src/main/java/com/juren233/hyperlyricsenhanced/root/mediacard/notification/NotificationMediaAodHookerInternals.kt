@@ -373,6 +373,7 @@ internal data class ControllerState(
     var aodActive: Boolean = false,
     var playing: Boolean = false,
     var overlay: LyricOverlay? = null,
+    var standbyOverlay: StandbyOverlay? = null,
     val actionVisibilities: MutableMap<View, Int> = LinkedHashMap()
 )
 
@@ -451,7 +452,10 @@ internal class NativeApi private constructor(
     private val actionFields: List<Field>,
     private val mediaControllerField: Field,
     private val mediaDataIsPlayingField: Field,
-    private val mediaDataPackageNameField: Field
+    private val mediaDataPackageNameField: Field,
+    private val mediaDataArtworkField: Field?,
+    private val mediaDataSongField: Field?,
+    private val mediaDataArtistField: Field?,
 ) {
     fun getHolder(controller: Any): Any? = holderField.get(controller)
     fun getMediaData(controller: Any): Any? = mediaDataField.get(controller)
@@ -474,6 +478,15 @@ internal class NativeApi private constructor(
     }
     fun packageName(mediaData: Any?): String? =
         mediaData?.let { mediaDataPackageNameField.get(it) as? String }
+    fun artworkIcon(mediaData: Any?): android.graphics.drawable.Icon? =
+        runCatching { mediaData?.let { mediaDataArtworkField?.get(it) as? android.graphics.drawable.Icon } }
+            .getOrNull()
+    fun songTitle(mediaData: Any?): String? =
+        runCatching { mediaData?.let { mediaDataSongField?.get(it)?.toString() } }
+            .getOrNull()
+    fun artistName(mediaData: Any?): String? =
+        runCatching { mediaData?.let { mediaDataArtistField?.get(it)?.toString() } }
+            .getOrNull()
     fun currentPlaybackPosition(controller: Any): Long? {
         val playbackState = (mediaControllerField.get(controller) as? MediaController)
             ?.playbackState ?: return null
@@ -521,7 +534,16 @@ internal class NativeApi private constructor(
                     "mediaController"
                 ).accessible(),
                 mediaDataIsPlayingField = mediaDataClass.getDeclaredField("isPlaying").accessible(),
-                mediaDataPackageNameField = mediaDataClass.getDeclaredField("packageName").accessible()
+                mediaDataPackageNameField = mediaDataClass.getDeclaredField("packageName").accessible(),
+                mediaDataArtworkField = mediaDataClass.declaredFields
+                    .firstOrNull { it.name == "artwork" }
+                    ?.accessible(),
+                mediaDataSongField = mediaDataClass.declaredFields
+                    .firstOrNull { it.name == "song" }
+                    ?.accessible(),
+                mediaDataArtistField = mediaDataClass.declaredFields
+                    .firstOrNull { it.name == "artist" }
+                    ?.accessible(),
             )
         }
 

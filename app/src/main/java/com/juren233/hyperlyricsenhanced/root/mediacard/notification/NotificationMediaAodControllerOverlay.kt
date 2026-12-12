@@ -337,6 +337,7 @@ internal fun NotificationMediaAodLyricHooker.safeApply(controller: Any, state: C
                 details = "controller=${MediaCardDiagnosticLogger.identity(controller)},error=${MediaCardDiagnosticLogger.sanitize(it.message)}",
             )
             restoreActions(state)
+            NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
             state.overlay?.let { overlay ->
                 runCatching { AodLyricTransition.finish(overlay) }
                 overlay.root.visibility = View.GONE

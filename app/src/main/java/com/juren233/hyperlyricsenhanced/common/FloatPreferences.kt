@@ -22,6 +22,8 @@ internal object FloatPreferences {
         RootConstants.KEY_HOOK_AI_TRANS_TOP_P,
         RootConstants.KEY_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_MIN_RADIUS_DP,
         RootConstants.KEY_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_MAX_RADIUS_DP,
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP,
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MAX_RADIUS_DP,
     )
 
     /** 容忍历史上被写成 Int/Long/Double/String 的值；无法解析时返回默认值。 */

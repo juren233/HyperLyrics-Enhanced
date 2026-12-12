@@ -60,11 +60,11 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Music
 import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.LyricsBlurRangeValue
 import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
 import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -769,13 +769,13 @@ fun AppleMusicOptimizationPage(
                                                 lyricsBlurEffect ==
                                                 RootConstants.APPLE_MUSIC_LYRICS_BLUR_EFFECT_NATIVE
                                             ) {
-                                                AppleLyricsBlurRangeValue(
+                                                LyricsBlurRangeValue(
                                                     minRadius = nativeLyricsBlurMinRadiusDp,
                                                     maxRadius = nativeLyricsBlurMaxRadiusDp,
                                                     unit = "dp",
                                                 )
                                             } else {
-                                                AppleLyricsBlurRangeValue(
+                                                LyricsBlurRangeValue(
                                                     minRadius = advancedLyricsBlurMinRadiusPx.toFloat(),
                                                     maxRadius = advancedLyricsBlurMaxRadiusPx.toFloat(),
                                                     unit = "px",
@@ -1087,22 +1087,6 @@ fun AppleMusicOptimizationPage(
         }
     }
 }
-
-@Composable
-private fun AppleLyricsBlurRangeValue(
-    minRadius: Float,
-    maxRadius: Float,
-    unit: String,
-) {
-    Text(
-        text = "${minRadius.displayValue()}–${maxRadius.displayValue()} $unit",
-        fontSize = MiuixTheme.textStyles.body2.fontSize,
-        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
-    )
-}
-
-private fun Float.displayValue(): String =
-    if (this % 1f == 0f) toInt().toString() else toString()
 
 /** Apple Music 插件有可用更新；[versionName] 为目录给出的新版本名，可能为空。 */
 private data class AppleMusicPluginUpdate(val versionName: String?)

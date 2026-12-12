@@ -916,6 +916,56 @@ class LyriconDataBridgeTest {
         assertFalse(LyriconDataBridge.updatePosition(6_200))
     }
 
+    @Test
+    fun `timelineSnapshot exposes prepared lines, current index, interlude insertion, and text mode fallback`() {
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "timeline-test",
+                name = "Title",
+                artist = "Artist",
+                lyrics = listOf(
+                    RichLyricLine(begin = 5_000, end = 8_000, text = "Line 1"),
+                    RichLyricLine(begin = 8_000, end = 10_000, text = "Line 2"),
+                    RichLyricLine(begin = 20_000, end = 24_000, text = "Line 3"),
+                ),
+            )
+        )
+
+        // 短前奏期间（TitleLine 激活）：时间轴不含 TitleLine，currentIndex = -1。
+        LyriconDataBridge.updatePosition(1_000)
+        val beforeFirst = LyriconDataBridge.timelineSnapshot()
+        assertEquals(listOf("Line 1", "Line 2", "Line 3"), beforeFirst.lines.map { it.text })
+        assertEquals(-1, beforeFirst.currentIndex)
+
+        // 正常演唱第 2 句。
+        LyriconDataBridge.updatePosition(8_500)
+        val atSecond = LyriconDataBridge.timelineSnapshot()
+        assertEquals(1, atSecond.currentIndex)
+        assertEquals("Line 2", atSecond.lines[atSecond.currentIndex].text)
+
+        // 长间奏（10s..20s）：在 Line 2 与 Line 3 之间插入间奏指示行并定位到该行。
+        LyriconDataBridge.updatePosition(13_000)
+        val atInterlude = LyriconDataBridge.timelineSnapshot()
+        assertEquals(4, atInterlude.lines.size)
+        assertEquals(2, atInterlude.currentIndex)
+        assertEquals("•••", atInterlude.lines[2].text)
+        assertEquals("Line 3", atInterlude.lines[3].text)
+
+        // 纯文本模式平滑降级为单行快照。
+        LyriconDataBridge.updateLyric("Fallback Line\nTranslation")
+        val textMode = LyriconDataBridge.timelineSnapshot()
+        assertTrue(textMode.isTextMode)
+        assertEquals(1, textMode.lines.size)
+        assertEquals(0, textMode.currentIndex)
+        assertEquals("Fallback Line", textMode.lines[0].text)
+
+        // 清空后返回空快照。
+        LyriconDataBridge.clearState()
+        val cleared = LyriconDataBridge.timelineSnapshot()
+        assertTrue(cleared.lines.isEmpty())
+        assertEquals(-1, cleared.currentIndex)
+    }
+
     private fun useAppleMusic() {
         LyriconDataBridge.updateLyricPackage(
             OfficialProviderCatalog.APPLE_MUSIC_PACKAGE_NAME

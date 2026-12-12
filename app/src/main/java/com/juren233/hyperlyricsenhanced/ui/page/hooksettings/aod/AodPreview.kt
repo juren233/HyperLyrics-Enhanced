@@ -6,11 +6,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -24,18 +27,31 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -45,6 +61,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -53,10 +70,15 @@ import androidx.compose.ui.unit.sp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.AppleLyricsFlowRenderer
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodLyricAlignment
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodLyricRow
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodMediaLyricPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAodLyricHooker
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyAodPolicy
+import kotlin.math.roundToInt
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
@@ -80,15 +102,20 @@ import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal const val AOD_PREVIEW_TEST_TAG = "aod_preview"
+internal const val AOD_STANDBY_PREVIEW_TEST_TAG = "aod_standby_preview"
 internal const val AOD_APP_ICON_TEST_TAG = "aod_app_icon"
 internal const val AOD_FOCUS_PILL_TEST_TAG = "aod_focus_pill"
 
 /** 示例歌曲：原句、罗马音、下一句为日文，只有翻译随界面语言变化。 */
 private const val SAMPLE_TITLE = "星降る夜"
 private const val SAMPLE_ARTIST = "Hoshino"
+private const val SAMPLE_PREV_MAIN = "風が吹く街角"
 private const val SAMPLE_MAIN = "星が降る夜に"
 private const val SAMPLE_ROMA = "hoshi ga furu yoru ni"
 private const val SAMPLE_NEXT = "君の名前を呼んだ"
+private const val SAMPLE_NEXT_2 = "消えない光を抱いて"
+private const val SAMPLE_NEXT_3 = "夢の続きを歩こう"
+private const val STANDBY_PREVIEW_FLOW_SECONDS = 3.5f
 
 /** 预览按 393dp 宽屏幕上的真实尺寸排版，再整体缩放进设置卡片（同媒体通知卡片预览）。 */
 private val ScreenWidth = 393.dp
@@ -137,16 +164,30 @@ internal fun AodPreview(
     Card(modifier = modifier) {
         BoxWithConstraints(modifier = Modifier.padding(16.dp).fillMaxWidth()) {
             val outer = LocalDensity.current
-            val scale = constraints.maxWidth / (ScreenWidth.value * outer.density)
+            val targetWidth = if (state.isStandbyStyle) {
+                StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
+            } else {
+                ScreenWidth
+            }
+            val screenCorner = if (state.isStandbyStyle) {
+                AodScreenCorner * (StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP / ScreenWidth.value)
+            } else {
+                AodScreenCorner
+            }
+            val scale = constraints.maxWidth / (targetWidth.value * outer.density)
             CompositionLocalProvider(LocalDensity provides Density(outer.density * scale, outer.fontScale)) {
                 Box(
                     modifier = Modifier
-                        .requiredWidth(ScreenWidth)
-                        .squircleClip(cornerRadius = AodScreenCorner)
-                        .squircleBackground(color = AodScreenColor, cornerRadius = AodScreenCorner)
+                        .requiredWidth(targetWidth)
+                        .squircleClip(cornerRadius = screenCorner)
+                        .squircleBackground(color = AodScreenColor, cornerRadius = screenCorner)
                         .testTag(AOD_PREVIEW_TEST_TAG),
                 ) {
-                    if (state.spec.hasSongInfo) ClassicAodScreen(state, song) else LockScreenAodScreen(state, song)
+                    when {
+                        state.spec.hasSongInfo -> ClassicAodScreen(state, song)
+                        state.isStandbyStyle -> LockScreenStandbyScreen(state, song)
+                        else -> LockScreenAodScreen(state, song)
+                    }
                 }
             }
         }
@@ -243,6 +284,296 @@ private fun LockScreenAodScreen(state: AodSettingsState, song: PreviewSong) {
                 AodLyricRows(state, look, song)
             }
         }
+    }
+}
+
+// ============================================================================
+// 全屏 Standby：与运行时共享 StandbyAodPolicy 的画布比例、圆角、字号缩放、逐级模糊与透明度
+// ============================================================================
+
+@Composable
+private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) {
+    val context = LocalContext.current
+    val coverBitmap = remember(song.cover) { song.cover ?: MediaCardPreviewArt.sampleCover() }
+    val coverImage = remember(coverBitmap) { coverBitmap.asImageBitmap() }
+    val flowArtwork = remember(coverBitmap) { MediaFlowArtwork.prepare(coverBitmap, blur = false) }
+    val flowRenderer = remember(flowArtwork) {
+        flowArtwork?.let { AppleLyricsFlowRenderer(context, it) }
+    }
+    DisposableEffect(flowRenderer) {
+        onDispose { flowRenderer?.release() }
+    }
+
+    val canvasWidth = StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
+    val canvasHeight = StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP.dp
+    val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+        canvasWidth = canvasWidth.value,
+        canvasHeight = canvasHeight.value,
+        cutoutLeft = 0f,
+        cutoutRight = 0f,
+        density = 1f,
+    )
+    val coverSide = metrics.coverSide.dp
+    val coverCorner = coverSide * StandbyAodPolicy.COVER_CORNER_FRACTION
+
+    val content = AodMediaLyricPolicy.assembleContent(
+        main = song.lyric,
+        translation = song.translation,
+        backing = null,
+        backingTranslation = null,
+        roma = song.roma,
+        next = song.nextLyric,
+        showNext = false,
+        mainAlignedRight = false,
+        nextAlignedRight = !song.isLive,
+        duetLyrics = state.duetLyrics,
+        centerNonDuetSong = false,
+        centerGroupVocals = state.centerGroupVocals,
+        translationDisplayMode = state.translationDisplayMode,
+        translationFallback = state.translationFallback,
+        defaultNonDuetAlignment = AodLyricAlignment.LEFT,
+    )
+    val mainSp = StandbyAodPolicy.standbyMainTextSizeSp(state.mainTextSize).sp
+    val translationSp = StandbyAodPolicy.standbyTranslationTextSizeSp(state.translationTextSize).sp
+    val activeLook = AodLyricLook(
+        mainFont = TitleFont,
+        mainColor = Color.White,
+        secondaryFont = ArtistFont,
+        secondaryColor = Color(0xCCFFFFFF),
+        lineGap = StandbyAodPolicy.LYRIC_INNER_LINE_GAP_DP.dp,
+    )
+
+    Box(
+        modifier = Modifier
+            .size(canvasWidth, canvasHeight)
+            .testTag(AOD_STANDBY_PREVIEW_TEST_TAG)
+            .drawBehind {
+                drawRect(Color.Black)
+                val renderer = flowRenderer ?: return@drawBehind
+                drawIntoCanvas { canvas ->
+                    renderer.draw(
+                        canvas = canvas.nativeCanvas,
+                        width = size.width.roundToInt().coerceAtLeast(1),
+                        height = size.height.roundToInt().coerceAtLeast(1),
+                        seconds = STANDBY_PREVIEW_FLOW_SECONDS,
+                        fraction = 1f,
+                        tone = MediaFlowTone.DARK,
+                    )
+                }
+            },
+    ) {
+        val coverShape = RoundedCornerShape(coverCorner)
+        Image(
+            bitmap = coverImage,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .offset(x = metrics.coverLeft.dp, y = metrics.coverTop.dp)
+                .size(coverSide)
+                .shadow(StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP.dp, coverShape)
+                .clip(coverShape),
+        )
+        Column(
+            modifier = Modifier
+                .offset(x = metrics.rightPanelLeft.dp, y = metrics.rightPanelTop.dp)
+                .size(metrics.rightPanelWidth.dp, metrics.rightPanelHeight.dp),
+        ) {
+            Text(
+                text = song.title,
+                color = Color(StandbyAodPolicy.TITLE_COLOR_ARGB),
+                fontSize = StandbyAodPolicy.TITLE_TEXT_SIZE_SP.sp,
+                fontFamily = TitleFont,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = song.artist,
+                color = Color(StandbyAodPolicy.ARTIST_COLOR_ARGB),
+                fontSize = StandbyAodPolicy.ARTIST_TEXT_SIZE_SP.sp,
+                fontFamily = ArtistFont,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = StandbyAodPolicy.TITLE_TO_ARTIST_GAP_DP.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(top = StandbyAodPolicy.HEADER_TO_LYRICS_GAP_DP.dp)
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        val topStartColor = if (song.isLive) Color.Black else Color.Transparent
+                        val topFade = StandbyAodPolicy.LYRIC_TOP_FADE_FRACTION
+                        val bottomStart = (1f - StandbyAodPolicy.LYRIC_BOTTOM_FADE_FRACTION)
+                            .coerceAtLeast(topFade)
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to topStartColor,
+                                topFade to Color.Black,
+                                bottomStart to Color.Black,
+                                1f to Color.Transparent,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    },
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = StandbyAodPolicy.LYRIC_TOP_PADDING_DP.dp),
+                    verticalArrangement = Arrangement.spacedBy(StandbyAodPolicy.LYRIC_ITEM_GAP_DP.dp),
+                ) {
+                    if (!song.isLive) {
+                        StandbyPreviewLine(
+                            text = SAMPLE_PREV_MAIN,
+                            distance = 1,
+                            state = state,
+                            alignment = content.mainAlignment,
+                            style = TextStyle(
+                                color = Color.White,
+                                fontFamily = TitleFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = mainSp,
+                            ),
+                        )
+                    }
+                    StandbyActivePreviewEntry(
+                        mainText = content.main.ifEmpty { song.lyric },
+                        translationText = content.translation,
+                        swapTranslation = state.swapTranslation,
+                        alignment = content.mainAlignment,
+                        mainStyle = mainStyle(activeLook, mainSp.value.roundToInt(), wordSync = true)
+                            .copy(fontSize = mainSp, fontWeight = FontWeight.Bold),
+                        translationStyle = TextStyle(
+                            color = activeLook.secondaryColor,
+                            fontFamily = activeLook.secondaryFont,
+                            fontSize = translationSp,
+                        ),
+                    )
+                    if (song.nextLyric.isNotBlank()) {
+                        StandbyPreviewLine(
+                            text = song.nextLyric,
+                            distance = 1,
+                            state = state,
+                            alignment = content.nextAlignment,
+                            style = TextStyle(
+                                color = Color.White,
+                                fontFamily = TitleFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = mainSp,
+                            ),
+                        )
+                    }
+                    if (!song.isLive) {
+                        StandbyPreviewLine(
+                            text = SAMPLE_NEXT_2,
+                            distance = 2,
+                            state = state,
+                            alignment = content.mainAlignment,
+                            style = TextStyle(
+                                color = Color.White,
+                                fontFamily = TitleFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = mainSp,
+                            ),
+                        )
+                        StandbyPreviewLine(
+                            text = SAMPLE_NEXT_3,
+                            distance = 3,
+                            state = state,
+                            alignment = content.mainAlignment,
+                            style = TextStyle(
+                                color = Color.White,
+                                fontFamily = TitleFont,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = mainSp,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandbyActivePreviewEntry(
+    mainText: String,
+    translationText: String,
+    swapTranslation: Boolean,
+    alignment: AodLyricAlignment,
+    mainStyle: TextStyle,
+    translationStyle: TextStyle,
+) {
+    val bias by animateFloatAsState(targetValue = alignmentBias(alignment), label = "standbyActiveBias")
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(StandbyAodPolicy.LYRIC_INNER_LINE_GAP_DP.dp),
+    ) {
+        val rows = if (swapTranslation) listOf(AodLyricRow.TRANSLATION, AodLyricRow.MAIN)
+        else listOf(AodLyricRow.MAIN, AodLyricRow.TRANSLATION)
+        rows.forEach { row ->
+            when (row) {
+                AodLyricRow.MAIN -> Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = BiasAlignment(bias, 0f),
+                ) {
+                    Text(text = mainText, style = mainStyle)
+                }
+                AodLyricRow.TRANSLATION -> if (translationText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = BiasAlignment(bias, 0f),
+                    ) {
+                        Text(text = translationText, style = translationStyle)
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandbyPreviewLine(
+    text: String,
+    distance: Int,
+    state: AodSettingsState,
+    alignment: AodLyricAlignment,
+    style: TextStyle,
+) {
+    val density = LocalDensity.current.density.coerceAtLeast(0.01f)
+    val lineAlpha = StandbyAodPolicy.alphaForDistance(distance)
+    val blurRadiusPx = StandbyAodPolicy.blurRadiusPx(
+        distance = distance,
+        mode = state.standbyBlurEffect,
+        nativeMinRadiusDp = state.standbyNativeBlurMinRadiusDp,
+        nativeMaxRadiusDp = state.standbyNativeBlurMaxRadiusDp,
+        advancedMinRadiusPx = state.standbyAdvancedBlurMinRadiusPx,
+        advancedMaxRadiusPx = state.standbyAdvancedBlurMaxRadiusPx,
+        density = density,
+    )
+    val blurModifier = if (blurRadiusPx > 0) {
+        Modifier.blur((blurRadiusPx / density).dp, BlurredEdgeTreatment.Unbounded)
+    } else {
+        Modifier
+    }
+    val bias by animateFloatAsState(targetValue = alignmentBias(alignment), label = "standbyLineBias")
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(lineAlpha)
+            .then(blurModifier),
+        contentAlignment = BiasAlignment(bias, 0f),
+    ) {
+        Text(
+            text = text,
+            style = style,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -647,6 +978,73 @@ internal fun AodAlignmentGlyph(position: Int, songInfo: Boolean) {
         } else {
             drawGlyphLyrics(top = 0.2f)
             drawGlyphSongInfoBar(bias = bias, top = 0.72f, color = accent)
+        }
+    }
+}
+
+/** 锁屏 AOD 显示样式两格示意图：歌词卡片 / 全屏Standby。 */
+@Composable
+internal fun AodLockScreenStyleGlyph(style: Int) {
+    val accent = MiuixTheme.colorScheme.primary
+    Canvas(modifier = Modifier.size(width = GlyphWidth, height = GlyphHeight)) {
+        drawGlyphScreen()
+        if (style == RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY) {
+            val coverSide = size.height * 0.64f
+            val coverLeft = size.width * 0.10f
+            val coverTop = (size.height - coverSide) / 2f
+            drawRoundRect(
+                color = accent.copy(alpha = 0.90f),
+                topLeft = Offset(coverLeft, coverTop),
+                size = Size(coverSide, coverSide),
+                cornerRadius = CornerRadius(coverSide * 0.16f),
+            )
+            val rightLeft = coverLeft + coverSide + size.width * 0.08f
+            val rightWidth = size.width * 0.88f - rightLeft
+            val titleH = size.height * 0.08f
+            drawRoundRect(
+                color = GlyphLyricDimColor,
+                topLeft = Offset(rightLeft, coverTop + size.height * 0.04f),
+                size = Size(rightWidth * 0.55f, titleH),
+                cornerRadius = CornerRadius(titleH / 2f),
+            )
+            val lyricH = size.height * 0.11f
+            drawRoundRect(
+                color = GlyphLyricColor,
+                topLeft = Offset(rightLeft, coverTop + size.height * 0.28f),
+                size = Size(rightWidth, lyricH),
+                cornerRadius = CornerRadius(lyricH / 2f),
+            )
+            drawRoundRect(
+                color = GlyphLyricDimColor,
+                topLeft = Offset(rightLeft, coverTop + size.height * 0.48f),
+                size = Size(rightWidth * 0.78f, lyricH * 0.85f),
+                cornerRadius = CornerRadius(lyricH / 2f),
+            )
+        } else {
+            val cardW = size.width * 0.68f
+            val cardH = size.height * 0.70f
+            val cardLeft = (size.width - cardW) / 2f
+            val cardTop = (size.height - cardH) / 2f
+            drawRoundRect(
+                color = Color(0xFF28282B),
+                topLeft = Offset(cardLeft, cardTop),
+                size = Size(cardW, cardH),
+                cornerRadius = CornerRadius(size.height * 0.14f),
+            )
+            val miniCover = cardH * 0.32f
+            drawRoundRect(
+                color = accent.copy(alpha = 0.85f),
+                topLeft = Offset(cardLeft + cardW * 0.10f, cardTop + cardH * 0.16f),
+                size = Size(miniCover, miniCover),
+                cornerRadius = CornerRadius(miniCover * 0.25f),
+            )
+            val lineH = cardH * 0.12f
+            drawRoundRect(
+                color = GlyphLyricColor,
+                topLeft = Offset(cardLeft + cardW * 0.16f, cardTop + cardH * 0.62f),
+                size = Size(cardW * 0.68f, lineH),
+                cornerRadius = CornerRadius(lineH / 2f),
+            )
         }
     }
 }

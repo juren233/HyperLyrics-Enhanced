@@ -846,6 +846,9 @@
     <string name="title_aod_word_sync_effect">Word-by-Word</string>
     <string name="title_aod_interlude_dots">Dynamic Dots</string>
     <string name="title_aod_lyric_scroll">Lyric Scroll</string>
+    <string name="title_lock_screen_aod_style">Display Style</string>
+    <string name="option_lock_screen_aod_style_card">Lyrics Card</string>
+    <string name="option_lock_screen_aod_style_standby">Full-Screen Standby</string>
     <string name="summary_island_pure_music_keywords">A song is treated as instrumental when it has at most 5 lyric lines and any line contains one of these keywords (case and punctuation ignored)</string>
     <string name="action_island_pure_music_keyword_add">Add Keyword</string>
     <string name="action_island_pure_music_keywords_reset">Reset to Defaults</string>

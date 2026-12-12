@@ -156,10 +156,19 @@ object LyriconDataBridge : StateResetter {
         val next: IRichLyricLine?,
     )
 
+    internal data class LyricTimelineSnapshot(
+        val lines: List<IRichLyricLine>,
+        val currentIndex: Int,
+        val isTextMode: Boolean,
+        val version: Int,
+    )
+
     private const val INTERLUDE_INDICATOR_TEXT = "•••"
 
     @Volatile
     private var timingNavigator: TimingNavigator<TimedLine> = TimingNavigator(emptyArray())
+    @Volatile
+    private var preparedTimelineLines: List<TimedLine> = emptyList()
     private var unmergedTimingNavigator: TimingNavigator<TimedLine> = TimingNavigator(emptyArray())
     private var interludeTracker = InterludeTracker()
     private var currentInterlude: InterludeTracker.Interlude? = null
@@ -196,6 +205,7 @@ object LyriconDataBridge : StateResetter {
         } else {
             pureMusicCandidateTexts = null
             timingNavigator = TimingNavigator(emptyArray())
+            preparedTimelineLines = emptyList()
             unmergedTimingNavigator = TimingNavigator(emptyArray())
             interludeTracker = InterludeTracker()
         }
@@ -308,6 +318,12 @@ object LyriconDataBridge : StateResetter {
             lines
         }
         timingNavigator = TimingNavigator(lines.toTypedArray())
+        preparedTimelineLines = java.util.Collections.unmodifiableList(
+            lines.filter { line ->
+                line.metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) != true &&
+                    !(line.text.isNullOrBlank() && line.secondary.isNullOrBlank())
+            }
+        )
         unmergedTimingNavigator = TimingNavigator(unmergedLines.toTypedArray())
         interludeTracker = InterludeTracker(lines)
     }
@@ -613,6 +629,7 @@ object LyriconDataBridge : StateResetter {
         currentLyricPackageName = null
         isTextMode = false
         timingNavigator = TimingNavigator(emptyArray())
+        preparedTimelineLines = emptyList()
         unmergedTimingNavigator = TimingNavigator(emptyArray())
         interludeTracker = InterludeTracker()
         playbackPositionEstimator.reset()
@@ -727,6 +744,92 @@ object LyriconDataBridge : StateResetter {
         }
 
         return PreviewLyricLines(null, null)
+    }
+
+    /**
+     * 预处理后的全曲时间轴只读快照与当前行索引，供全屏 Standby 多行歌词视图消费。
+     * 纯文本模式或无完整时间轴时平滑降级为单行快照，不破坏既有调用方。
+     */
+    internal fun timelineSnapshot(): LyricTimelineSnapshot {
+        val version = versionCounter.get()
+        val textMode = isTextMode
+        val baseLines = preparedTimelineLines
+        val activeLine = currentLyricLine
+        val interlude = currentInterlude
+        val interludeLine = currentInterludeLine
+        val plainLyric = currentLyric
+
+        if (textMode || baseLines.isEmpty()) {
+            val single = activeLine?.takeUnless {
+                it.metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true
+            } ?: plainLyric?.takeIf { it.isNotBlank() }?.let { RichLyricLine(text = it) }
+            return if (single != null) {
+                LyricTimelineSnapshot(
+                    lines = java.util.Collections.singletonList(single),
+                    currentIndex = 0,
+                    isTextMode = textMode,
+                    version = version,
+                )
+            } else {
+                LyricTimelineSnapshot(
+                    lines = emptyList(),
+                    currentIndex = -1,
+                    isTextMode = textMode,
+                    version = version,
+                )
+            }
+        }
+
+        if (interlude != null && interludeLine != null) {
+            var insertIndex = baseLines.indexOfFirst { it === interlude.next }
+            if (insertIndex < 0) {
+                insertIndex = baseLines.indexOfFirst { it.begin >= interlude.end }
+                    .let { if (it < 0) baseLines.size else it }
+            }
+            val merged = ArrayList<IRichLyricLine>(baseLines.size + 1).apply {
+                addAll(baseLines.subList(0, insertIndex))
+                add(interludeLine)
+                addAll(baseLines.subList(insertIndex, baseLines.size))
+            }
+            return LyricTimelineSnapshot(
+                lines = java.util.Collections.unmodifiableList(merged),
+                currentIndex = insertIndex,
+                isTextMode = false,
+                version = version,
+            )
+        }
+
+        if (activeLine == null ||
+            activeLine.metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true
+        ) {
+            return LyricTimelineSnapshot(
+                lines = baseLines,
+                currentIndex = -1,
+                isTextMode = false,
+                version = version,
+            )
+        }
+
+        val activeIndex = baseLines.indexOfFirst { it === activeLine }
+            .takeIf { it >= 0 }
+            ?: baseLines.indexOfFirst {
+                it.begin == activeLine.begin && it.text == activeLine.text
+            }
+        return if (activeIndex >= 0) {
+            LyricTimelineSnapshot(
+                lines = baseLines,
+                currentIndex = activeIndex,
+                isTextMode = false,
+                version = version,
+            )
+        } else {
+            LyricTimelineSnapshot(
+                lines = java.util.Collections.singletonList(activeLine),
+                currentIndex = 0,
+                isTextMode = false,
+                version = version,
+            )
+        }
     }
 
     private fun TimingNavigator<TimedLine>.lineAtOrPrevious(position: Long): TimedLine? =

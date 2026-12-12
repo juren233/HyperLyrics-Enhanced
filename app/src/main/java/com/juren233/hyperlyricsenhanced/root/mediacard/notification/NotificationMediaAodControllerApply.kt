@@ -42,6 +42,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.hasLyricLineAdvanced
 import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationRecovery
 import com.juren233.hyperlyricsenhanced.root.HookEntry
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
+import com.juren233.hyperlyricsenhanced.root.island.IslandRuntimePreferenceReader
 import com.juren233.hyperlyricsenhanced.root.utils.DisplayDiagnosticLogger
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.MediaCardDiagnosticLogger
@@ -94,6 +95,20 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
         playerShown = player.isShown
     )
     val textStyle = lockScreenAodTextStyle()
+    if (textStyle.lockScreenStyle == RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY) {
+        applyStandbyState(
+            controller = controller,
+            state = state,
+            api = api,
+            holder = holder,
+            player = player,
+            interactive = interactive,
+            textStyle = textStyle,
+            diagnosticKey = diagnosticKey,
+        )
+        return
+    }
+    NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
     val lyricPackage = LyriconDataBridge.currentLyricPackageName
     val mediaPackage = api.packageName(state.mediaData ?: api.getMediaData(controller))
     val activePlayerPackage = lyricPackage?.takeIf { it.isNotBlank() } ?: mediaPackage
@@ -350,5 +365,167 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
         (overlay.root.parent as? View)?.invalidate()
         NotificationMediaAodLyricHooker.requestAodFrameRefresh(controller.javaClass.classLoader)
     }
+}
+
+@SuppressLint("UseKtx")
+internal fun NotificationMediaAodLyricHooker.applyStandbyState(
+    controller: Any,
+    state: ControllerState,
+    api: NativeApi,
+    holder: Any,
+    player: ViewGroup,
+    interactive: Boolean,
+    textStyle: AodTextStyleConfig,
+    diagnosticKey: String,
+) {
+    restoreActions(state)
+    NotificationMediaAodLyricHooker.removeLockScreenCardOverlay(state)
+
+    val mediaData = state.mediaData ?: api.getMediaData(controller)
+    val lyricPackage = LyriconDataBridge.currentLyricPackageName
+    val mediaPackage = api.packageName(mediaData)
+    val activePlayerPackage = lyricPackage?.takeIf { it.isNotBlank() } ?: mediaPackage
+    val packageMatches = lyricPackage.isNullOrBlank() ||
+        mediaPackage.isNullOrBlank() || lyricPackage == mediaPackage
+
+    val timeline = LyriconDataBridge.timelineSnapshot()
+    val (preparedLines, activeIndex) = buildStandbyPreparedLines(
+        timeline = timeline,
+        style = textStyle,
+        playerPackageName = activePlayerPackage,
+        context = player.context,
+    )
+    val title = api.songTitle(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
+        ?: api.getTitleText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+        ?: LyriconDataBridge.currentSong?.name?.trim().orEmpty()
+    val artist = api.artistName(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
+        ?: api.getArtistText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+        ?: LyriconDataBridge.currentSong?.artist?.trim().orEmpty()
+    val artworkIcon = api.artworkIcon(mediaData)
+    val albumDrawable = (api.getAlbumView(holder) as? ImageView)?.drawable
+    val hasContent = preparedLines.isNotEmpty() ||
+        title.isNotBlank() ||
+        artworkIcon != null ||
+        albumDrawable != null
+    val enabled = NotificationMediaAodLyricHooker.isEnabled()
+    val show = AodMediaLyricPolicy.shouldShowStandby(
+        enabled = enabled,
+        fullAod = state.fullAod,
+        playing = state.playing,
+        hasContent = hasContent,
+        packageMatches = packageMatches,
+        pauseStyle = textStyle.pauseStyle,
+    )
+
+    val decisionReason = if (show) {
+        "standby_policy_passed"
+    } else {
+        when {
+            !enabled -> "feature_disabled"
+            !state.fullAod -> "waiting_full_aod"
+            !state.playing &&
+                textStyle.pauseStyle != RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS ->
+                "pause_policy"
+            !hasContent -> "no_content"
+            !packageMatches -> "package_mismatch"
+            else -> "policy_rejected"
+        }
+    }
+
+    AodEnvironmentDiagnostics.log(
+        context = player.context,
+        stage = "lockscreen_standby_decision",
+        modulePrefs = prefs,
+        view = player,
+        runtime = AodRuntimeDiagnosticState(
+            surface = "lockscreen_standby",
+            fullAod = state.fullAod,
+            playerShown = player.isShown,
+            playing = state.playing,
+            pauseStyle = textStyle.pauseStyle,
+            pauseAllowed = state.playing ||
+                textStyle.pauseStyle == RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS,
+            hasContent = hasContent,
+            packageMatches = packageMatches,
+            showDecision = show,
+            decisionReason = decisionReason,
+            overlayPresent = state.standbyOverlay != null,
+            overlayShown = state.standbyOverlay?.root?.isShown,
+        ),
+        dedupeKey = diagnosticKey,
+    )
+    updatePositionPolling()
+
+    if (!show) {
+        NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
+        DisplayDiagnosticLogger.log(
+            channel = "AOD_LOCK",
+            result = "hidden",
+            reason = decisionReason,
+            extra = "style=standby, interactive=$interactive, fullAod=${state.fullAod}, mediaPackage=${mediaPackage.orEmpty()}",
+            dedupeKey = diagnosticKey,
+        )
+        return
+    }
+
+    val rootContainer = (player.rootView as? ViewGroup)?.takeIf { it !== player }
+    if (rootContainer == null) {
+        NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
+        DisplayDiagnosticLogger.log(
+            channel = "AOD_LOCK",
+            result = "skipped",
+            reason = "standby_root_unavailable",
+            extra = "player=${player.javaClass.name}",
+            dedupeKey = diagnosticKey,
+        )
+        return
+    }
+
+    NotificationMediaAodLyricHooker.releaseOtherStandbyOverlaysForHost(state, rootContainer)
+
+    val existing = state.standbyOverlay
+    if (existing != null && existing.hostContainer !== rootContainer) {
+        NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
+    }
+    val standby = state.standbyOverlay ?: createStandbyOverlay(rootContainer, player.context).also {
+        state.standbyOverlay = it
+    }
+    val simplifyTraditional = NotificationMediaAodLyricHooker.isSimplifyTraditionalLyricsActive(
+        activePlayerPackage
+    )
+    val removeCjkSpaces = prefs?.let {
+        IslandRuntimePreferenceReader.getBoolean(
+            it,
+            RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES,
+            RootConstants.DEFAULT_HOOK_REMOVE_CJK_LYRIC_SPACES,
+        )
+    } == true
+
+    standby.bind(
+        title = title,
+        artist = artist,
+        packageName = mediaPackage ?: activePlayerPackage,
+        artworkIcon = artworkIcon,
+        fallbackAlbumDrawable = albumDrawable,
+        timeline = timeline,
+        preparedLines = preparedLines,
+        activeIndex = activeIndex,
+        style = textStyle,
+        simplifyTraditional = simplifyTraditional,
+        removeCjkSpaces = removeCjkSpaces,
+        playing = state.playing,
+        aodActive = state.aodActive,
+        mainTypeface = api.getTitleText(holder).typeface,
+        secondaryTypeface = api.getArtistText(holder).typeface,
+    )
+    standby.root.bringToFront()
+    DisplayDiagnosticLogger.log(
+        channel = "AOD_LOCK",
+        result = "shown",
+        reason = "standby_visible",
+        extra = "interactive=$interactive, fullAod=${state.fullAod}, lines=${preparedLines.size}, activeIndex=$activeIndex",
+        dedupeKey = diagnosticKey,
+    )
+    NotificationMediaAodLyricHooker.requestAodFrameRefresh(controller.javaClass.classLoader)
 }
 
