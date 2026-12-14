@@ -311,19 +311,19 @@ class SettingsSearchCatalogTest {
         val enProgress = SettingsSearchIndex.search(enItems, "Progress Bar Color").first { it.entry.page == SettingsPage.HyperIsland }
         assertEquals("HyperIsland Lyrics › Components", enProgress.locationPath)
 
-        // 锁屏 AOD Standby 模糊条目双语命中且父项兜底指向「显示样式」，自定义 AOD 不包含这些条目。
+        // 锁屏 AOD Standby 模糊条目迁入「歌词」标签页，自定义 AOD 不包含这些条目；「歌词模糊动画」在 Standby 下不带副标题。
         val zhBlurCustom = zhItems.firstOrNull {
             it.entry.page == SettingsPage.LockScreenAod &&
                 it.entry.title == R.string.title_apple_music_lyrics_blur_custom_values
         }
         assertNotNull(zhBlurCustom)
+        assertEquals(1, zhBlurCustom!!.entry.tab)
         assertEquals(
             listOf(
                 SettingsAnchorKey(zhRes.getString(R.string.title_apple_music_lyrics_blur_custom_values), null),
                 SettingsAnchorKey(zhRes.getString(R.string.title_apple_music_lyrics_blur_effect), null),
-                SettingsAnchorKey(zhRes.getString(R.string.title_lock_screen_aod_style), null),
             ),
-            zhBlurCustom!!.locateRequest!!.keys,
+            zhBlurCustom.locateRequest!!.keys,
         )
         assertTrue(
             zhItems.none {
@@ -333,11 +333,13 @@ class SettingsSearchCatalogTest {
         )
         assertTrue(
             SettingsSearchIndex.search(enItems, "Lyrics Blur Effect")
-                .any { it.entry.page == SettingsPage.LockScreenAod },
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 1 },
         )
-        assertTrue(
-            SettingsSearchIndex.search(enItems, "Smooth blur transition")
-                .any { it.entry.page == SettingsPage.LockScreenAod },
-        )
+        val enBlurAnimHits = SettingsSearchIndex.search(enItems, "Lyrics Blur Animation")
+        assertTrue(enBlurAnimHits.any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 1 })
+        assertTrue(enBlurAnimHits.any { it.entry.page == SettingsPage.AppleMusic })
+        val enSmoothBlurHits = SettingsSearchIndex.search(enItems, "Smooth blur transition")
+        assertTrue(enSmoothBlurHits.any { it.entry.page == SettingsPage.AppleMusic })
+        assertTrue(enSmoothBlurHits.none { it.entry.page == SettingsPage.LockScreenAod })
     }
 }

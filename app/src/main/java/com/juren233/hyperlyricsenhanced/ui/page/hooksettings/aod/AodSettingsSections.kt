@@ -85,23 +85,6 @@ internal fun LazyListScope.aodSettingsTabContent(
                     }
                 }
             }
-            if (state.spec.hasStyleSelector) {
-                item(key = "aod_standby_effects_group") {
-                    AnimatedVisibility(
-                        visible = state.isStandbyStyle,
-                        enter = SectionEnter,
-                        exit = SectionExit,
-                    ) {
-                        Column {
-                            SmallTitle(text = stringResource(R.string.title_aod_section_lyric_motion))
-                            AodStandbyBlurCard(
-                                state = state,
-                                onBlurValuesClick = onStandbyBlurValuesClick,
-                            )
-                        }
-                    }
-                }
-            }
         }
         AodSettingsTab.LYRICS -> {
             item(key = "aod_content_title") {
@@ -115,6 +98,20 @@ internal fun LazyListScope.aodSettingsTabContent(
             }
             item(key = "aod_text_size") {
                 AodTextSizeCard(state, textSizeActions)
+            }
+            if (state.spec.hasStyleSelector) {
+                item(key = "aod_standby_blur") {
+                    AnimatedVisibility(
+                        visible = state.isStandbyStyle,
+                        enter = SectionEnter,
+                        exit = SectionExit,
+                    ) {
+                        AodStandbyBlurCard(
+                            state = state,
+                            onBlurValuesClick = onStandbyBlurValuesClick,
+                        )
+                    }
+                }
             }
             item(key = "aod_duet_title") {
                 SmallTitle(text = stringResource(R.string.title_aod_section_duet))
@@ -475,7 +472,6 @@ private fun AodStandbyBlurCard(
         ) {
             SwitchPreference(
                 title = stringResource(R.string.title_apple_music_lyrics_blur_animation),
-                summary = stringResource(R.string.summary_apple_music_lyrics_blur_animation),
                 checked = state.standbyBlurAnimation,
                 onCheckedChange = state::updateStandbyBlurAnimation,
             )

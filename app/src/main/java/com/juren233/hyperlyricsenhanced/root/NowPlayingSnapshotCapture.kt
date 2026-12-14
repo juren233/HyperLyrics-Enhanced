@@ -4,9 +4,12 @@ package com.juren233.hyperlyricsenhanced.root
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
+import com.juren233.hyperlyricsenhanced.common.media.NowPlayingLyricLine
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshotIpc
+import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.IRichLyricLine
 import com.juren233.hyperlyricsenhanced.root.island.IslandCoverSourceLogo
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 
@@ -59,6 +62,7 @@ internal object NowPlayingSnapshotCapture {
             ).mediaInfo
         }.onFailure { HookLogger.w(TAG, "下一首歌曲信息读取失败: pkg=$packageName", it) }
             .getOrNull()
+        val isDuetSong = song?.lyrics.orEmpty().any { it.isAlignedRight }
         val snapshot = NowPlayingSnapshot(
             packageName = packageName,
             isPlaying = isPlaying,
@@ -74,6 +78,13 @@ internal object NowPlayingSnapshotCapture {
             logoColorful = logo?.colorful == true,
             nextSongTitle = nextSong?.title.clean(),
             nextSongArtist = nextSong?.artist.clean(),
+            isDuetSong = isDuetSong,
+            lyricAlignedRight = line?.isAlignedRight == true,
+            lyricGroupVocals = line.isGroupVocals(),
+            nextLyricAlignedRight = next?.isAlignedRight == true,
+            nextLyricGroupVocals = next.isGroupVocals(),
+            prevLyrics = previewLyrics.previousLines.map { it.toSnapshotLine() },
+            nextLyrics = previewLyrics.nextLines.map { it.toSnapshotLine() },
         )
         return NowPlayingCapture(snapshot, cover, logoBitmap)
     }
@@ -81,6 +92,17 @@ internal object NowPlayingSnapshotCapture {
     private const val TAG = "NowPlayingPublisher"
 
     private fun String?.clean(): String = this?.trim().orEmpty()
+
+    private fun IRichLyricLine?.isGroupVocals(): Boolean =
+        this?.metadata?.getBoolean(LyricMetadataKeys.GROUP_VOCALS) == true
+
+    private fun IRichLyricLine.toSnapshotLine(): NowPlayingLyricLine = NowPlayingLyricLine(
+        text = text.clean(),
+        translation = translation.clean(),
+        roma = roma.clean(),
+        alignedRight = isAlignedRight,
+        groupVocals = isGroupVocals(),
+    )
 
     // 同一个位图对象只算一次指纹；只在推送用的工作线程上调用。
     @Volatile

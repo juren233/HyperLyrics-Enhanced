@@ -235,6 +235,21 @@ class HyperIslandWorkspacePerfTest {
         assertTrue(measureCount > firstMeasures)
     }
 
+    private fun awaitCoverColorsReady(cover: Bitmap, coverKey: String, timeoutMs: Long = 2_000L) {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (IslandLiveCoverColors.cached(cover, coverKey) == null && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+            compose.waitForIdle()
+            Thread.sleep(10)
+        }
+        assertNotNull("等待封面取色完成超时: key=$coverKey", IslandLiveCoverColors.cached(cover, coverKey))
+        // 推进主线程队列与 Compose 帧，确保异步取色写回触发的重组已完全落定。
+        repeat(2) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+            compose.waitForIdle()
+        }
+    }
+
     @Test
     fun lyricLineChangesDoNotRecomposeNonLyricConsumersInProvideIslandLivePreview() {
         val cover = createBitmap(32, 32).apply { eraseColor(Color.BLUE) }
@@ -267,11 +282,7 @@ class HyperIslandWorkspacePerfTest {
                 }
             }
         }
-        repeat(6) {
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            compose.waitForIdle()
-            Thread.sleep(10)
-        }
+        awaitCoverColorsReady(cover, "k-1")
         val initialHost = hostProbe.count
         val initialTrack = trackProbe.count
         val initialLyric = lyricProbe.count
@@ -328,11 +339,7 @@ class HyperIslandWorkspacePerfTest {
                 }
             }
         }
-        repeat(6) {
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-            compose.waitForIdle()
-            Thread.sleep(10)
-        }
+        awaitCoverColorsReady(cover, "k-real")
         val baseTrackCompositions = trackProbe.count
         val baseFullNextSongCompositions = fullNextSongProbe.count
         val baseLyricCompositions = lyricProbe.count

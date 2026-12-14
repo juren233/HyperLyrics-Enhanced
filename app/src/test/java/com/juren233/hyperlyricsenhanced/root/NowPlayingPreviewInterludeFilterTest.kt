@@ -18,6 +18,7 @@ import com.juren233.hyperlyricsenhanced.lyric.model.Song
 import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -212,5 +213,81 @@ class NowPlayingPreviewInterludeFilterTest {
         } finally {
             publisher.handle(context, NowPlayingSnapshotIpc.Request.Unsubscribe(token), -1)
         }
+    }
+
+    @Test
+    fun captureIncludesContextWindowFilteringInterludesAndPreservesDuetMetadataAcrossIpc() {
+        val song = Song(
+            id = "song-duet-context",
+            name = "对唱上下文",
+            artist = "歌手A / 歌手B",
+            duration = 90_000L,
+            lyrics = listOf(
+                RichLyricLine(
+                    begin = 1_000L,
+                    end = 4_000L,
+                    duration = 3_000L,
+                    text = "第一句左唱",
+                    translation = "Line 1",
+                    roma = "line 1",
+                    isAlignedRight = false,
+                ),
+                RichLyricLine(
+                    begin = 4_500L,
+                    end = 8_000L,
+                    duration = 3_500L,
+                    text = "第二句右唱",
+                    translation = "Line 2",
+                    roma = "line 2",
+                    isAlignedRight = true,
+                ),
+                // 8s -> 20s 为长间奏（12s >= 7s），期间也有占位空行
+                RichLyricLine(begin = 8_000L, end = 8_000L, duration = 0L, text = ""),
+                RichLyricLine(
+                    begin = 20_000L,
+                    end = 24_000L,
+                    duration = 4_000L,
+                    text = "第三句合唱",
+                    translation = "Line 3",
+                    roma = "line 3",
+                    isAlignedRight = false,
+                    metadata = com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf(
+                        LyricMetadataKeys.GROUP_VOCALS to "true",
+                    ),
+                ),
+                RichLyricLine(begin = 24_500L, end = 28_000L, duration = 3_500L, text = "第四句右唱", isAlignedRight = true),
+                RichLyricLine(begin = 28_500L, end = 32_000L, duration = 3_500L, text = "第五句", isAlignedRight = false),
+                RichLyricLine(begin = 32_500L, end = 36_000L, duration = 3_500L, text = "第六句", isAlignedRight = false),
+                RichLyricLine(begin = 36_500L, end = 40_000L, duration = 3_500L, text = "第七句", isAlignedRight = false),
+            ),
+        )
+        LyriconDataBridge.updateLyricPackage("com.example.player")
+        LyriconDataBridge.updatePlaybackState(true)
+        LyriconDataBridge.updateSong(song)
+
+        // 位于第 2 句（右唱）时：上一句为第 1 句，后续窗口跳过空白占位行取到第 3..6 句（最多 4 句）
+        LyriconDataBridge.updatePosition(5_000L)
+        val capturedAtLine2 = NowPlayingSnapshotCapture.capture(context)!!.snapshot
+        assertTrue(capturedAtLine2.isDuetSong)
+        assertTrue(capturedAtLine2.lyricAlignedRight)
+        assertFalse(capturedAtLine2.lyricGroupVocals)
+        assertFalse(capturedAtLine2.nextLyricAlignedRight)
+        assertTrue(capturedAtLine2.nextLyricGroupVocals)
+        assertEquals(listOf("第一句左唱"), capturedAtLine2.prevLyrics.map { it.text })
+        assertEquals(listOf("第三句合唱", "第四句右唱", "第五句", "第六句"), capturedAtLine2.nextLyrics.map { it.text })
+        assertTrue(capturedAtLine2.nextLyrics[0].groupVocals)
+        assertTrue(capturedAtLine2.nextLyrics[1].alignedRight)
+
+        // 经 IPC 编解码往返后完全一致
+        val roundTripped = NowPlayingSnapshotIpc.decode(NowPlayingSnapshotIpc.encode(capturedAtLine2, null, null))
+        assertEquals(capturedAtLine2, roundTripped)
+
+        // 进入长间奏（•••）：仍保持第 2 句及其上下文，不出现 •••
+        LyriconDataBridge.updatePosition(12_000L)
+        assertEquals("•••", LyriconDataBridge.currentLyricLine?.text)
+        val capturedInInterlude = NowPlayingSnapshotCapture.capture(context)!!.snapshot
+        assertEquals("第二句右唱", capturedInInterlude.lyric)
+        assertEquals(listOf("第一句左唱"), capturedInInterlude.prevLyrics.map { it.text })
+        assertEquals(listOf("第三句合唱", "第四句右唱", "第五句", "第六句"), capturedInInterlude.nextLyrics.map { it.text })
     }
 }

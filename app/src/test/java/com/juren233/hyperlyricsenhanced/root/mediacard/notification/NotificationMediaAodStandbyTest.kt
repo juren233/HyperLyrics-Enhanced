@@ -4343,6 +4343,190 @@ class NotificationMediaAodStandbyTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `next song preview row stays unblurred and clears residual blur in both native and advanced material modes`() {
+        val line0 = RichLyricLine(begin = 0L, end = 2_000L, text = "Line 0")
+        val line1 = RichLyricLine(begin = 2_000L, end = 4_000L, text = "Line 1")
+        LyriconDataBridge.updateSong(Song(id = "next-blur-1", name = "Song", artist = "Artist", lyrics = listOf(line0, line1)))
+        LyriconDataBridge.updatePosition(2_500L) // activeIndex = 1, line0 is neighbor (distance=1)
+        val timeline = LyriconDataBridge.timelineSnapshot()
+
+        val l0 = StandbyPreparedLine(
+            sourceLine = line0,
+            content = AodMediaLyricPolicy.assembleContent(
+                main = "Line 0",
+                translation = null,
+                backing = null,
+                backingTranslation = null,
+                roma = null,
+                defaultNonDuetAlignment = AodLyricAlignment.LEFT,
+            ),
+            isInterlude = false,
+            isNextSongPreview = false,
+        )
+        val l1 = StandbyPreparedLine(
+            sourceLine = line1,
+            content = AodMediaLyricPolicy.assembleContent(
+                main = "Line 1",
+                translation = null,
+                backing = null,
+                backingTranslation = null,
+                roma = null,
+                defaultNonDuetAlignment = AodLyricAlignment.LEFT,
+            ),
+            isInterlude = false,
+            isNextSongPreview = false,
+        )
+        val nextPreview = StandbyPreparedLine(
+            sourceLine = null,
+            content = AodMediaLyricPolicy.assembleContent(
+                main = "",
+                translation = null,
+                backing = null,
+                backingTranslation = null,
+                roma = null,
+                next = "下一首：Next Track",
+                showNext = true,
+                defaultNonDuetAlignment = AodLyricAlignment.LEFT,
+            ),
+            isInterlude = false,
+            isNextSongPreview = true,
+        )
+
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val nativeRadii = linkedMapOf<View, MutableList<Float?>>()
+        val advApplies = linkedMapOf<View, MutableList<Int>>()
+        val advClears = mutableListOf<View>()
+        standby.setNativeBlurObserverForTest { view, radius ->
+            nativeRadii.getOrPut(view) { mutableListOf() }.add(radius)
+        }
+        standby.setHyperOsBlurBackendForTest(
+            object : StandbyHyperOsBlurBackend {
+                override fun apply(view: View, radiusPx: Int): Boolean {
+                    advApplies.getOrPut(view) { mutableListOf() }.add(radiusPx)
+                    return true
+                }
+
+                override fun clear(view: View) {
+                    advClears += view
+                }
+            },
+        )
+
+        try {
+            val nativeStyle = standbyStyle().copy(
+                standbyBlurEffect = AppleLyricsBlurPolicy.NATIVE,
+                standbyBlurAnimation = true,
+                nextSongPreview = true,
+            )
+            standby.bind(
+                title = "Song",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = listOf(l0, l1, nextPreview),
+                activeIndex = 1,
+                style = nativeStyle,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            layoutRoot1200()
+
+            val neighborView = standby.lyricsColumn.getChildAt(0)
+            val previewView = standby.lyricsColumn.getChildAt(2)
+            assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, previewView.alpha, 0.001f)
+            assertTrue(
+                "相邻普通非当前句在原生模糊下应有 >0 模糊半径",
+                (nativeRadii[neighborView]?.lastOrNull() ?: 0f) > 0f,
+            )
+            assertNull(
+                "下首预告行在原生模糊下应为 null(0) 模糊",
+                nativeRadii[previewView]?.lastOrNull(),
+            )
+
+            // 切换到高级材质模式：相邻普通句应有 >0 px 模糊，下首预告行应立即清除且动画后仍保持 0 模糊。
+            val advStyle = nativeStyle.copy(
+                standbyBlurEffect = AppleLyricsBlurPolicy.ADVANCED_MATERIAL,
+                standbyAdvancedBlurMinRadiusPx = 13,
+                standbyAdvancedBlurMaxRadiusPx = 26,
+            )
+            standby.bind(
+                title = "Song",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = listOf(l0, l1, nextPreview),
+                activeIndex = 1,
+                style = advStyle,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            idle(StandbyAodPolicy.BLUR_ANIMATION_DURATION_MS + 100L)
+            val advNeighborView = standby.lyricsColumn.getChildAt(0)
+            val advPreviewView = standby.lyricsColumn.getChildAt(2)
+            assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, advPreviewView.alpha, 0.001f)
+            assertTrue(
+                "相邻普通非当前句在高级材质下应施加 >0 模糊",
+                (advApplies[advNeighborView]?.lastOrNull() ?: 0) > 0,
+            )
+            assertTrue(
+                "下首预告行在高级材质下不应施加非零模糊",
+                advApplies[advPreviewView].orEmpty().all { it == 0 },
+            )
+            assertTrue(
+                "下首预告行在原生/高级材质模式下应发出清零通知",
+                nativeRadii[previewView].orEmpty().all { it == null } && nativeRadii[previewView]?.isNotEmpty() == true &&
+                    nativeRadii[advPreviewView].orEmpty().all { it == null } && nativeRadii[advPreviewView]?.isNotEmpty() == true,
+            )
+
+            // 模拟复用曾被高级材质模糊过的视图作为下首预告：传入 isNextSongPreview=true 的 0 半径后应立即调用 clear。
+            val reusedController = StandbyBlurController(
+                backend = object : StandbyHyperOsBlurBackend {
+                    override fun apply(view: View, radiusPx: Int): Boolean {
+                        advApplies.getOrPut(view) { mutableListOf() }.add(radiusPx)
+                        return true
+                    }
+
+                    override fun clear(view: View) {
+                        advClears += view
+                    }
+                },
+            )
+            val reusedView = View(activity)
+            reusedController.apply(
+                view = reusedView,
+                mode = AppleLyricsBlurPolicy.ADVANCED_MATERIAL,
+                targetRadiusPx = StandbyAodPolicy.blurRadiusPx(1, advStyle, 3f, isNextSongPreview = false),
+                animate = false,
+                isShown = true,
+            ) {}
+            assertTrue((advApplies[reusedView]?.lastOrNull() ?: 0) > 0)
+            reusedController.apply(
+                view = reusedView,
+                mode = AppleLyricsBlurPolicy.ADVANCED_MATERIAL,
+                targetRadiusPx = StandbyAodPolicy.blurRadiusPx(1, advStyle, 3f, isNextSongPreview = true),
+                animate = false,
+                isShown = true,
+            ) {}
+            assertTrue("复用视图转为下首预告后应立即清除高级材质模糊", advClears.contains(reusedView))
+        } finally {
+            standby.release()
+        }
+    }
+
     private fun createMinimalCardOverlay(): LyricOverlay {
         val root = LinearLayout(activity)
         player.addView(root)

@@ -821,7 +821,7 @@
     <string name="title_aod_hide_pure_music_placeholder">纯音乐隐藏占位歌词</string>
     <string name="title_aod_dynamic_effects">动态效果</string>
     <string name="title_aod_section_content">歌词内容</string>
-    <string name="title_aod_section_text_size">字号</string>
+    <string name="title_aod_section_text_size">视觉</string>
     <string name="title_aod_section_duet">对唱</string>
     <string name="title_aod_section_playback">暂停与切歌</string>
     <string name="tab_aod_lyrics">歌词</string>
@@ -832,7 +832,11 @@
     <string name="summary_aod_word_sync_effect">按逐字时间点亮正在唱的歌词</string>
     <string name="summary_aod_interlude_dots">前奏和间奏时显示动态圆点</string>
     <string name="summary_aod_lyric_scroll">显示下一句且不显示翻译时，换句向上滚动</string>
+    <string name="sample_aod_prev_translation">风吹过的街角</string>
     <string name="sample_aod_translation">在星星坠落的夜晚</string>
+    <string name="sample_aod_next_translation">呼唤了你的名字</string>
+    <string name="sample_aod_next_2_translation">怀抱着不灭的光芒</string>
+    <string name="sample_aod_next_3_translation">继续走向梦的延续</string>
     <string name="title_aod_word_sync_effect">逐字效果</string>
     <string name="title_aod_interlude_dots">灵动圆点</string>
     <string name="title_aod_lyric_scroll">歌词滚动</string>

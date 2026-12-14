@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -63,6 +65,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -70,10 +73,12 @@ import androidx.compose.ui.unit.sp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.media.NowPlayingLyricLine
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.AppleLyricsFlowRenderer
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodLyricAlignment
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodLyricContent
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodLyricRow
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodMediaLyricPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodWordSyncTextView
@@ -111,11 +116,15 @@ internal const val AOD_FOCUS_PILL_TEST_TAG = "aod_focus_pill"
 private const val SAMPLE_TITLE = "星降る夜"
 private const val SAMPLE_ARTIST = "Hoshino"
 private const val SAMPLE_PREV_MAIN = "風が吹く街角"
+private const val SAMPLE_PREV_ROMA = "kaze ga fuku machikado"
 private const val SAMPLE_MAIN = "星が降る夜に"
 private const val SAMPLE_ROMA = "hoshi ga furu yoru ni"
 private const val SAMPLE_NEXT = "君の名前を呼んだ"
+private const val SAMPLE_NEXT_ROMA = "kimi no namae wo yonda"
 private const val SAMPLE_NEXT_2 = "消えない光を抱いて"
+private const val SAMPLE_NEXT_2_ROMA = "kienai hikari wo daite"
 private const val SAMPLE_NEXT_3 = "夢の続きを歩こう"
+private const val SAMPLE_NEXT_3_ROMA = "yume no tsuzuki wo arukou"
 private const val STANDBY_PREVIEW_FLOW_SECONDS = 3.5f
 
 /** 预览按 393dp 宽屏幕上的真实尺寸排版，再整体缩放进设置卡片（同媒体通知卡片预览）。 */
@@ -151,8 +160,18 @@ internal fun AodPreview(
     state: AodSettingsState,
     modifier: Modifier = Modifier.settingsCard(),
 ) {
+    val samplePrevTranslation = stringResource(R.string.sample_aod_prev_translation)
     val sampleTranslation = stringResource(R.string.sample_aod_translation)
-    val sample = remember(sampleTranslation) {
+    val sampleNextTranslation = stringResource(R.string.sample_aod_next_translation)
+    val sampleNext2Translation = stringResource(R.string.sample_aod_next_2_translation)
+    val sampleNext3Translation = stringResource(R.string.sample_aod_next_3_translation)
+    val sample = remember(
+        samplePrevTranslation,
+        sampleTranslation,
+        sampleNextTranslation,
+        sampleNext2Translation,
+        sampleNext3Translation,
+    ) {
         PreviewSong(
             title = SAMPLE_TITLE,
             artist = SAMPLE_ARTIST,
@@ -160,6 +179,32 @@ internal fun AodPreview(
             translation = sampleTranslation,
             roma = SAMPLE_ROMA,
             nextLyric = SAMPLE_NEXT,
+            nextLyricAlignedRight = true,
+            prevLyrics = listOf(
+                NowPlayingLyricLine(
+                    text = SAMPLE_PREV_MAIN,
+                    translation = samplePrevTranslation,
+                    roma = SAMPLE_PREV_ROMA,
+                ),
+            ),
+            nextLyrics = listOf(
+                NowPlayingLyricLine(
+                    text = SAMPLE_NEXT,
+                    translation = sampleNextTranslation,
+                    roma = SAMPLE_NEXT_ROMA,
+                    alignedRight = true,
+                ),
+                NowPlayingLyricLine(
+                    text = SAMPLE_NEXT_2,
+                    translation = sampleNext2Translation,
+                    roma = SAMPLE_NEXT_2_ROMA,
+                ),
+                NowPlayingLyricLine(
+                    text = SAMPLE_NEXT_3,
+                    translation = sampleNext3Translation,
+                    roma = SAMPLE_NEXT_3_ROMA,
+                ),
+            ),
         )
     }
     // 有歌在播放时换成系统界面正在显示的歌词、歌名、封面和播放器图标，没在播放时用示例。
@@ -321,16 +366,22 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
     val coverSide = metrics.coverSide.dp
     val coverCorner = coverSide * StandbyAodPolicy.COVER_CORNER_FRACTION
 
-    val content = AodMediaLyricPolicy.assembleContent(
-        main = song.lyric,
-        translation = song.translation,
+    fun assembleStandbyContent(
+        text: String,
+        translation: String,
+        roma: String,
+        alignedRight: Boolean,
+        groupVocals: Boolean,
+    ): AodLyricContent = AodMediaLyricPolicy.assembleContent(
+        main = text,
+        translation = translation,
         backing = null,
         backingTranslation = null,
-        roma = song.roma,
-        next = song.nextLyric,
+        roma = roma,
+        next = null,
         showNext = false,
-        mainAlignedRight = false,
-        nextAlignedRight = !song.isLive,
+        mainAlignedRight = alignedRight,
+        mainGroupVocals = groupVocals,
         duetLyrics = state.duetLyrics,
         centerNonDuetSong = false,
         centerGroupVocals = state.centerGroupVocals,
@@ -338,6 +389,20 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
         translationFallback = state.translationFallback,
         defaultNonDuetAlignment = AodLyricAlignment.LEFT,
     )
+    val prevContents = song.prevLyrics
+        .map { assembleStandbyContent(it.text, it.translation, it.roma, it.alignedRight, it.groupVocals) }
+        .filter { it.main.isNotBlank() }
+    val content = assembleStandbyContent(
+        text = song.lyric,
+        translation = song.translation,
+        roma = song.roma,
+        alignedRight = song.lyricAlignedRight,
+        groupVocals = song.lyricGroupVocals,
+    )
+    val nextContents = song.nextLyrics
+        .map { assembleStandbyContent(it.text, it.translation, it.roma, it.alignedRight, it.groupVocals) }
+        .filter { it.main.isNotBlank() }
+    val hasPrevLines = prevContents.isNotEmpty()
     val mainSp = StandbyAodPolicy.standbyMainTextSizeSp(state.mainTextSize).sp
     val translationSp = StandbyAodPolicy.standbyTranslationTextSizeSp(state.translationTextSize).sp
     val activeLook = AodLyricLook(
@@ -406,10 +471,11 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(top = StandbyAodPolicy.HEADER_TO_LYRICS_GAP_DP.dp)
+                    .clipToBounds()
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                     .drawWithContent {
                         drawContent()
-                        val topStartColor = if (song.isLive) Color.Black else Color.Transparent
+                        val topStartColor = if (hasPrevLines) Color.Transparent else Color.Black
                         val topFade = StandbyAodPolicy.LYRIC_TOP_FADE_FRACTION
                         val bottomStart = (1f - StandbyAodPolicy.LYRIC_BOTTOM_FADE_FRACTION)
                             .coerceAtLeast(topFade)
@@ -424,23 +490,26 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                         )
                     },
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = StandbyAodPolicy.LYRIC_TOP_PADDING_DP.dp),
-                    verticalArrangement = Arrangement.spacedBy(StandbyAodPolicy.LYRIC_ITEM_GAP_DP.dp),
-                ) {
-                    if (!song.isLive) {
+                StandbyLyricsColumnLayout(currentItemIndex = prevContents.size) {
+                    prevContents.forEachIndexed { index, prevContent ->
+                        val distance = prevContents.size - index
                         StandbyPreviewLine(
-                            text = SAMPLE_PREV_MAIN,
-                            distance = 1,
+                            text = prevContent.main,
+                            translationText = prevContent.translation,
+                            swapTranslation = state.swapTranslation,
+                            distance = distance,
                             state = state,
-                            alignment = content.mainAlignment,
+                            alignment = prevContent.mainAlignment,
                             style = TextStyle(
                                 color = Color.White,
                                 fontFamily = TitleFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = mainSp,
+                            ),
+                            translationStyle = TextStyle(
+                                color = Color.White,
+                                fontFamily = activeLook.secondaryFont,
+                                fontSize = translationSp,
                             ),
                         )
                     }
@@ -457,47 +526,69 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                             fontSize = translationSp,
                         ),
                     )
-                    if (song.nextLyric.isNotBlank()) {
+                    nextContents.forEachIndexed { index, nextContent ->
+                        val distance = index + 1
                         StandbyPreviewLine(
-                            text = song.nextLyric,
-                            distance = 1,
+                            text = nextContent.main,
+                            translationText = nextContent.translation,
+                            swapTranslation = state.swapTranslation,
+                            distance = distance,
                             state = state,
-                            alignment = content.nextAlignment,
+                            alignment = nextContent.mainAlignment,
                             style = TextStyle(
                                 color = Color.White,
                                 fontFamily = TitleFont,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = mainSp,
                             ),
-                        )
-                    }
-                    if (!song.isLive) {
-                        StandbyPreviewLine(
-                            text = SAMPLE_NEXT_2,
-                            distance = 2,
-                            state = state,
-                            alignment = content.mainAlignment,
-                            style = TextStyle(
+                            translationStyle = TextStyle(
                                 color = Color.White,
-                                fontFamily = TitleFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = mainSp,
-                            ),
-                        )
-                        StandbyPreviewLine(
-                            text = SAMPLE_NEXT_3,
-                            distance = 3,
-                            state = state,
-                            alignment = content.mainAlignment,
-                            style = TextStyle(
-                                color = Color.White,
-                                fontFamily = TitleFont,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = mainSp,
+                                fontFamily = activeLook.secondaryFont,
+                                fontSize = translationSp,
                             ),
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandbyLyricsColumnLayout(
+    currentItemIndex: Int,
+    content: @Composable () -> Unit,
+) {
+    val topPaddingDp = StandbyAodPolicy.LYRIC_TOP_PADDING_DP.dp
+    val itemGapDp = StandbyAodPolicy.LYRIC_ITEM_GAP_DP.dp
+    Layout(content = content, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
+        val topPaddingPx = topPaddingDp.roundToPx()
+        val itemGapPx = itemGapDp.roundToPx()
+        val childConstraints = constraints.copy(
+            minWidth = constraints.maxWidth,
+            minHeight = 0,
+            maxHeight = Constraints.Infinity,
+        )
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val tops = IntArray(placeables.size)
+        var y = topPaddingPx
+        placeables.forEachIndexed { index, placeable ->
+            tops[index] = y
+            y += placeable.height + itemGapPx
+        }
+        val currentPlaceable = placeables.getOrNull(currentItemIndex)
+        val scrollOffsetY = if (currentPlaceable != null) {
+            StandbyAodPolicy.computeScrollTranslationY(
+                itemTop = tops[currentItemIndex],
+                itemHeight = currentPlaceable.height,
+                viewportHeight = constraints.maxHeight,
+            ).roundToInt()
+        } else {
+            0
+        }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeables.forEachIndexed { index, placeable ->
+                placeable.placeRelative(0, tops[index] + scrollOffsetY)
             }
         }
     }
@@ -513,44 +604,30 @@ private fun StandbyActivePreviewEntry(
     translationStyle: TextStyle,
 ) {
     val bias by animateFloatAsState(targetValue = alignmentBias(alignment), label = "standbyActiveBias")
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(StandbyAodPolicy.LYRIC_INNER_LINE_GAP_DP.dp),
-    ) {
-        val rows = if (swapTranslation) listOf(AodLyricRow.TRANSLATION, AodLyricRow.MAIN)
-        else listOf(AodLyricRow.MAIN, AodLyricRow.TRANSLATION)
-        rows.forEach { row ->
-            when (row) {
-                AodLyricRow.MAIN -> Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = BiasAlignment(bias, 0f),
-                ) {
-                    Text(text = mainText, style = mainStyle)
-                }
-                AodLyricRow.TRANSLATION -> if (translationText.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentAlignment = BiasAlignment(bias, 0f),
-                    ) {
-                        Text(text = translationText, style = translationStyle)
-                    }
-                }
-                else -> Unit
-            }
-        }
-    }
+    StandbyLineRows(
+        mainText = mainText,
+        translationText = translationText,
+        swapTranslation = swapTranslation,
+        bias = bias,
+        mainStyle = mainStyle,
+        translationStyle = translationStyle,
+    )
 }
 
 @Composable
 private fun StandbyPreviewLine(
     text: String,
+    translationText: String,
+    swapTranslation: Boolean,
     distance: Int,
     state: AodSettingsState,
     alignment: AodLyricAlignment,
     style: TextStyle,
+    translationStyle: TextStyle,
 ) {
     val density = LocalDensity.current.density.coerceAtLeast(0.01f)
     val lineAlpha = StandbyAodPolicy.alphaForDistance(distance)
+    val childAlpha = StandbyAodPolicy.translationChildAlpha(lineAlpha)
     val blurRadiusPx = StandbyAodPolicy.blurRadiusPx(
         distance = distance,
         mode = state.standbyBlurEffect,
@@ -571,14 +648,62 @@ private fun StandbyPreviewLine(
             .fillMaxWidth()
             .alpha(lineAlpha)
             .then(blurModifier),
-        contentAlignment = BiasAlignment(bias, 0f),
     ) {
-        Text(
-            text = text,
-            style = style,
+        StandbyLineRows(
+            mainText = text,
+            translationText = translationText,
+            swapTranslation = swapTranslation,
+            bias = bias,
+            mainStyle = style,
+            translationStyle = translationStyle.copy(color = Color.White.copy(alpha = childAlpha)),
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun StandbyLineRows(
+    mainText: String,
+    translationText: String,
+    swapTranslation: Boolean,
+    bias: Float,
+    mainStyle: TextStyle,
+    translationStyle: TextStyle,
+    maxLines: Int = Int.MAX_VALUE,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(StandbyAodPolicy.LYRIC_INNER_LINE_GAP_DP.dp),
+    ) {
+        AodMediaLyricPolicy.orderedLyricRows(swapTranslation).forEach { row ->
+            when (row) {
+                AodLyricRow.MAIN -> Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = BiasAlignment(bias, 0f),
+                ) {
+                    Text(
+                        text = mainText,
+                        style = mainStyle,
+                        maxLines = maxLines,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                AodLyricRow.TRANSLATION -> if (translationText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = BiasAlignment(bias, 0f),
+                    ) {
+                        Text(
+                            text = translationText,
+                            style = translationStyle,
+                            maxLines = maxLines,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        }
     }
 }
 
@@ -765,11 +890,17 @@ private fun AodLyricRows(state: AodSettingsState, look: AodLyricLook, song: Prev
         roma = song.roma,
         next = song.nextLyric,
         showNext = state.showNextLyric,
-        mainAlignedRight = false,
-        // 示例的下一句是对唱的另一位歌手，用来展示「对唱歌词」；当前播放不知道对唱方向，按单人排。
-        nextAlignedRight = !song.isLive,
+        mainAlignedRight = if (song.isLive) song.lyricAlignedRight else false,
+        mainGroupVocals = if (song.isLive) song.lyricGroupVocals else false,
+        // 示例的下一句是对唱的另一位歌手，用来展示「对唱歌词」；实时歌曲消费真实对唱与合唱元数据。
+        nextAlignedRight = if (song.isLive) song.nextLyricAlignedRight else true,
+        nextGroupVocals = if (song.isLive) song.nextLyricGroupVocals else false,
         duetLyrics = state.duetLyrics,
-        centerNonDuetSong = false,
+        centerNonDuetSong = if (song.isLive) {
+            state.centerNonDuetSong && !song.isDuetSong
+        } else {
+            state.centerNonDuetSong
+        },
         centerGroupVocals = state.centerGroupVocals,
         translationDisplayMode = state.translationDisplayMode,
         translationFallback = state.translationFallback,

@@ -831,7 +831,7 @@
     <string name="title_aod_hide_pure_music_placeholder">Hide Instrumental Placeholders</string>
     <string name="title_aod_dynamic_effects">Effects</string>
     <string name="title_aod_section_content">Lyric Content</string>
-    <string name="title_aod_section_text_size">Text Size</string>
+    <string name="title_aod_section_text_size">Visual</string>
     <string name="title_aod_section_duet">Duet</string>
     <string name="title_aod_section_playback">Pause &amp; Track Change</string>
     <string name="tab_aod_lyrics">Lyrics</string>
@@ -842,7 +842,11 @@
     <string name="summary_aod_word_sync_effect">Lights up each word as it\'s sung</string>
     <string name="summary_aod_interlude_dots">Shows animated dots in intros and interludes</string>
     <string name="summary_aod_lyric_scroll">Scrolls up on line change (next line on, translation off)</string>
+    <string name="sample_aod_prev_translation">On a breezy street corner</string>
     <string name="sample_aod_translation">On a night of falling stars</string>
+    <string name="sample_aod_next_translation">I called out your name</string>
+    <string name="sample_aod_next_2_translation">Holding onto an undying light</string>
+    <string name="sample_aod_next_3_translation">Let us walk into the dream ahead</string>
     <string name="title_aod_word_sync_effect">Word-by-Word</string>
     <string name="title_aod_interlude_dots">Dynamic Dots</string>
     <string name="title_aod_lyric_scroll">Lyric Scroll</string>

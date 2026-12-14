@@ -1,5 +1,6 @@
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying
 
+import com.juren233.hyperlyricsenhanced.common.media.NowPlayingLyricLine
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,5 +81,30 @@ class PreviewSongResolverTest {
 
         assertEquals("测试歌词", song.title)
         assertEquals("测试歌词", song.lyric)
+    }
+
+    @Test
+    fun resolvesDuetMetadataAndContextLinesWithLegacyNextLyricFallback() {
+        val legacyNextOnly = PreviewSongResolver.resolve(snapshot(), sample)
+        assertEquals(listOf("测试下一句"), legacyNextOnly.nextLyrics.map { it.text })
+
+        val richSnapshot = snapshot().copy(
+            isDuetSong = true,
+            lyricAlignedRight = true,
+            lyricGroupVocals = false,
+            nextLyricAlignedRight = false,
+            nextLyricGroupVocals = true,
+            prevLyrics = listOf(NowPlayingLyricLine("测试上一句", alignedRight = false)),
+            nextLyrics = listOf(
+                NowPlayingLyricLine("测试下一句", groupVocals = true),
+                NowPlayingLyricLine("测试第三句", alignedRight = true),
+            ),
+        )
+        val resolved = PreviewSongResolver.resolve(richSnapshot, sample)
+        assertTrue(resolved.isDuetSong)
+        assertTrue(resolved.lyricAlignedRight)
+        assertTrue(resolved.nextLyricGroupVocals)
+        assertEquals(listOf("测试上一句"), resolved.prevLyrics.map { it.text })
+        assertEquals(listOf("测试下一句", "测试第三句"), resolved.nextLyrics.map { it.text })
     }
 }

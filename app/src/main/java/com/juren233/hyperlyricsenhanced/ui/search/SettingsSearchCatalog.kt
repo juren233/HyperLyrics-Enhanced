@@ -384,15 +384,7 @@ object SettingsSearchCatalog {
                 when (tab) {
                     AodSettingsTab.EFFECTS -> {
                         if (spec.hasStyleSelector) {
-                            setting(R.string.title_lock_screen_aod_style) {
-                                setting(R.string.title_apple_music_lyrics_blur_effect) {
-                                    setting(R.string.title_apple_music_lyrics_blur_custom_values)
-                                    setting(
-                                        R.string.title_apple_music_lyrics_blur_animation,
-                                        R.string.summary_apple_music_lyrics_blur_animation,
-                                    )
-                                }
-                            }
+                            setting(R.string.title_lock_screen_aod_style)
                         }
                         setting(R.string.title_aod_word_sync_effect, R.string.summary_aod_word_sync_effect)
                         setting(R.string.title_aod_interlude_dots, R.string.summary_aod_interlude_dots)
@@ -410,6 +402,12 @@ object SettingsSearchCatalog {
                         setting(R.string.title_aod_main_text_size)
                         setting(R.string.title_aod_backing_text_size)
                         setting(R.string.title_aod_translation_text_size)
+                        if (spec.hasStyleSelector) {
+                            setting(R.string.title_apple_music_lyrics_blur_effect) {
+                                setting(R.string.title_apple_music_lyrics_blur_custom_values)
+                                setting(R.string.title_apple_music_lyrics_blur_animation)
+                            }
+                        }
                         setting(R.string.title_aod_duet_lyrics, R.string.summary_aod_duet_lyrics) {
                             setting(R.string.title_aod_center_non_duet_song)
                             setting(R.string.title_center_group_vocals)

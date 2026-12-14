@@ -16,6 +16,17 @@ import com.juren233.hyperlyricsenhanced.utils.LogManager
 import java.io.ByteArrayOutputStream
 
 /**
+ * 预览歌词上下文单行：用于全屏 Standby 预览展示当前句上下的真实歌词及其对唱/合唱对齐信息。
+ */
+data class NowPlayingLyricLine(
+    val text: String,
+    val translation: String = "",
+    val roma: String = "",
+    val alignedRight: Boolean = false,
+    val groupVocals: Boolean = false,
+)
+
+/**
  * 系统界面此刻正在显示的那首歌：AOD 与超级岛实际用的歌词行、歌名、歌手和播放器，加上系统媒体会话里的封面，
  * 以及超级岛「应用 logo」样式此刻会用的那张 logo。
  * 设置页的预览拿它代替示例内容；[cover] 只在封面换了（[coverKey] 变了）时随推送传过来，[logo] 同理按 [logoKey]。
@@ -39,6 +50,13 @@ data class NowPlayingSnapshot(
     /** 下一首的歌名、歌手：与岛上「下首歌曲信息预览」同一个查询；播放器不支持或查不到时为空。 */
     val nextSongTitle: String = "",
     val nextSongArtist: String = "",
+    val isDuetSong: Boolean = false,
+    val lyricAlignedRight: Boolean = false,
+    val lyricGroupVocals: Boolean = false,
+    val nextLyricAlignedRight: Boolean = false,
+    val nextLyricGroupVocals: Boolean = false,
+    val prevLyrics: List<NowPlayingLyricLine> = emptyList(),
+    val nextLyrics: List<NowPlayingLyricLine> = emptyList(),
 )
 
 /**
@@ -89,6 +107,21 @@ object NowPlayingSnapshotIpc {
     private const val KEY_LOGO_PNG = "logo_png"
     private const val KEY_NEXT_SONG_TITLE = "next_song_title"
     private const val KEY_NEXT_SONG_ARTIST = "next_song_artist"
+    private const val KEY_IS_DUET_SONG = "is_duet_song"
+    private const val KEY_LYRIC_ALIGNED_RIGHT = "lyric_aligned_right"
+    private const val KEY_LYRIC_GROUP_VOCALS = "lyric_group_vocals"
+    private const val KEY_NEXT_LYRIC_ALIGNED_RIGHT = "next_lyric_aligned_right"
+    private const val KEY_NEXT_LYRIC_GROUP_VOCALS = "next_lyric_group_vocals"
+    private const val KEY_PREV_TEXTS = "prev_texts"
+    private const val KEY_PREV_TRANSLATIONS = "prev_translations"
+    private const val KEY_PREV_ROMAS = "prev_romas"
+    private const val KEY_PREV_ALIGNED_RIGHT = "prev_aligned_right"
+    private const val KEY_PREV_GROUP_VOCALS = "prev_group_vocals"
+    private const val KEY_NEXT_TEXTS = "next_texts"
+    private const val KEY_NEXT_TRANSLATIONS = "next_translations"
+    private const val KEY_NEXT_ROMAS = "next_romas"
+    private const val KEY_NEXT_ALIGNED_RIGHT = "next_aligned_right"
+    private const val KEY_NEXT_GROUP_VOCALS = "next_group_vocals"
     const val RESULT_SNAPSHOT = 1
     private const val COVER_JPEG_QUALITY = 90
     internal const val COVER_MAX_SIDE = 256
@@ -200,6 +233,27 @@ object NowPlayingSnapshotIpc {
         if (logoPng != null) putByteArray(KEY_LOGO_PNG, logoPng)
         putString(KEY_NEXT_SONG_TITLE, snapshot.nextSongTitle)
         putString(KEY_NEXT_SONG_ARTIST, snapshot.nextSongArtist)
+        putBoolean(KEY_IS_DUET_SONG, snapshot.isDuetSong)
+        putBoolean(KEY_LYRIC_ALIGNED_RIGHT, snapshot.lyricAlignedRight)
+        putBoolean(KEY_LYRIC_GROUP_VOCALS, snapshot.lyricGroupVocals)
+        putBoolean(KEY_NEXT_LYRIC_ALIGNED_RIGHT, snapshot.nextLyricAlignedRight)
+        putBoolean(KEY_NEXT_LYRIC_GROUP_VOCALS, snapshot.nextLyricGroupVocals)
+        putLyricLines(
+            lines = snapshot.prevLyrics,
+            textsKey = KEY_PREV_TEXTS,
+            translationsKey = KEY_PREV_TRANSLATIONS,
+            romasKey = KEY_PREV_ROMAS,
+            alignedRightKey = KEY_PREV_ALIGNED_RIGHT,
+            groupVocalsKey = KEY_PREV_GROUP_VOCALS,
+        )
+        putLyricLines(
+            lines = snapshot.nextLyrics,
+            textsKey = KEY_NEXT_TEXTS,
+            translationsKey = KEY_NEXT_TRANSLATIONS,
+            romasKey = KEY_NEXT_ROMAS,
+            alignedRightKey = KEY_NEXT_ALIGNED_RIGHT,
+            groupVocalsKey = KEY_NEXT_GROUP_VOCALS,
+        )
     }
 
     /** 没有播放器时为 null；封面、logo 没随这次推送传来时 [NowPlayingSnapshot.cover]、[NowPlayingSnapshot.logo] 为 null。 */
@@ -228,7 +282,68 @@ object NowPlayingSnapshotIpc {
             logo = logo,
             nextSongTitle = bundle.getString(KEY_NEXT_SONG_TITLE).orEmpty(),
             nextSongArtist = bundle.getString(KEY_NEXT_SONG_ARTIST).orEmpty(),
+            isDuetSong = bundle.getBoolean(KEY_IS_DUET_SONG),
+            lyricAlignedRight = bundle.getBoolean(KEY_LYRIC_ALIGNED_RIGHT),
+            lyricGroupVocals = bundle.getBoolean(KEY_LYRIC_GROUP_VOCALS),
+            nextLyricAlignedRight = bundle.getBoolean(KEY_NEXT_LYRIC_ALIGNED_RIGHT),
+            nextLyricGroupVocals = bundle.getBoolean(KEY_NEXT_LYRIC_GROUP_VOCALS),
+            prevLyrics = readLyricLines(
+                bundle = bundle,
+                textsKey = KEY_PREV_TEXTS,
+                translationsKey = KEY_PREV_TRANSLATIONS,
+                romasKey = KEY_PREV_ROMAS,
+                alignedRightKey = KEY_PREV_ALIGNED_RIGHT,
+                groupVocalsKey = KEY_PREV_GROUP_VOCALS,
+            ),
+            nextLyrics = readLyricLines(
+                bundle = bundle,
+                textsKey = KEY_NEXT_TEXTS,
+                translationsKey = KEY_NEXT_TRANSLATIONS,
+                romasKey = KEY_NEXT_ROMAS,
+                alignedRightKey = KEY_NEXT_ALIGNED_RIGHT,
+                groupVocalsKey = KEY_NEXT_GROUP_VOCALS,
+            ),
         )
+    }
+
+    private fun Bundle.putLyricLines(
+        lines: List<NowPlayingLyricLine>,
+        textsKey: String,
+        translationsKey: String,
+        romasKey: String,
+        alignedRightKey: String,
+        groupVocalsKey: String,
+    ) {
+        if (lines.isEmpty()) return
+        putStringArray(textsKey, Array(lines.size) { lines[it].text })
+        putStringArray(translationsKey, Array(lines.size) { lines[it].translation })
+        putStringArray(romasKey, Array(lines.size) { lines[it].roma })
+        putBooleanArray(alignedRightKey, BooleanArray(lines.size) { lines[it].alignedRight })
+        putBooleanArray(groupVocalsKey, BooleanArray(lines.size) { lines[it].groupVocals })
+    }
+
+    private fun readLyricLines(
+        bundle: Bundle,
+        textsKey: String,
+        translationsKey: String,
+        romasKey: String,
+        alignedRightKey: String,
+        groupVocalsKey: String,
+    ): List<NowPlayingLyricLine> {
+        val texts = bundle.getStringArray(textsKey) ?: return emptyList()
+        val translations = bundle.getStringArray(translationsKey)
+        val romas = bundle.getStringArray(romasKey)
+        val alignedRight = bundle.getBooleanArray(alignedRightKey)
+        val groupVocals = bundle.getBooleanArray(groupVocalsKey)
+        return List(texts.size) { index ->
+            NowPlayingLyricLine(
+                text = texts[index].orEmpty(),
+                translation = translations?.getOrNull(index).orEmpty(),
+                roma = romas?.getOrNull(index).orEmpty(),
+                alignedRight = alignedRight?.getOrNull(index) == true,
+                groupVocals = groupVocals?.getOrNull(index) == true,
+            )
+        }
     }
 
     /** 封面缩到 [COVER_MAX_SIDE] 以内再压成 JPEG。 */

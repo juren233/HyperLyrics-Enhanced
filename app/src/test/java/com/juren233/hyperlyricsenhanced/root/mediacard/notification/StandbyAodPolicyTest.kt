@@ -172,6 +172,58 @@ class StandbyAodPolicyTest {
     }
 
     @Test
+    fun `next song preview row stays unblurred under both native and advanced material blur`() {
+        val density = 3f
+        val baseStyle = AodTextStyleConfig(
+            mainTextSize = 18,
+            backingTextSize = 15,
+            translationTextSize = 14,
+            showNextLyric = false,
+            nextLyricStyle = RootConstants.DEFAULT_HOOK_AOD_NEXT_LYRIC_STYLE,
+            duetLyrics = false,
+            centerNonDuetSong = false,
+            centerGroupVocals = false,
+            pauseStyle = RootConstants.DEFAULT_HOOK_AOD_PAUSE_STYLE,
+            translationDisplayMode = RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_OFF,
+            translationFallback = false,
+            swapTranslation = false,
+            nextSongPreview = true,
+            nextSongPreviewPosition = RootConstants.DEFAULT_HOOK_AOD_NEXT_SONG_PREVIEW_POSITION,
+        )
+        listOf(AppleLyricsBlurPolicy.NATIVE, AppleLyricsBlurPolicy.ADVANCED_MATERIAL).forEach { mode ->
+            val style = baseStyle.copy(standbyBlurEffect = mode)
+            val normalNeighbor = StandbyAodPolicy.visualForDistance(
+                distance = 1,
+                style = style,
+                density = density,
+                isNextSongPreview = false,
+            )
+            val nextPreview = StandbyAodPolicy.visualForDistance(
+                distance = 1,
+                style = style,
+                density = density,
+                isNextSongPreview = true,
+            )
+            assertTrue("普通非当前句应有模糊: mode=$mode", normalNeighbor.blurRadiusPx > 0)
+            assertEquals("下首预告行在 mode=$mode 下应始终免模糊", 0, nextPreview.blurRadiusPx)
+            assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, nextPreview.alpha, 0.001f)
+            assertEquals(
+                0,
+                StandbyAodPolicy.blurRadiusPx(
+                    distance = 2,
+                    mode = mode,
+                    nativeMinRadiusDp = 3f,
+                    nativeMaxRadiusDp = 6.5f,
+                    advancedMinRadiusPx = 13,
+                    advancedMaxRadiusPx = 26,
+                    density = density,
+                    isNextSongPreview = true,
+                ),
+            )
+        }
+    }
+
+    @Test
     fun `landscape cutout insets map portrait top to landscape left`() {
         val portraitMapped = StandbyAodPolicy.resolveLandscapeCutoutInsets(
             containerWidth = 1080,

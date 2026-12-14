@@ -14,11 +14,13 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -36,6 +38,7 @@ import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
+import com.juren233.hyperlyricsenhanced.common.media.NowPlayingLyricLine
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
 import com.juren233.hyperlyricsenhanced.ui.component.TOP_BAR_BOTTOM_CONTENT_TEST_TAG
@@ -110,6 +113,10 @@ class AodSettingsPageUiTest {
         hasText(text, substring = substring) and hasAnyAncestor(hasTestTag(AOD_PREVIEW_TEST_TAG)),
     ).fetchSemanticsNodes().size
 
+    private fun previewNode(text: String) = compose.onNode(
+        hasText(text) and hasAnyAncestor(hasTestTag(AOD_PREVIEW_TEST_TAG)),
+    )
+
     private fun playing(isPlaying: Boolean = true) = NowPlayingSnapshot(
         packageName = "com.example.player",
         isPlaying = isPlaying,
@@ -144,7 +151,7 @@ class AodSettingsPageUiTest {
     fun `lyrics tab holds content, text size and duet`() {
         launch { LockScreenAodSettingsPage(initialTab = 1) }
         assertEquals(1, count("歌词内容"))
-        assertEquals(1, count("字号"))
+        assertEquals(1, count("视觉"))
         assertEquals(1, count("对唱"))
     }
 
@@ -385,29 +392,29 @@ class AodSettingsPageUiTest {
         assertEquals(0, count("逐字效果"))
         assertEquals(0, count("灵动圆点"))
         assertEquals(0, count("歌词滚动"))
-        assertEquals(1, count("歌词模糊效果"))
-        assertEquals(1, count("原生模糊"))
-        assertEquals(1, count("模糊值自定义"))
-        assertEquals(1, count("3–6.5 dp"))
-        assertEquals(1, count("歌词模糊动画"))
+        // 「动态效果」页在 Standby 模式下不再显示 3 项歌词模糊设置。
+        assertEquals(0, count("歌词模糊效果"))
+        assertEquals(0, count("模糊值自定义"))
+        assertEquals(0, count("歌词模糊动画"))
         compose.onNodeWithTag(AOD_STANDBY_PREVIEW_TEST_TAG, useUnmergedTree = true).assertIsDisplayed()
         assertEquals(1, previewCount("测试歌名"))
         assertEquals(1, previewCount("测试歌手"))
         assertEquals(1, previewCount("测试歌词第一句"))
         assertEquals(1, previewCount("测试歌词第二句"))
 
-        // 切回「歌词卡片」时 Standby 模糊 3 项应平滑收起。
-        compose.onNodeWithText("歌词卡片").performClick()
-        compose.waitForIdle()
-        assertEquals(0, count("歌词模糊效果"))
-        assertEquals(0, count("模糊值自定义"))
-        assertEquals(0, count("歌词模糊动画"))
-
-        // 再切回 Standby 验证弹窗与状态持久化；切「歌词」标签页验证显示下一句歌词与非对唱居中隐藏。
-        compose.onNodeWithText("全屏Standby").performClick()
-        compose.waitForIdle()
+        // 切到「歌词」标签页验证 3 项 Standby 模糊设置已迁入「视觉」分组且「歌词模糊动画」无副标题。
+        val blurAnimationSummary = RuntimeEnvironment.getApplication().getString(
+            R.string.summary_apple_music_lyrics_blur_animation,
+        )
         compose.onNodeWithText("歌词").performClick()
         compose.waitForIdle()
+        assertEquals(1, count("视觉"))
+        assertEquals(1, count("歌词模糊效果"))
+        assertEquals(1, count("原生模糊"))
+        assertEquals(1, count("模糊值自定义"))
+        assertEquals(1, count("3–6.5 dp"))
+        assertEquals(1, count("歌词模糊动画"))
+        assertEquals(0, count(blurAnimationSummary))
         assertEquals(0, count("显示下一句歌词"))
         assertEquals(1, count("翻译/发音显示"))
         assertEquals(1, count("纯音乐隐藏占位歌词"))
@@ -418,22 +425,32 @@ class AodSettingsPageUiTest {
         compose.waitForIdle()
         assertEquals(0, count(centerNonDuetText))
         assertEquals(1, count(centerGroupText))
-        // 切回歌词卡片样式后，「非对唱歌曲恢复居中」恢复显示。
+        // 切回歌词卡片样式后，「视觉」分组内的 Standby 模糊卡片收起，「非对唱歌曲恢复居中」恢复显示。
         compose.onNodeWithText("动态效果").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("歌词卡片").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("歌词").performClick()
         compose.waitForIdle()
+        assertEquals(1, count("视觉"))
+        assertEquals(0, count("歌词模糊效果"))
+        assertEquals(0, count("模糊值自定义"))
+        assertEquals(0, count("歌词模糊动画"))
         assertEquals(1, count(centerNonDuetText))
         assertEquals(1, count(centerGroupText))
     }
 
     @Test
     fun `standby blur settings support dropdown modes, custom range dialogs, animation switch, and stay absent in classic aod`() {
+        val blurAnimationSummary = RuntimeEnvironment.getApplication().getString(
+            R.string.summary_apple_music_lyrics_blur_animation,
+        )
         launch(nowPlaying = playing()) { LockScreenAodSettingsPage() }
         compose.onNodeWithText("全屏Standby").performClick()
         compose.waitForIdle()
+        compose.onNodeWithText("歌词").performClick()
+        compose.waitForIdle()
+        assertEquals(0, count(blurAnimationSummary))
 
         // 默认「原生模糊」，打开 FloatRangeInputDialog 修改自定义范围并保存。
         compose.onNodeWithText("模糊值自定义").performClick()
@@ -482,7 +499,7 @@ class AodSettingsPageUiTest {
         // 切到「不开启」后隐藏自定义与动画两项。
         compose.onNodeWithText("歌词模糊效果").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("不开启").performClick()
+        compose.onNode(hasText("不开启") and isSelectable()).performClick()
         compose.waitForIdle()
         assertEquals(0, count("模糊值自定义"))
         assertEquals(0, count("歌词模糊动画"))
@@ -493,5 +510,172 @@ class AodSettingsPageUiTest {
         assertEquals(0, count("歌词模糊效果"))
         assertEquals(0, count("模糊值自定义"))
         assertEquals(0, count("歌词模糊动画"))
+    }
+
+    @Test
+    fun `center non duet song switch centers sample and non duet live songs while preserving live duet`() {
+        val centerNonDuetText = RuntimeEnvironment.getApplication().getString(R.string.title_aod_center_non_duet_song)
+        prefs.edit(commit = true) {
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_DUET_LYRICS, true)
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_SHOW_NEXT_LYRIC, true)
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_CENTER_NON_DUET_SONG, false)
+        }
+
+        // 1. 示例歌曲：未居中时主句靠左、下句靠右；开启「非对唱歌曲恢复居中」后两行同时居中。
+        launch(nowPlaying = null) { LockScreenAodSettingsPage(initialTab = 1) }
+        val previewBox = compose.onNodeWithTag(AOD_PREVIEW_TEST_TAG).getUnclippedBoundsInRoot()
+        val previewCenterX = (previewBox.left.value + previewBox.right.value) / 2f
+        val sampleMainBefore = previewNode("星が降る夜に").getUnclippedBoundsInRoot()
+        val sampleNextBefore = previewNode("君の名前を呼んだ").getUnclippedBoundsInRoot()
+        assertTrue("示例主句关闭居中时应在左侧: $sampleMainBefore", sampleMainBefore.left.value < previewCenterX - 20f)
+        assertTrue("示例下一句关闭居中时应在右侧: $sampleNextBefore", sampleNextBefore.right.value > previewCenterX + 20f)
+
+        compose.onNodeWithText(centerNonDuetText).performClick()
+        compose.waitForIdle()
+        val sampleMainAfter = previewNode("星が降る夜に").getUnclippedBoundsInRoot()
+        val sampleNextAfter = previewNode("君の名前を呼んだ").getUnclippedBoundsInRoot()
+        val sampleMainCenterAfter = (sampleMainAfter.left.value + sampleMainAfter.right.value) / 2f
+        val sampleNextCenterAfter = (sampleNextAfter.left.value + sampleNextAfter.right.value) / 2f
+        assertEquals(previewCenterX, sampleMainCenterAfter, 6f)
+        assertEquals(previewCenterX, sampleNextCenterAfter, 6f)
+        controller?.let(ComposeMainDispatcher::closeActivity)
+
+        // 2. 实时非对唱歌曲：开关关闭靠左，开启后居中。
+        prefs.edit(commit = true) {
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_CENTER_NON_DUET_SONG, false)
+        }
+        val nonDuetLive = playing().copy(
+            isDuetSong = false,
+            lyricAlignedRight = false,
+            nextLyricAlignedRight = false,
+        )
+        launch(nowPlaying = nonDuetLive) { LockScreenAodSettingsPage(initialTab = 1) }
+        val liveNonDuetBefore = previewNode("测试歌词第一句").getUnclippedBoundsInRoot()
+        assertTrue("非对唱实时歌曲未居中时应靠左: $liveNonDuetBefore", liveNonDuetBefore.left.value < previewCenterX - 20f)
+
+        compose.onNodeWithText(centerNonDuetText).performClick()
+        compose.waitForIdle()
+        val liveNonDuetAfter = previewNode("测试歌词第一句").getUnclippedBoundsInRoot()
+        val liveNonDuetCenterAfter = (liveNonDuetAfter.left.value + liveNonDuetAfter.right.value) / 2f
+        assertEquals(previewCenterX, liveNonDuetCenterAfter, 6f)
+        controller?.let(ComposeMainDispatcher::closeActivity)
+
+        // 3. 实时对唱歌曲：即使开启「非对唱歌曲恢复居中」，仍保持左右对唱对齐。
+        val duetLive = playing().copy(
+            isDuetSong = true,
+            lyricAlignedRight = false,
+            nextLyricAlignedRight = true,
+        )
+        launch(nowPlaying = duetLive) { LockScreenAodSettingsPage(initialTab = 1) }
+        val duetMain = previewNode("测试歌词第一句").getUnclippedBoundsInRoot()
+        val duetNext = previewNode("测试歌词第二句").getUnclippedBoundsInRoot()
+        assertTrue("对唱左句应保持靠左: $duetMain", duetMain.left.value < previewCenterX - 20f)
+        assertTrue("对唱右句应保持靠右: $duetNext", duetNext.right.value > previewCenterX + 20f)
+    }
+
+    @Test
+    fun `standby preview renders multi line context for live and sample songs without clipping current line`() {
+        prefs.edit(commit = true) {
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+            putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_TRANSLATION_DISPLAY,
+                RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_TRANSLATION,
+            )
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_DUET_LYRICS, true)
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_CENTER_GROUP_VOCALS, true)
+        }
+
+        // 1. 实时多行快照（含上一句、当前句、4 句后续及对唱/合唱对齐、翻译）
+        val multiLineLive = NowPlayingSnapshot(
+            packageName = "com.example.player",
+            isPlaying = true,
+            title = "Standby 测试歌",
+            artist = "测试歌手",
+            lyric = "当前正在唱的一句",
+            translation = "Current line translation",
+            roma = "",
+            nextLyric = "后续第一句右唱",
+            coverKey = "key-standby",
+            isDuetSong = true,
+            lyricAlignedRight = false,
+            lyricGroupVocals = false,
+            nextLyricAlignedRight = true,
+            nextLyricGroupVocals = false,
+            prevLyrics = listOf(
+                NowPlayingLyricLine(
+                    text = "上一句真实歌词",
+                    translation = "Prev line translation",
+                    alignedRight = false,
+                ),
+            ),
+            nextLyrics = listOf(
+                NowPlayingLyricLine(text = "后续第一句右唱", translation = "Next 1", alignedRight = true),
+                NowPlayingLyricLine(text = "后续第二句合唱", translation = "Next 2", groupVocals = true),
+                NowPlayingLyricLine(text = "后续第三句", translation = "Next 3"),
+                NowPlayingLyricLine(text = "后续第四句", translation = "Next 4"),
+            ),
+        )
+        launch(nowPlaying = multiLineLive) { LockScreenAodSettingsPage(initialTab = 1) }
+        val standbyBox = compose.onNodeWithTag(AOD_STANDBY_PREVIEW_TEST_TAG).getBoundsInRoot()
+        assertEquals(1, previewCount("上一句真实歌词"))
+        assertEquals(1, previewCount("当前正在唱的一句"))
+        assertEquals(1, previewCount("Current line translation"))
+        assertEquals(1, previewCount("后续第一句右唱"))
+        assertEquals(1, previewCount("后续第二句合唱"))
+        assertEquals(1, previewCount("后续第三句"))
+        assertEquals(1, previewCount("后续第四句"))
+        // 不得混入示例歌词
+        assertEquals(0, previewCount("星が降る夜に"))
+
+        val liveCurrentBounds = previewNode("当前正在唱的一句").getBoundsInRoot()
+        assertTrue(
+            "Standby 当前句应稳居视口内且不被裁切: current=$liveCurrentBounds standby=$standbyBox",
+            liveCurrentBounds.top >= standbyBox.top && liveCurrentBounds.bottom <= standbyBox.bottom,
+        )
+        // 验证对唱右对齐与合唱居中（基于右侧歌词区宽度对比）
+        val rightNextBounds = previewNode("后续第一句右唱").getUnclippedBoundsInRoot()
+        val groupNextBounds = previewNode("后续第二句合唱").getUnclippedBoundsInRoot()
+        assertTrue("对唱右句应显著偏右于左对齐当前句", rightNextBounds.right > liveCurrentBounds.right + 20.dp)
+        assertTrue("合唱句应居中于左对齐当前句与右对齐句之间", groupNextBounds.left > liveCurrentBounds.left + 10.dp)
+        controller?.let(ComposeMainDispatcher::closeActivity)
+
+        // 2. 示例模式开启翻译（1.3x 字号）：上下多句与翻译均可渲染，且当前句及翻译不被裁出视口。
+        launch(nowPlaying = null) { LockScreenAodSettingsPage(initialTab = 1) }
+        val sampleStandbyBox = compose.onNodeWithTag(AOD_STANDBY_PREVIEW_TEST_TAG).getBoundsInRoot()
+        assertEquals(1, previewCount("風が吹く街角"))
+        assertEquals(1, previewCount("星が降る夜に"))
+        assertEquals(1, previewCount("在星星坠落的夜晚"))
+        assertEquals(1, previewCount("君の名前を呼んだ"))
+        assertEquals(1, previewCount("消えない光を抱いて"))
+        assertEquals(1, previewCount("夢の続きを歩こう"))
+        val sampleCurrentBounds = previewNode("星が降る夜に").getBoundsInRoot()
+        val sampleTransBounds = previewNode("在星星坠落的夜晚").getBoundsInRoot()
+        assertTrue(
+            "示例当前句应在 Standby 画布内不被裁切: $sampleCurrentBounds in $sampleStandbyBox",
+            sampleCurrentBounds.top >= sampleStandbyBox.top && sampleCurrentBounds.bottom <= sampleStandbyBox.bottom,
+        )
+        assertTrue(
+            "示例当前句翻译应在 Standby 画布内不被裁切: $sampleTransBounds in $sampleStandbyBox",
+            sampleTransBounds.top >= sampleStandbyBox.top && sampleTransBounds.bottom <= sampleStandbyBox.bottom,
+        )
+        controller?.let(ComposeMainDispatcher::closeActivity)
+
+        // 3. 实时纯文本单句模式（无上下文）：只展示真实当前句，不混入假示例歌词。
+        val singleLineLive = NowPlayingSnapshot(
+            packageName = "com.example.player",
+            isPlaying = true,
+            title = "纯文本歌名",
+            artist = "歌手",
+            lyric = "纯文本实时单句",
+            translation = "",
+            roma = "",
+            nextLyric = "",
+            coverKey = "key-text",
+        )
+        launch(nowPlaying = singleLineLive) { LockScreenAodSettingsPage(initialTab = 1) }
+        assertEquals(1, previewCount("纯文本实时单句"))
+        assertEquals(0, previewCount("風が吹く街角"))
+        assertEquals(0, previewCount("星が降る夜に"))
+        assertEquals(0, previewCount("消えない光を抱いて"))
     }
 }

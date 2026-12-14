@@ -569,9 +569,11 @@ internal object StandbyAodPolicy {
         advancedMinRadiusPx: Int,
         advancedMaxRadiusPx: Int,
         density: Float,
+        isNextSongPreview: Boolean = false,
     ): Int {
         val normalizedMode = AppleLyricsBlurPolicy.normalizeMode(mode)
-        if (normalizedMode == AppleLyricsBlurPolicy.OFF ||
+        if (isNextSongPreview ||
+            normalizedMode == AppleLyricsBlurPolicy.OFF ||
             distance <= 0 ||
             distance > MAX_BLUR_WINDOW_DISTANCE
         ) {
@@ -596,6 +598,7 @@ internal object StandbyAodPolicy {
         distance: Int,
         style: AodTextStyleConfig,
         density: Float,
+        isNextSongPreview: Boolean = false,
     ): Int = blurRadiusPx(
         distance = distance,
         mode = style.standbyBlurEffect,
@@ -604,15 +607,22 @@ internal object StandbyAodPolicy {
         advancedMinRadiusPx = style.standbyAdvancedBlurMinRadiusPx,
         advancedMaxRadiusPx = style.standbyAdvancedBlurMaxRadiusPx,
         density = density,
+        isNextSongPreview = isNextSongPreview,
     )
 
     fun visualForDistance(
         distance: Int,
         style: AodTextStyleConfig,
         density: Float,
+        isNextSongPreview: Boolean = false,
     ): StandbyLineVisual = StandbyLineVisual(
         alpha = alphaForDistance(distance),
-        blurRadiusPx = blurRadiusPx(distance = distance, style = style, density = density),
+        blurRadiusPx = blurRadiusPx(
+            distance = distance,
+            style = style,
+            density = density,
+            isNextSongPreview = isNextSongPreview,
+        ),
     )
 
     /**

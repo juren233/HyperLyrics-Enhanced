@@ -34,7 +34,55 @@ class NowPlayingSnapshotIpcTest {
         coverKey = "key-1",
         nextSongTitle = "测试下一首歌名",
         nextSongArtist = "测试下一首歌手",
+        isDuetSong = true,
+        lyricAlignedRight = false,
+        lyricGroupVocals = true,
+        nextLyricAlignedRight = true,
+        nextLyricGroupVocals = false,
+        prevLyrics = listOf(
+            NowPlayingLyricLine(
+                text = "测试上一句",
+                translation = "prev translation",
+                roma = "prev roma",
+                alignedRight = true,
+                groupVocals = false,
+            ),
+        ),
+        nextLyrics = listOf(
+            NowPlayingLyricLine(
+                text = "测试下一句",
+                translation = "next translation",
+                roma = "next roma",
+                alignedRight = true,
+                groupVocals = false,
+            ),
+            NowPlayingLyricLine(
+                text = "测试下下句",
+                translation = "next 2 translation",
+                roma = "next 2 roma",
+                alignedRight = false,
+                groupVocals = true,
+            ),
+        ),
     )
+
+    @Test
+    fun legacyBundleWithoutDuetOrContextKeysDecodesSafelyWithDefaults() {
+        val legacyBundle = Bundle().apply {
+            putString("package", "com.example.player")
+            putBoolean("playing", true)
+            putString("title", "旧歌名")
+            putString("lyric", "旧歌词")
+        }
+        val decoded = NowPlayingSnapshotIpc.decode(legacyBundle)!!
+        assertEquals(false, decoded.isDuetSong)
+        assertEquals(false, decoded.lyricAlignedRight)
+        assertEquals(false, decoded.lyricGroupVocals)
+        assertEquals(false, decoded.nextLyricAlignedRight)
+        assertEquals(false, decoded.nextLyricGroupVocals)
+        assertTrue(decoded.prevLyrics.isEmpty())
+        assertTrue(decoded.nextLyrics.isEmpty())
+    }
 
     private fun cover(width: Int, height: Int, color: Int = Color.RED) =
         Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }

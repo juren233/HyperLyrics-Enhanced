@@ -157,7 +157,12 @@ object LyriconDataBridge : StateResetter {
     internal data class PreviewLyricLines(
         val current: IRichLyricLine?,
         val next: IRichLyricLine?,
+        val previousLines: List<IRichLyricLine> = emptyList(),
+        val nextLines: List<IRichLyricLine> = emptyList(),
     )
+
+    private const val MAX_PREVIEW_PREV_LINES = 1
+    private const val MAX_PREVIEW_NEXT_LINES = 4
 
     internal data class LyricTimelineSnapshot(
         val lines: List<IRichLyricLine>,
@@ -730,6 +735,12 @@ object LyriconDataBridge : StateResetter {
             line.metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true ||
             line.text.isNullOrBlank()
 
+    private fun TimedLine.previousRealLyric(): TimedLine? {
+        var candidate: TimedLine? = previous
+        while (candidate != null && isNonPreviewLyricLine(candidate)) candidate = candidate.previous
+        return candidate
+    }
+
     private fun TimedLine.previousRealLyricOrSelf(): TimedLine? {
         var candidate: TimedLine? = this
         while (candidate != null && isNonPreviewLyricLine(candidate)) candidate = candidate.previous
@@ -742,6 +753,47 @@ object LyriconDataBridge : StateResetter {
         return candidate
     }
 
+    private fun TimedLine.collectPreviousRealLyrics(limit: Int): List<IRichLyricLine> {
+        if (limit <= 0) return emptyList()
+        val reversed = ArrayList<IRichLyricLine>(limit)
+        var cursor = previousRealLyric()
+        while (cursor != null && reversed.size < limit) {
+            reversed.add(cursor)
+            cursor = cursor.previousRealLyric()
+        }
+        return reversed.asReversed()
+    }
+
+    private fun TimedLine.collectNextRealLyrics(limit: Int): List<IRichLyricLine> {
+        if (limit <= 0) return emptyList()
+        val result = ArrayList<IRichLyricLine>(limit)
+        var cursor = nextRealLyric()
+        while (cursor != null && result.size < limit) {
+            result.add(cursor)
+            cursor = cursor.nextRealLyric()
+        }
+        return result
+    }
+
+    private fun resolvePreviewNextLines(
+        preferredNext: IRichLyricLine?,
+        anchor: IRichLyricLine?,
+        fallbackToAnchorChain: Boolean,
+    ): List<IRichLyricLine> {
+        val validPreferred = preferredNext?.takeUnless(::isNonPreviewLyricLine)
+        if (validPreferred != null) {
+            return if (validPreferred is TimedLine) {
+                listOf(validPreferred) + validPreferred.collectNextRealLyrics(MAX_PREVIEW_NEXT_LINES - 1)
+            } else {
+                listOf(validPreferred)
+            }
+        }
+        if (fallbackToAnchorChain && anchor is TimedLine) {
+            return anchor.collectNextRealLyrics(MAX_PREVIEW_NEXT_LINES)
+        }
+        return emptyList()
+    }
+
     /**
      * 设置页实时预览（超级岛、文字样式、AOD）使用的歌词行：
      * 过滤间奏指示器（`•••` / `INSTRUMENTAL`），间奏或尾奏期间保持最近一句真实歌词，
@@ -751,12 +803,18 @@ object LyriconDataBridge : StateResetter {
         val activeLine = currentLyricLine
         val activeNext = currentNextLyricLine
         if (activeLine != null && !isInterludeLine(activeLine)) {
-            val resolvedNext = when {
-                activeNext != null && !isNonPreviewLyricLine(activeNext) -> activeNext
-                activeLine is TimedLine -> activeLine.nextRealLyric()
-                else -> null
-            }
-            return PreviewLyricLines(activeLine, resolvedNext)
+            val nextLines = resolvePreviewNextLines(
+                preferredNext = activeNext,
+                anchor = activeLine,
+                fallbackToAnchorChain = activeLine is TimedLine,
+            )
+            val previousLines = (activeLine as? TimedLine)?.collectPreviousRealLyrics(MAX_PREVIEW_PREV_LINES).orEmpty()
+            return PreviewLyricLines(
+                current = activeLine,
+                next = nextLines.firstOrNull(),
+                previousLines = previousLines,
+                nextLines = nextLines,
+            )
         }
 
         val navigator = timingNavigator
@@ -767,17 +825,32 @@ object LyriconDataBridge : StateResetter {
             null
         }
         if (previousReal != null) {
-            val resolvedNext = when {
-                activeNext != null && !isNonPreviewLyricLine(activeNext) -> activeNext
-                else -> previousReal.nextRealLyric()
-            }
-            return PreviewLyricLines(previousReal, resolvedNext)
+            val nextLines = resolvePreviewNextLines(
+                preferredNext = activeNext,
+                anchor = previousReal,
+                fallbackToAnchorChain = true,
+            )
+            return PreviewLyricLines(
+                current = previousReal,
+                next = nextLines.firstOrNull(),
+                previousLines = previousReal.collectPreviousRealLyrics(MAX_PREVIEW_PREV_LINES),
+                nextLines = nextLines,
+            )
         }
 
         val retained = lastPreviewLyricLine?.takeUnless(::isNonPreviewLyricLine)
         if (retained != null) {
-            val resolvedNext = activeNext?.takeUnless(::isNonPreviewLyricLine)
-            return PreviewLyricLines(retained, resolvedNext)
+            val nextLines = resolvePreviewNextLines(
+                preferredNext = activeNext,
+                anchor = retained,
+                fallbackToAnchorChain = false,
+            )
+            return PreviewLyricLines(
+                current = retained,
+                next = nextLines.firstOrNull(),
+                previousLines = (retained as? TimedLine)?.collectPreviousRealLyrics(MAX_PREVIEW_PREV_LINES).orEmpty(),
+                nextLines = nextLines,
+            )
         }
 
         val firstUpcoming = when {
@@ -786,8 +859,13 @@ object LyriconDataBridge : StateResetter {
             else -> null
         }
         if (firstUpcoming != null) {
-            val secondUpcoming = (firstUpcoming as? TimedLine)?.nextRealLyric()
-            return PreviewLyricLines(firstUpcoming, secondUpcoming)
+            val nextLines = (firstUpcoming as? TimedLine)?.collectNextRealLyrics(MAX_PREVIEW_NEXT_LINES).orEmpty()
+            return PreviewLyricLines(
+                current = firstUpcoming,
+                next = nextLines.firstOrNull(),
+                previousLines = emptyList(),
+                nextLines = nextLines,
+            )
         }
 
         return PreviewLyricLines(null, null)

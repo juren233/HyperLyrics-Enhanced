@@ -1793,12 +1793,13 @@ internal class StandbyOverlay(
                 distance = distance,
                 style = style,
                 density = density,
+                isNextSongPreview = item.isNextSongPreviewRow,
             )
             blurController.apply(
                 view = item,
                 mode = style.standbyBlurEffect,
                 targetRadiusPx = targetRadiusPx,
-                animate = animateBlur,
+                animate = animateBlur && !item.isNextSongPreviewRow,
                 isShown = root.isShown,
                 onAnimationStartWakeLock = wakeLockForBlur,
             )
@@ -3149,6 +3150,9 @@ private class StandbyLyricItemView(
     var isInterludeRow: Boolean = false
         private set
 
+    var isNextSongPreviewRow: Boolean = false
+        private set
+
     init {
         orientation = VERTICAL
         clipChildren = false
@@ -3197,6 +3201,7 @@ private class StandbyLyricItemView(
     ) {
         val content = prepared.content
         isInterludeRow = prepared.isInterlude
+        isNextSongPreviewRow = prepared.isNextSongPreview
         main.interludePlaceholderMode = prepared.isInterlude
         scaleAnchorAlignment = if (prepared.isNextSongPreview) content.nextAlignment else content.mainAlignment
         updateScalePivot()

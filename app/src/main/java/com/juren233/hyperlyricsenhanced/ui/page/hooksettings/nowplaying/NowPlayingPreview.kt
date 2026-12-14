@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
+import com.juren233.hyperlyricsenhanced.common.media.NowPlayingLyricLine
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshotIpc
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.InstalledAppRepository
@@ -65,6 +66,13 @@ data class PreviewSong(
     val logo: Bitmap? = null,
     val nextSongTitle: String = "",
     val nextSongArtist: String = "",
+    val isDuetSong: Boolean = false,
+    val lyricAlignedRight: Boolean = false,
+    val lyricGroupVocals: Boolean = false,
+    val nextLyricAlignedRight: Boolean = false,
+    val nextLyricGroupVocals: Boolean = false,
+    val prevLyrics: List<NowPlayingLyricLine> = emptyList(),
+    val nextLyrics: List<NowPlayingLyricLine> = emptyList(),
 ) {
     val isLive: Boolean get() = packageName != null
 }
@@ -74,6 +82,17 @@ object PreviewSongResolver {
     fun resolve(snapshot: NowPlayingSnapshot?, sample: PreviewSong): PreviewSong {
         if (snapshot == null || !snapshot.isPlaying) return sample
         if (snapshot.title.isBlank() && snapshot.lyric.isBlank()) return sample
+        val resolvedNextLyrics = when {
+            snapshot.nextLyrics.isNotEmpty() -> snapshot.nextLyrics
+            snapshot.nextLyric.isNotBlank() -> listOf(
+                NowPlayingLyricLine(
+                    text = snapshot.nextLyric,
+                    alignedRight = snapshot.nextLyricAlignedRight,
+                    groupVocals = snapshot.nextLyricGroupVocals,
+                )
+            )
+            else -> emptyList()
+        }
         return PreviewSong(
             title = snapshot.title.ifBlank { snapshot.lyric },
             artist = snapshot.artist,
@@ -90,6 +109,13 @@ object PreviewSongResolver {
             logo = snapshot.logo,
             nextSongTitle = snapshot.nextSongTitle,
             nextSongArtist = snapshot.nextSongArtist,
+            isDuetSong = snapshot.isDuetSong,
+            lyricAlignedRight = snapshot.lyricAlignedRight,
+            lyricGroupVocals = snapshot.lyricGroupVocals,
+            nextLyricAlignedRight = snapshot.nextLyricAlignedRight,
+            nextLyricGroupVocals = snapshot.nextLyricGroupVocals,
+            prevLyrics = snapshot.prevLyrics,
+            nextLyrics = resolvedNextLyrics,
         )
     }
 }
