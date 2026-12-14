@@ -51,6 +51,18 @@ internal object SystemUiScreenStateMonitor {
                         )
                         HookLogger.d(TAG, "收到息屏事件，取消超级岛亮屏恢复任务")
                         BaseIslandRenderer.onScreenNonInteractive()
+                        NotificationMediaAodLyricHooker.onScreenOffForStandby()
+                    }
+
+                    Intent.ACTION_USER_PRESENT -> {
+                        interactive = true
+                        MediaCardDiagnosticLogger.log(
+                            stage = "screen",
+                            event = "user_present",
+                            details = "action=${intent.action},source=${MediaCardDiagnosticLogger.identity(context)}",
+                        )
+                        HookLogger.d(TAG, "收到解锁完成广播，立即抑制 Standby 退场动画")
+                        NotificationMediaAodLyricHooker.onDirectUnlockDetected("user_present")
                     }
                 }
             }
@@ -58,6 +70,7 @@ internal object SystemUiScreenStateMonitor {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
         }
         registeredApp = app
         receiver = screenReceiver

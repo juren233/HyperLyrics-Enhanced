@@ -162,7 +162,8 @@ internal object AodMediaLyricPolicy {
         hasContent: Boolean,
         packageMatches: Boolean,
         pauseStyle: Int = RootConstants.DEFAULT_HOOK_AOD_PAUSE_STYLE,
-    ): Boolean = shouldShow(
+        interactive: Boolean = false,
+    ): Boolean = !interactive && shouldShow(
         enabled = enabled,
         fullAod = fullAod,
         playing = playing,

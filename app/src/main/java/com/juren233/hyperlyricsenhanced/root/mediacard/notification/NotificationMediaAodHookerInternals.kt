@@ -372,6 +372,7 @@ internal data class ControllerState(
     var fullAod: Boolean = false,
     var aodActive: Boolean = false,
     var playing: Boolean = false,
+    var enteringFromDesktop: Boolean = false,
     var overlay: LyricOverlay? = null,
     var standbyOverlay: StandbyOverlay? = null,
     val actionVisibilities: MutableMap<View, Int> = LinkedHashMap()
@@ -447,6 +448,7 @@ internal class NativeApi private constructor(
     private val playerField: Field,
     private val mediaBackgroundField: Field?,
     private val albumViewField: Field?,
+    private val albumImageViewField: Field?,
     private val titleTextField: Field,
     private val artistTextField: Field,
     private val actionFields: List<Field>,
@@ -466,6 +468,9 @@ internal class NativeApi private constructor(
         runCatching { mediaBackgroundField?.get(holder) as? View }.getOrNull()
     fun getAlbumView(holder: Any): View? =
         runCatching { albumViewField?.get(holder) as? View }.getOrNull()
+    fun getAlbumImageView(holder: Any): ImageView? =
+        runCatching { albumImageViewField?.get(holder) as? ImageView }.getOrNull()
+            ?: (getAlbumView(holder) as? ImageView)
     fun getTitleText(holder: Any): TextView = titleTextField.get(holder) as TextView
     fun getArtistText(holder: Any): TextView = artistTextField.get(holder) as TextView
     fun getActions(holder: Any): List<View> = actionFields.map { it.get(holder) as View }
@@ -525,6 +530,9 @@ internal class NativeApi private constructor(
                 albumViewField = holderClass.declaredFields
                     .firstOrNull { it.name == "albumView" }
                     ?.accessible(),
+                albumImageViewField = holderClass.declaredFields
+                    .firstOrNull { it.name == "albumImageView" }
+                    ?.accessible(),
                 titleTextField = holderClass.getDeclaredField("titleText").accessible(),
                 artistTextField = holderClass.getDeclaredField("artistText").accessible(),
                 actionFields = (0..4).map { index ->
@@ -533,6 +541,43 @@ internal class NativeApi private constructor(
                 mediaControllerField = controllerClass.getDeclaredField(
                     "mediaController"
                 ).accessible(),
+                mediaDataIsPlayingField = mediaDataClass.getDeclaredField("isPlaying").accessible(),
+                mediaDataPackageNameField = mediaDataClass.getDeclaredField("packageName").accessible(),
+                mediaDataArtworkField = mediaDataClass.declaredFields
+                    .firstOrNull { it.name == "artwork" }
+                    ?.accessible(),
+                mediaDataSongField = mediaDataClass.declaredFields
+                    .firstOrNull { it.name == "song" }
+                    ?.accessible(),
+                mediaDataArtistField = mediaDataClass.declaredFields
+                    .firstOrNull { it.name == "artist" }
+                    ?.accessible(),
+            )
+        }
+
+        internal fun createForTest(
+            holderClass: Class<*>,
+            controllerClass: Class<*>,
+            mediaDataClass: Class<*>,
+        ): NativeApi {
+            return NativeApi(
+                hookMethods = emptyList(),
+                holderField = controllerClass.getDeclaredField("holder").accessible(),
+                mediaDataField = controllerClass.getDeclaredField("mediaData").accessible(),
+                playerField = holderClass.getDeclaredField("player").accessible(),
+                mediaBackgroundField = holderClass.declaredFields
+                    .firstOrNull { it.name == "mediaBg" }
+                    ?.accessible(),
+                albumViewField = holderClass.declaredFields
+                    .firstOrNull { it.name == "albumView" }
+                    ?.accessible(),
+                albumImageViewField = holderClass.declaredFields
+                    .firstOrNull { it.name == "albumImageView" }
+                    ?.accessible(),
+                titleTextField = holderClass.getDeclaredField("titleText").accessible(),
+                artistTextField = holderClass.getDeclaredField("artistText").accessible(),
+                actionFields = emptyList(),
+                mediaControllerField = controllerClass.getDeclaredField("mediaController").accessible(),
                 mediaDataIsPlayingField = mediaDataClass.getDeclaredField("isPlaying").accessible(),
                 mediaDataPackageNameField = mediaDataClass.getDeclaredField("packageName").accessible(),
                 mediaDataArtworkField = mediaDataClass.declaredFields

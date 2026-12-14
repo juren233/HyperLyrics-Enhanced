@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.nio.ByteBuffer
 import java.util.Locale
@@ -34,7 +35,7 @@ import kotlin.math.roundToInt
 object MediaMetadataHelper {
 
     private const val ARTWORK_CACHE_SIZE = 6
-    private const val ARTWORK_MAX_DIMENSION = 512
+    private const val ARTWORK_MAX_DIMENSION = 1024
     private const val ARTWORK_MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
     private const val ARTWORK_FAILURE_RETRY_MS = 60_000L
     private const val ARTWORK_PENDING_CACHE_TTL_MS = 5_000L
@@ -62,9 +63,14 @@ object MediaMetadataHelper {
     }
     private val artworkGeneration = AtomicInteger(0)
     private val artworkCache = LinkedHashMap<String, ArtworkCacheEntry>(8, 0.75f, true)
+    private val resolvedArtworkRequestKeys = HashMap<String, String>()
     private val pendingArtworkRequests = HashSet<String>()
     private val failedArtworkRequests = HashMap<String, Long>()
     private val artworkDiagnosticStateByPackage = HashMap<String, String>()
+    private val MZSTATIC_ARTWORK_PATH_REGEX =
+        Regex("""^(.*)/(\d{1,5})x(\d{1,5})bb\.([A-Za-z0-9]+)$""")
+
+    internal var artworkUriLoadSchedulesForTest = 0
 
     @Volatile
     private var artworkResolvedListener: (() -> Unit)? = null
@@ -230,10 +236,12 @@ object MediaMetadataHelper {
         nextLookupQueriesForTest = 0
         synchronized(artworkLock) {
             artworkCache.clear()
+            resolvedArtworkRequestKeys.clear()
             pendingArtworkRequests.clear()
             failedArtworkRequests.clear()
             artworkDiagnosticStateByPackage.clear()
         }
+        artworkUriLoadSchedulesForTest = 0
     }
 
     /**
@@ -722,7 +730,7 @@ object MediaMetadataHelper {
         notifySessionChanged(packageName)
     }
 
-    private fun clearMediaInfoCache() {
+    internal fun clearMediaInfoCache() {
         synchronized(mediaInfoLock) { clearMediaInfoCacheLocked() }
         invalidateNextMediaLookup(null)
     }
@@ -867,13 +875,19 @@ object MediaMetadataHelper {
 
         val cached = cacheKey?.let(::cachedArtwork)
         if (cacheKey != null && !artworkUri.isNullOrBlank()) {
-            scheduleArtworkUriLoad(
-                context = context,
-                packageName = packageName,
-                cacheKey = cacheKey,
-                artworkUri = artworkUri,
-                logger = logger,
-            )
+            val requestKey = artworkRequestKey(cacheKey, artworkUri)
+            val alreadyResolved = synchronized(artworkLock) {
+                cached != null && resolvedArtworkRequestKeys[cacheKey] == requestKey
+            }
+            if (!alreadyResolved) {
+                scheduleArtworkUriLoad(
+                    context = context,
+                    packageName = packageName,
+                    cacheKey = cacheKey,
+                    artworkUri = artworkUri,
+                    logger = logger,
+                )
+            }
         }
         logArtworkState(
             logger = logger,
@@ -885,6 +899,31 @@ object MediaMetadataHelper {
         return cached
     }
 
+    private fun artworkRequestKey(cacheKey: String, artworkUri: String): String =
+        "$cacheKey\u001F$artworkUri"
+
+    internal fun upgradeArtworkUriForHighRes(rawUri: String): String? {
+        val trimmed = rawUri.trim()
+        if (trimmed.isEmpty()) return null
+        val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = parsed.host?.lowercase(Locale.ROOT) ?: return null
+        if (host != "mzstatic.com" && !host.endsWith(".mzstatic.com")) return null
+        val rawAuthority = parsed.rawAuthority ?: return null
+        val rawPath = parsed.rawPath ?: return null
+        val match = MZSTATIC_ARTWORK_PATH_REGEX.matchEntire(rawPath) ?: return null
+        val width = match.groupValues[2].toIntOrNull() ?: return null
+        val height = match.groupValues[3].toIntOrNull() ?: return null
+        if (maxOf(width, height) >= ARTWORK_MAX_DIMENSION) return null
+        val upgradedPath = "${match.groupValues[1]}/1200x1200bb.${match.groupValues[4]}"
+        return buildString {
+            append(parsed.scheme).append("://").append(rawAuthority).append(upgradedPath)
+            parsed.rawQuery?.let { append('?').append(it) }
+            parsed.rawFragment?.let { append('#').append(it) }
+        }
+    }
+
     private fun scheduleArtworkUriLoad(
         context: Context,
         packageName: String,
@@ -892,7 +931,7 @@ object MediaMetadataHelper {
         artworkUri: String,
         logger: HyperLogger?,
     ) {
-        val requestKey = "$cacheKey\u001F$artworkUri"
+        val requestKey = artworkRequestKey(cacheKey, artworkUri)
         val now = SystemClock.elapsedRealtime()
         val shouldSchedule = synchronized(artworkLock) {
             if (requestKey in pendingArtworkRequests) return@synchronized false
@@ -904,6 +943,7 @@ object MediaMetadataHelper {
             true
         }
         if (!shouldSchedule) return
+        artworkUriLoadSchedulesForTest++
         val generation = artworkGeneration.get()
         val appContext = context.applicationContext ?: context
         debugLog(
@@ -937,6 +977,11 @@ object MediaMetadataHelper {
                 return@execute
             }
             val changed = cacheArtwork(cacheKey, decoded, ArtworkSource.MEDIA_URI)
+            synchronized(artworkLock) {
+                if (artworkCache[cacheKey] != null) {
+                    resolvedArtworkRequestKeys[cacheKey] = requestKey
+                }
+            }
             if (changed) {
                 debugLog(
                     logger,
@@ -952,6 +997,15 @@ object MediaMetadataHelper {
     }
 
     private fun decodeArtworkUri(context: Context, rawUri: String): Bitmap? {
+        val upgradedUri = upgradeArtworkUriForHighRes(rawUri)
+        if (upgradedUri != null && upgradedUri != rawUri) {
+            val upgraded = runCatching { decodeSingleArtworkUri(context, upgradedUri) }.getOrNull()
+            if (upgraded != null) return upgraded
+        }
+        return decodeSingleArtworkUri(context, rawUri)
+    }
+
+    private fun decodeSingleArtworkUri(context: Context, rawUri: String): Bitmap? {
         val uri = Uri.parse(rawUri)
         val source = when (uri.scheme?.lowercase(Locale.ROOT)) {
             "content", "android.resource" -> ImageDecoder.createSource(context.contentResolver, uri)
@@ -1034,6 +1088,9 @@ object MediaMetadataHelper {
                 return@synchronized false
             }
             artworkCache[cacheKey] = ArtworkCacheEntry(bitmap, source, fingerprint)
+            if (source != ArtworkSource.MEDIA_URI) {
+                resolvedArtworkRequestKeys.remove(cacheKey)
+            }
             trimArtworkCache()
             true
         }
@@ -1044,6 +1101,7 @@ object MediaMetadataHelper {
             val entry = artworkCache[cacheKey] ?: return@synchronized null
             if (!isUsableArtwork(entry.bitmap)) {
                 artworkCache.remove(cacheKey)
+                resolvedArtworkRequestKeys.remove(cacheKey)
                 return@synchronized null
             }
             ResolvedArtwork(entry.bitmap, entry.source)
@@ -1054,6 +1112,7 @@ object MediaMetadataHelper {
         while (artworkCache.size > ARTWORK_CACHE_SIZE) {
             val oldest = artworkCache.entries.firstOrNull() ?: return
             artworkCache.remove(oldest.key)
+            resolvedArtworkRequestKeys.remove(oldest.key)
         }
     }
 

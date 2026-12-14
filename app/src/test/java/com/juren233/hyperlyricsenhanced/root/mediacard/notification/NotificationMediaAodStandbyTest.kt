@@ -2,6 +2,7 @@
 package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
@@ -10,11 +11,18 @@ import android.graphics.Color
 import android.graphics.Insets
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Icon
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSession
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Looper
 import android.os.PowerManager
 import android.view.DisplayCutout
 import android.view.Gravity
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -23,17 +31,25 @@ import android.widget.TextView
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
+import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
 import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song
 import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
+import com.juren233.hyperlyricsenhanced.lyric.view.line.interludeDotsWidth
+import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsStartX
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.AppleLyricsFlowRenderer
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowBackgroundView
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTimeline
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -44,7 +60,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
+import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 @RunWith(RobolectricTestRunner::class)
@@ -62,6 +80,7 @@ class NotificationMediaAodStandbyTest {
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        shadowOf(activity.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
         prefs = activity.getSharedPreferences("standby_test_prefs", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
         rootContainer = FrameLayout(activity)
@@ -213,6 +232,10 @@ class NotificationMediaAodStandbyTest {
         // 切为隐藏/亮屏清理时应释放唤醒锁、流光渲染器并摘除覆盖层。
         NotificationMediaAodLyricHooker.hideLockScreenOverlays()
         shadowOf(Looper.getMainLooper()).idle()
+        // 亮屏广播走退场动画：先进入退场，动画结束后才释放并置空。
+        assertTrue(standby.isExiting)
+        assertSame(standby, state.standbyOverlay)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyAodPolicy.EXIT_DURATION_MS + 150L))
         assertNull(state.standbyOverlay)
         assertFalse(standby.drawWakeLock.isHeld)
         assertNull(standby.root.parent)
@@ -454,6 +477,17 @@ class NotificationMediaAodStandbyTest {
         assertFalse(NotificationMediaAodLyricHooker.isAnyLockScreenAodActive(listOf(state)))
         NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
         assertFalse(NotificationMediaAodLyricHooker.isAnyLockScreenAodActive(listOf(state)))
+    }
+
+    @Test
+    fun `custom aod mutual exclusion ignores a standby overlay that is exiting`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
+        assertTrue(NotificationMediaAodLyricHooker.isAnyLockScreenAodActive(listOf(state)))
+        NotificationMediaAodLyricHooker.dismissStandbyOverlay(state, animate = true)
+        assertTrue(standby.isExiting)
+        assertFalse(NotificationMediaAodLyricHooker.isAnyLockScreenAodActive(listOf(state)))
+        NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
     }
 
     @Test
@@ -1397,6 +1431,2916 @@ class NotificationMediaAodStandbyTest {
 
         val plainView = View(activity)
         assertFalse(backend.apply(plainView, 18))
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // 增量插删 / FLIP / 波浪滚动 / 缩放锚点 / 进退场 / 封面交叉淡变
+    // ---------------------------------------------------------------------------------------
+
+    private fun layoutRoot1200() {
+        rootContainer.measure(
+            View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY),
+        )
+        rootContainer.layout(0, 0, 1200, 2670)
+    }
+
+    private fun standbyStyle(): AodTextStyleConfig = lockScreenAodTextStyle(prefs).copy(
+        lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+    )
+
+    private fun preparedLine(
+        text: String,
+        interlude: Boolean = false,
+        preview: Boolean = false,
+        alignment: AodLyricAlignment = AodLyricAlignment.LEFT,
+    ): StandbyPreparedLine = StandbyPreparedLine(
+        sourceLine = null,
+        content = AodLyricContent(
+            main = if (preview) "" else text,
+            translation = "",
+            backing = "",
+            backingTranslation = "",
+            overlappingMain = "",
+            overlappingTranslation = "",
+            overlappingBacking = "",
+            overlappingBackingTranslation = "",
+            next = if (preview) text else "",
+            mainAlignment = alignment,
+            backingAlignment = alignment,
+            overlappingAlignment = alignment,
+            overlappingBackingAlignment = alignment,
+            nextAlignment = alignment,
+        ),
+        isInterlude = interlude,
+        isNextSongPreview = preview,
+    )
+
+    private fun bindManual(
+        standby: StandbyOverlay,
+        lines: List<StandbyPreparedLine>,
+        activeIndex: Int,
+        style: AodTextStyleConfig = standbyStyle(),
+        version: Int = 7,
+    ) {
+        standby.bind(
+            title = "Manual",
+            artist = "Artist",
+            packageName = "com.example.music",
+            artworkIcon = null,
+            fallbackAlbumDrawable = null,
+            timeline = LyriconDataBridge.LyricTimelineSnapshot(
+                lines = emptyList(),
+                currentIndex = -1,
+                isTextMode = false,
+                version = version,
+            ),
+            preparedLines = lines,
+            activeIndex = activeIndex,
+            style = style,
+            simplifyTraditional = false,
+            removeCjkSpaces = false,
+            playing = true,
+            aodActive = true,
+            mainTypeface = null,
+            secondaryTypeface = null,
+        )
+    }
+
+    private fun idle(ms: Long) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+    }
+
+    private fun visualTop(standby: StandbyOverlay, view: View): Float =
+        standby.lyricsColumn.translationY + view.top + view.translationY
+
+    private fun brightPixelsInBand(standby: StandbyOverlay, view: View, minChannel: Int = 100): Int {
+        val w = standby.lyricsViewport.width
+        val h = standby.lyricsViewport.height
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            standby.lyricsViewport.draw(Canvas(bitmap))
+            val top = visualTop(standby, view).roundToInt().coerceIn(0, h - 1)
+            val bottom = (visualTop(standby, view) + view.height).roundToInt().coerceIn(top + 1, h)
+            val row = IntArray(w)
+            var count = 0
+            for (y in top until bottom) {
+                bitmap.getPixels(row, 0, w, 0, y, w, 1)
+                for (px in row) {
+                    if (Color.alpha(px) >= 30 && maxOf(Color.red(px), Color.green(px), Color.blue(px)) >= minChannel) count++
+                }
+            }
+            return count
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `interlude insert at index 0 keeps surviving row views and injects FLIP offsets that settle to zero`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val base = (0 until 6).map { preparedLine("Row $it") }
+            bindManual(standby, base, activeIndex = 0)
+            layoutRoot1200()
+            val survivors = (0 until 6).map { standby.lyricsColumn.getChildAt(it) }
+            val oldTops = survivors.map { it.top }
+
+            // 前奏在 index 0 出现：不销毁重建其他行。
+            bindManual(standby, listOf(preparedLine("•••", interlude = true)) + base, activeIndex = 0)
+            assertEquals(7, standby.lyricsColumn.childCount)
+            survivors.forEachIndexed { i, view ->
+                assertSame("第 $i 行存活视图必须保持原实例", view, standby.lyricsColumn.getChildAt(i + 1))
+            }
+            val inserted = standby.lyricsColumn.getChildAt(0)
+            assertEquals(0f, inserted.alpha, 0.001f)
+            assertEquals(StandbyAodPolicy.INSERT_START_SCALE, inserted.scaleX, 0.001f)
+
+            layoutRoot1200()
+            val slot = survivors[0].top
+            assertTrue("插入行应撑开位置: slot=$slot", slot > 0)
+            survivors.forEachIndexed { i, view ->
+                assertEquals(
+                    "帧 0 FLIP 残差 = oldVisualTop - (newColumnBaseY + newTop)",
+                    (oldTops[i] - view.top).toFloat(),
+                    view.translationY,
+                    1f,
+                )
+                assertEquals("帧 0 视觉位置零跳变", oldTops[i].toFloat(), visualTop(standby, view), 1f)
+            }
+            assertEquals(0f, standby.lyricsColumn.translationY, 0.5f)
+
+            idle(120)
+            assertTrue(
+                "FLIP 残差应平滑收敛",
+                kotlin.math.abs(survivors[0].translationY) < kotlin.math.abs((oldTops[0] - survivors[0].top).toFloat()),
+            )
+            idle(StandbyAodPolicy.waveTotalDurationMs(7) + 200L)
+            survivors.forEach { assertEquals(0f, it.translationY, 0.01f) }
+            assertEquals(1f, inserted.alpha, 0.01f)
+            assertEquals(1f, inserted.scaleX, 0.01f)
+            assertEquals(StandbyAodPolicy.NON_CURRENT_LINE_SCALE, survivors[0].scaleX, 0.01f)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `interlude removal at index 0 floats row 1 up from plus slot height without a hard jump and stays visible in Skia`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val base = (0 until 6).map { preparedLine("Row $it") }
+            val withInterlude = listOf(preparedLine("•••", interlude = true)) + base
+            bindManual(standby, withInterlude, activeIndex = 0)
+            layoutRoot1200()
+            val survivors = (1..6).map { standby.lyricsColumn.getChildAt(it) }
+            val removed = standby.lyricsColumn.getChildAt(0)
+            val oldTops = survivors.map { it.top }
+            val columnBefore = standby.lyricsColumn.translationY
+            assertEquals(0f, columnBefore, 0.5f)
+
+            // 前奏结束：移除 index 0，第 1 句成为当前句。
+            bindManual(standby, base, activeIndex = 0)
+            assertEquals(6, standby.lyricsColumn.childCount)
+            assertNull("被移除的行必须摘除", removed.parent)
+            survivors.forEachIndexed { i, view -> assertSame(view, standby.lyricsColumn.getChildAt(i)) }
+
+            layoutRoot1200()
+            assertEquals(0f, standby.lyricsColumn.translationY, 0.5f)
+            val slot = oldTops[0]
+            assertTrue(slot > 0)
+            survivors.forEachIndexed { i, view ->
+                assertEquals(
+                    "第 ${i + 1} 句应从 +slotHeight 起步",
+                    (oldTops[i] - view.top).toFloat(),
+                    view.translationY,
+                    1f,
+                )
+                // 视觉位置零跳变：旧视觉 top == 新布局 top + FLIP 残差；且各行均从正向偏移（下方）起步上浮。
+                assertEquals("第 ${i + 1} 句帧 0 视觉位置零跳变", oldTops[i].toFloat(), visualTop(standby, view), 1.5f)
+                assertTrue("第 ${i + 1} 句应从 +slotHeight 量级的正向偏移起步", view.translationY >= slot.toFloat() - view.top - 1.5f)
+            }
+            assertTrue(
+                "帧 0 第 1 句在 Skia 渲染中必须可见",
+                brightPixelsInBand(standby, survivors[0]) > 0,
+            )
+
+            idle(150)
+            assertTrue(survivors[0].translationY in 0.01f..slot.toFloat())
+            assertTrue("中途第 1 句在 Skia 渲染中必须可见", brightPixelsInBand(standby, survivors[0]) > 0)
+
+            idle(StandbyAodPolicy.waveTotalDurationMs(7) + 200L)
+            survivors.forEach { assertEquals(0f, it.translationY, 0.01f) }
+            assertEquals(0f, standby.lyricsColumn.translationY, 0.5f)
+            assertTrue("终态第 1 句亮白可见", brightPixelsInBand(standby, survivors[0], minChannel = 180) > 0)
+            assertEquals(1f, survivors[0].alpha, 0.01f)
+            assertEquals(1f, survivors[0].scaleX, 0.01f)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `next song preview appears and disappears in place without rebuilding other rows or moving them`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val base = (0 until 6).map { preparedLine("Row $it") }
+            bindManual(standby, base, activeIndex = 3)
+            layoutRoot1200()
+            idle(StandbyAodPolicy.waveTotalDurationMs(7) + 100L)
+            val survivors = (0 until 6).map { standby.lyricsColumn.getChildAt(it) }
+            val visualsBefore = survivors.map { visualTop(standby, it) }
+
+            val preview = preparedLine("下一首：Song-Artist", preview = true)
+            bindManual(standby, base + preview, activeIndex = 3)
+            assertEquals(7, standby.lyricsColumn.childCount)
+            survivors.forEachIndexed { i, v -> assertSame(v, standby.lyricsColumn.getChildAt(i)) }
+            val previewItem = standby.lyricsColumn.getChildAt(6)
+            assertEquals(0f, previewItem.alpha, 0.001f)
+            layoutRoot1200()
+            survivors.forEachIndexed { i, v ->
+                assertEquals("尾部追加不应让存活行位移", visualsBefore[i], visualTop(standby, v), 1f)
+            }
+            idle(StandbyAodPolicy.INSERT_DURATION_MS + 200L)
+            assertEquals(StandbyAodPolicy.alphaForDistance(3), previewItem.alpha, 0.01f)
+
+            bindManual(standby, base, activeIndex = 3)
+            layoutRoot1200()
+            assertEquals(6, standby.lyricsColumn.childCount)
+            assertNull(previewItem.parent)
+            survivors.forEachIndexed { i, v ->
+                assertSame(v, standby.lyricsColumn.getChildAt(i))
+                assertEquals(visualsBefore[i], visualTop(standby, v), 1f)
+            }
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `wave scroll interrupted mid-flight keeps every row visual position continuous`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val lines = (0 until 20).map { preparedLine("Wave line number $it") }
+            bindManual(standby, lines, activeIndex = 0)
+            layoutRoot1200()
+
+            bindManual(standby, lines, activeIndex = 5)
+            idle(110)
+            val views = (0 until 20).map { standby.lyricsColumn.getChildAt(it) }
+            val midVisuals = views.map { visualTop(standby, it) }
+            val midColumnY = standby.lyricsColumn.translationY
+            assertTrue("打断前应处于滚动中途", midColumnY < -1f)
+            // 错峰：靠后的行滞后于先行行（相对终点的剩余距离更大）。
+            val finalColumnForFive = StandbyAodPolicy.computeScrollTranslationY(
+                views[5].top, views[5].height, standby.lyricsViewport.height,
+            )
+            val residualFirst = kotlin.math.abs(views[4].translationY)
+            val residualLater = kotlin.math.abs(views[9].translationY)
+            assertTrue("后续行应滞后: first=$residualFirst later=$residualLater", residualLater >= residualFirst)
+            assertTrue(midColumnY > finalColumnForFive)
+
+            // 打断：换到第 6 句。
+            bindManual(standby, lines, activeIndex = 6)
+            views.forEachIndexed { i, v ->
+                assertEquals(
+                    "打断瞬间第 $i 行视觉位置必须连续",
+                    midVisuals[i],
+                    visualTop(standby, v),
+                    0.5f,
+                )
+            }
+            idle(60)
+            // 继续向目标推进而不是跳回。
+            assertTrue(standby.lyricsColumn.translationY < midColumnY + 0.5f)
+
+            idle(StandbyAodPolicy.waveTotalDurationMs(7) + 200L)
+            val expected = StandbyAodPolicy.computeScrollTranslationY(
+                views[6].top, views[6].height, standby.lyricsViewport.height,
+            )
+            assertEquals(expected, standby.lyricsColumn.translationY, 0.5f)
+            views.forEach { assertEquals(0f, it.translationY, 0.01f) }
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `current and non-current rows scale around the alignment edge anchor`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val lines = listOf(
+                preparedLine("Left line", alignment = AodLyricAlignment.LEFT),
+                preparedLine("Right line", alignment = AodLyricAlignment.RIGHT),
+                preparedLine("Center line", alignment = AodLyricAlignment.CENTER),
+                preparedLine("Another left", alignment = AodLyricAlignment.LEFT),
+            )
+            bindManual(standby, lines, activeIndex = 0)
+            layoutRoot1200()
+            val left = standby.lyricsColumn.getChildAt(0)
+            val right = standby.lyricsColumn.getChildAt(1)
+            val center = standby.lyricsColumn.getChildAt(2)
+            assertEquals(0f, left.pivotX, 0.001f)
+            assertEquals(right.width.toFloat(), right.pivotX, 0.001f)
+            assertEquals(center.width / 2f, center.pivotX, 0.001f)
+            listOf(left, right, center).forEach { assertEquals(it.height / 2f, it.pivotY, 0.001f) }
+            assertEquals(1.0f, StandbyAodPolicy.NON_CURRENT_LINE_SCALE, 0.001f)
+            assertEquals(StandbyAodPolicy.CURRENT_LINE_SCALE, left.scaleX, 0.001f)
+            assertEquals(StandbyAodPolicy.NON_CURRENT_LINE_SCALE, right.scaleX, 0.001f)
+            assertEquals(StandbyAodPolicy.NON_CURRENT_LINE_SCALE, center.scaleY, 0.001f)
+
+            // 切到右对齐行：当前行与其余行统一保持 1.0 原比例，锚点不变。
+            bindManual(standby, lines, activeIndex = 1)
+            idle(StandbyAodPolicy.VISUAL_TRANSITION_DURATION_MS + 100L)
+            assertEquals(1.0f, right.scaleX, 0.001f)
+            assertEquals(1.0f, right.scaleY, 0.001f)
+            assertEquals(1.0f, left.scaleX, 0.001f)
+            assertEquals(0f, left.pivotX, 0.001f)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `enter animation starts above flow hidden threshold reaches full opacity and holds draw wakelock`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            // 直接创建默认保持稳态 alpha = 1（不破坏既有直测渲染）。
+            assertEquals(1f, standby.root.alpha, 0.0001f)
+            assertEquals(1f, standby.root.morphFrame.alpha, 0.0001f)
+            assertEquals(1f, standby.root.backdropScrim.alpha, 0.0001f)
+            var refreshes = 0
+            standby.animateEnter { refreshes++ }
+            val density = activity.resources.displayMetrics.density
+            assertEquals(StandbyAodPolicy.ENTER_ROOT_START_ALPHA, standby.root.morphFrame.alpha, 0.0001f)
+            assertTrue("流光祖先起始 alpha 必须 >= 0.02 且 > 0.01", standby.root.morphFrame.alpha >= 0.02f)
+            assertEquals(0f, standby.root.backdropScrim.alpha, 0.0001f)
+            assertEquals(StandbyAodPolicy.FALLBACK_SURFACE_START_SCALE, standby.root.morphFrame.scaleX, 0.001f)
+            assertEquals(0f, standby.coverCard.alpha, 0.0001f)
+            assertEquals(StandbyAodPolicy.ENTER_COVER_START_SCALE, standby.coverCard.scaleX, 0.0001f)
+            assertEquals(
+                StandbyAodPolicy.ENTER_COVER_TRANSLATION_DP * density,
+                standby.coverCard.translationY,
+                0.01f,
+            )
+            assertEquals(
+                StandbyAodPolicy.ENTER_COVER_FALLBACK_ROTATION_DEG,
+                standby.coverCard.rotation,
+                0.01f,
+            )
+            assertEquals(0f, standby.rightPanel.alpha, 0.0001f)
+            assertEquals(
+                StandbyAodPolicy.ENTER_PANEL_TRANSLATION_DP * density,
+                standby.rightPanel.translationY,
+                0.01f,
+            )
+            assertEquals("进场应请求 AOD 帧刷新", 1, refreshes)
+            assertTrue("进场动画期间应持绘制唤醒锁", standby.drawWakeLock.isHeld)
+
+            var minAlpha = standby.root.morphFrame.alpha
+            for (step in 0 until 40) {
+                idle(16)
+                minAlpha = minOf(minAlpha, standby.root.morphFrame.alpha)
+            }
+            assertTrue("动画全程变形层 alpha 不得 <= 0.01", minAlpha > 0.01f)
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            assertEquals(1f, standby.root.backdropScrim.alpha, 0.0001f)
+            assertEquals(1f, standby.root.morphFrame.alpha, 0.0001f)
+            assertEquals(1f, standby.root.morphFrame.scaleX, 0.0001f)
+            assertFalse("稳态应关闭裁剪减少过绘", standby.root.morphFrame.clipToOutline)
+            assertEquals(1f, standby.coverCard.alpha, 0.0001f)
+            assertEquals(1f, standby.coverCard.scaleX, 0.0001f)
+            assertEquals(0f, standby.coverCard.translationY, 0.01f)
+            assertEquals(0f, standby.coverCard.rotation, 0.001f)
+            assertEquals(1f, standby.rightPanel.alpha, 0.0001f)
+            assertEquals(0f, standby.rightPanel.translationY, 0.01f)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `exit animation is idempotent releases the overlay after it ends and never blocks touches`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
+        NotificationMediaAodLyricHooker.dismissStandbyOverlay(state, animate = true)
+        assertTrue(standby.isExiting)
+        assertSame(standby, state.standbyOverlay)
+        assertFalse(standby.root.isClickable)
+        assertFalse(standby.root.isFocusable)
+
+        idle(120)
+        val midProgress = standby.morphProgressForTest
+        val midBackdropAlpha = standby.root.backdropScrim.alpha
+        assertTrue("退场中 progress 应在 (0,1) 内: $midProgress", midProgress in 0.0001f..0.9999f)
+        assertTrue("退场中背景幕布 alpha 应在 (0,1) 内: $midBackdropAlpha", midBackdropAlpha in 0.0001f..0.9999f)
+        assertTrue(standby.coverCard.scaleX < 1f)
+
+        // 重复信号：不重启、不提前硬删。
+        NotificationMediaAodLyricHooker.dismissStandbyOverlay(state, animate = true)
+        NotificationMediaAodLyricHooker.hideLockScreenOverlays()
+        assertEquals(midProgress, standby.morphProgressForTest, 0.0001f)
+        assertEquals(midBackdropAlpha, standby.root.backdropScrim.alpha, 0.0001f)
+        assertSame(standby, state.standbyOverlay)
+        assertNotNull(standby.root.parent)
+
+        idle(StandbyAodPolicy.EXIT_DURATION_MS + 200L)
+        assertNull("退场结束后应置空", state.standbyOverlay)
+        assertNull("退场结束后应摘除视图", standby.root.parent)
+        assertFalse(standby.drawWakeLock.isHeld)
+    }
+
+    @Test
+    fun `quick re-entry during exit resumes from the current alpha and scale without releasing`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
+        try {
+            NotificationMediaAodLyricHooker.dismissStandbyOverlay(state, animate = true)
+            idle(120)
+            val progressAtReentry = standby.morphProgressForTest
+            val backdropAtReentry = standby.root.backdropScrim.alpha
+            val scaleAtReentry = standby.coverCard.scaleX
+            assertTrue(progressAtReentry < 1f)
+            assertTrue(backdropAtReentry < 1f)
+
+            standby.cancelExitAndAnimateEnter()
+            assertFalse(standby.isExiting)
+            assertEquals("反向接续应从当前进度起步，不跳变", progressAtReentry, standby.morphProgressForTest, 0.001f)
+            assertEquals("反向接续背景幕布连续无闪屏", backdropAtReentry, standby.root.backdropScrim.alpha, 0.001f)
+            assertEquals(scaleAtReentry, standby.coverCard.scaleX, 0.001f)
+            idle(120)
+            assertTrue("反向入场进度应回升", standby.morphProgressForTest > progressAtReentry)
+            assertTrue("反向入场背景幕布 alpha 应回升", standby.root.backdropScrim.alpha > backdropAtReentry)
+
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 300L)
+            assertEquals(1f, standby.morphProgressForTest, 0.0001f)
+            assertEquals(1f, standby.root.backdropScrim.alpha, 0.0001f)
+            assertEquals(1f, standby.root.morphFrame.alpha, 0.0001f)
+            assertEquals(1f, standby.coverCard.scaleX, 0.0001f)
+            assertSame("反向入场不得误释放", standby, state.standbyOverlay)
+            assertNotNull(standby.root.parent)
+            // 旧的退场动画不得再在结束时释放覆盖层。
+            idle(500)
+            assertSame(standby, state.standbyOverlay)
+            assertNotNull(standby.root.parent)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `hard destroy paths release the standby overlay immediately even while exiting`() {
+        val standbyA = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val stateA = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standbyA)
+        NotificationMediaAodLyricHooker.dismissStandbyOverlay(stateA, animate = true)
+        NotificationMediaAodLyricHooker.removeStandbyOverlay(stateA)
+        assertNull(stateA.standbyOverlay)
+        assertNull(standbyA.root.parent)
+        idle(StandbyAodPolicy.EXIT_DURATION_MS + 100L) // 已取消的退场动画不应再有副作用。
+
+        // animate = false 等同硬销毁。
+        val standbyB = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val stateB = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standbyB)
+        NotificationMediaAodLyricHooker.dismissStandbyOverlay(stateB, animate = false)
+        assertNull(stateB.standbyOverlay)
+        assertNull(standbyB.root.parent)
+
+        // releaseAll：同步立即释放。
+        val standbyC = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val stateC = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standbyC)
+        NotificationMediaAodLyricHooker.states[Any()] = stateC
+        NotificationMediaAodLyricHooker.releaseAll()
+        assertNull(stateC.standbyOverlay)
+        assertNull(standbyC.root.parent)
+    }
+
+    @Test
+    fun `artwork change crossfades over the old cover and releases the old bitmap afterwards`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val first = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+            val second = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+            standby.commitArtworkForTest(first, MediaFlowArtwork.prepare(first, blur = false))
+            assertNotNull(standby.coverImageView.drawable)
+            assertNull("首次挂载没有上一张封面，不做淡变", standby.coverUnderlayView.drawable)
+            assertEquals(1f, standby.coverImageView.alpha, 0.001f)
+
+            standby.commitArtworkForTest(second, MediaFlowArtwork.prepare(second, blur = false))
+            assertNotNull("旧封面应垫在底层", standby.coverUnderlayView.drawable)
+            assertEquals(0f, standby.coverImageView.alpha, 0.001f)
+            assertFalse(first.isRecycled)
+            idle(StandbyAodPolicy.ARTWORK_CROSSFADE_MS / 2)
+            val midAlpha = standby.coverImageView.alpha
+            assertTrue("淡变中途 alpha 应在 (0,1): $midAlpha", midAlpha in 0.001f..0.999f)
+            idle(StandbyAodPolicy.ARTWORK_CROSSFADE_MS)
+            assertEquals(1f, standby.coverImageView.alpha, 0.001f)
+            assertNull(standby.coverUnderlayView.drawable)
+            assertTrue("淡变结束后旧封面位图应释放", first.isRecycled)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `first mount shows the available fallback album drawable immediately before async loading`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            standby.bind(
+                title = "First Frame",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 3),
+                preparedLines = listOf(preparedLine("Line")),
+                activeIndex = 0,
+                style = standbyStyle(),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            assertNotNull("异步加载未完成前应先即时显示原生封面", standby.coverImageView.drawable)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `one slot artwork cache returns independent copies and is cleared by releaseAll`() {
+        StandbyArtworkCache.clear()
+        val cover = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+        val flow = requireNotNull(MediaFlowArtwork.prepare(cover, blur = false))
+        StandbyArtworkCache.put("track-a", cover, flow)
+        val hit = requireNotNull(StandbyArtworkCache.obtain("track-a"))
+        assertTrue(hit.cover !== cover)
+        assertSame(flow, hit.flow)
+        assertNull(StandbyArtworkCache.obtain("track-b"))
+
+        // 1 槽位：写入新曲目会顶掉旧曲目。
+        val cover2 = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        StandbyArtworkCache.put("track-b", cover2, flow)
+        assertNull(StandbyArtworkCache.obtain("track-a"))
+        assertNotNull(StandbyArtworkCache.obtain("track-b"))
+
+        NotificationMediaAodLyricHooker.releaseAll()
+        assertFalse(StandbyArtworkCache.hasEntry())
+        assertNull(StandbyArtworkCache.obtain("track-b"))
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `mid-song interlude insertion starts below the previous active line without overlapping it`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val base = (0 until 10).map { preparedLine("Mid song line $it") }
+            bindManual(standby, base, activeIndex = 4)
+            layoutRoot1200()
+            idle(StandbyAodPolicy.waveTotalDurationMs(8) + 100L)
+
+            val prevActive = standby.lyricsColumn.getChildAt(4)
+            val prevActiveVisualTop = visualTop(standby, prevActive)
+            val prevActiveVisualBottom = prevActiveVisualTop + prevActive.height
+            assertTrue("前置应已滚动到第 4 句", standby.lyricsColumn.translationY < -1f)
+
+            // 在第 4 句与第 5 句之间插入曲中间奏，并切换焦点到间奏行（index = 5）。
+            val withInterlude = base.take(5) + preparedLine("•••", interlude = true) + base.drop(5)
+            bindManual(standby, withInterlude, activeIndex = 5)
+            layoutRoot1200()
+
+            val inserted = standby.lyricsColumn.getChildAt(5)
+            val insertedStartVisualTop = visualTop(standby, inserted)
+            assertSame("上一句视图必须保留原实例", prevActive, standby.lyricsColumn.getChildAt(4))
+            assertEquals("帧 0 上一句视觉位置零跳变", prevActiveVisualTop, visualTop(standby, prevActive), 1f)
+            assertTrue(
+                "帧 0 新插入曲中间奏应从上一句下方起步，不得重叠在上一句正文之上: " +
+                    "insertedTop=$insertedStartVisualTop prevBottom=$prevActiveVisualBottom",
+                insertedStartVisualTop >= prevActiveVisualBottom - 1f,
+            )
+
+            idle(StandbyAodPolicy.waveTotalDurationMs(8) + 200L)
+            val expectedTarget = StandbyAodPolicy.computeScrollTranslationY(
+                inserted.top,
+                inserted.height,
+                standby.lyricsViewport.height,
+            )
+            assertEquals(expectedTarget, standby.lyricsColumn.translationY, 0.5f)
+            assertEquals(0f, inserted.translationY, 0.01f)
+            assertTrue("最终间奏应向上滑入阅读位", visualTop(standby, inserted) < insertedStartVisualTop - 10f)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `paused standby keeps draw wakelock while enter animation is still running across no-op bind`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val lines = listOf(preparedLine("Paused line"))
+            val style = standbyStyle().copy(pauseStyle = RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS)
+            val timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 11)
+            standby.animateEnter()
+            standby.bind(
+                title = "Paused",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = lines,
+                activeIndex = 0,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = false,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            idle(100)
+            // 进场动画中途触发无变化 bind，不应提前释放绘制唤醒锁。
+            standby.bind(
+                title = "Paused",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = lines,
+                activeIndex = 0,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = false,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            assertTrue("暂停态进场动画中途不应释放绘制唤醒锁", standby.drawWakeLock.isHeld)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `early interlude removal spawns shrinking ghost dots in exitingLayer visible in Skia and never hard cuts`() {
+        val style = standbyStyle()
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "ghost-exit-song",
+                name = "Intro Ghost",
+                artist = "Artist",
+                lyrics = listOf(
+                    RichLyricLine(begin = 12_000, end = 16_000, text = "First lyric line"),
+                    RichLyricLine(begin = 16_000, end = 20_000, text = "Second lyric line"),
+                ),
+            )
+        )
+        // 停在前奏亮起阶段（三点满亮可见，模拟提前切句/seek/位置跳变）。
+        LyriconDataBridge.updatePosition(8_000L)
+        val tIntro = LyriconDataBridge.timelineSnapshot()
+        val (pIntro, idxIntro) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+            timeline = tIntro,
+            style = style,
+            playerPackageName = "com.example.music",
+            context = activity,
+            prefsOverride = prefs,
+        )
+        assertEquals(0, idxIntro)
+        assertTrue(pIntro[0].isInterlude)
+
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            standby.bind(
+                title = "Intro Ghost",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = tIntro,
+                preparedLines = pIntro,
+                activeIndex = idxIntro,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            layoutRoot1200()
+            // 提前跳到第一句歌词：前奏指示器在仍然可见状态下被移除。
+            LyriconDataBridge.updatePosition(12_500L)
+            val tFirst = LyriconDataBridge.timelineSnapshot()
+            val (pFirst, idxFirst) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = tFirst,
+                style = style,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+            assertEquals(0, idxFirst)
+            assertFalse(pFirst[0].isInterlude)
+
+            standby.bind(
+                title = "Intro Ghost",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = tFirst,
+                preparedLines = pFirst,
+                activeIndex = idxFirst,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            layoutRoot1200()
+
+            assertEquals("提前移除可见间奏必须派生退场幽灵视图", 1, standby.exitingInterludeGhostCountForTest)
+            assertEquals(1, standby.lyricsViewport.exitingLayer.childCount)
+            val ghost = standby.lyricsViewport.exitingLayer.getChildAt(0)
+
+            // 退场中途：幽灵仍在缩小淡出，并在 Skia 渲染中有可见亮像素。
+            idle(100)
+            assertTrue("退场中途幽灵透明度应在 (0,1): ${ghost.alpha}", ghost.alpha in 0.01f..0.99f)
+            assertTrue("退场中途幽灵应持续缩小: ${ghost.scaleX}", ghost.scaleX < 0.99f)
+            val ghostBitmap = Bitmap.createBitmap(
+                standby.lyricsViewport.width,
+                standby.lyricsViewport.height,
+                Bitmap.Config.ARGB_8888,
+            )
+            try {
+                standby.lyricsViewport.exitingLayer.draw(Canvas(ghostBitmap))
+                val pixels = IntArray(ghostBitmap.width * ghostBitmap.height)
+                ghostBitmap.getPixels(pixels, 0, ghostBitmap.width, 0, 0, ghostBitmap.width, ghostBitmap.height)
+                val brightCount = pixels.count { Color.alpha(it) >= 20 && Color.red(it) >= 120 }
+                assertTrue("Skia 渲染中退场幽灵圆点必须可见: brightCount=$brightCount", brightCount > 0)
+            } finally {
+                ghostBitmap.recycle()
+            }
+
+            // 退场结束：幽灵彻底移除且无残留。
+            idle(StandbyAodPolicy.INTERLUDE_EXIT_GHOST_MS + 150L)
+            assertEquals(0, standby.exitingInterludeGhostCountForTest)
+            assertEquals(0, standby.lyricsViewport.exitingLayer.childCount)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `waking during an interlude freezes dots instead of flashing literal bullet characters`() {
+        val style = standbyStyle()
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "wake-interlude-song",
+                name = "Wake Intro",
+                artist = "Artist",
+                lyrics = listOf(
+                    RichLyricLine(begin = 12_000, end = 16_000, text = "Real lyric"),
+                ),
+            )
+        )
+        LyriconDataBridge.updatePosition(5_000L)
+        val timeline = LyriconDataBridge.timelineSnapshot()
+        val (prepared, activeIndex) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+            timeline = timeline,
+            style = style,
+            playerPackageName = "com.example.music",
+            context = activity,
+            prefsOverride = prefs,
+        )
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            standby.bind(
+                title = "Wake Intro",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = activeIndex,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            layoutRoot1200()
+            val interludeItem = standby.lyricsColumn.getChildAt(0) as LinearLayout
+            val mainView = interludeItem.getChildAt(0) as AodWordSyncTextView
+            assertTrue(mainView.isInterludeIndicator)
+            assertTrue(mainView.interludePlaceholderMode)
+
+            standby.animateExit {}
+            assertTrue("唤醒退场期间间奏行应保持冻结三点模式，不得退化为字面文本", mainView.isInterludeIndicator)
+            assertTrue(mainView.interludePlaceholderMode)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `anchored lockscreen card morph rotates cover 0 to 90 degrees expands clip rect and reverses cleanly on exit`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
+        try {
+            layoutRoot1200()
+            val anchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(48f, 920f, 1152f, 1420f),
+                albumRect = StandbyRect(96f, 968f, 280f, 1152f),
+                cardCornerRadiusPx = 84f,
+            )
+            val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+            standby.commitArtworkForTest(bitmap, MediaFlowArtwork.prepare(bitmap, blur = false))
+
+            standby.animateEnter(anchor = anchor)
+            assertTrue("入场帧 0 应开启卡片圆角裁剪", standby.root.morphFrame.clipToOutline)
+            assertEquals(anchor.cardRect, standby.root.morphFrame.currentClipRectForTest)
+            assertEquals(84f, standby.root.morphFrame.currentCornerRadiusPxForTest, 0.5f)
+            assertEquals(-90f, standby.coverCard.rotation, 0.01f)
+            assertEquals(0f, standby.root.backdropScrim.alpha, 0.001f)
+            assertTrue(standby.root.morphFrame.alpha >= 0.02f)
+
+            // 帧 0 封面中心叠加画布 +90° 后应精确落在锁屏 albumRect 中心。
+            val geometry = StandbyAodPolicy.resolveCanvasGeometry(standby.root.width, standby.root.height)
+            val mappedCenter = StandbyAodPolicy.mapCanvasPointToContainer(
+                geometry,
+                standby.coverCard.left + standby.coverCard.width / 2f + standby.coverCard.translationX,
+                standby.coverCard.top + standby.coverCard.height / 2f + standby.coverCard.translationY,
+            )
+            assertEquals(anchor.albumRect!!.centerX, mappedCenter.x, 1.5f)
+            assertEquals(anchor.albumRect.centerY, mappedCenter.y, 1.5f)
+
+            idle(200)
+            val midClip = requireNotNull(standby.root.morphFrame.currentClipRectForTest)
+            assertTrue("裁剪框应向全屏扩张: width=${midClip.width}", midClip.width > anchor.cardRect.width)
+            assertTrue(
+                "圆角应随扩张从卡片圆角 (84px) 平滑过渡到屏幕圆角 (114px): corner=${standby.root.morphFrame.currentCornerRadiusPxForTest}",
+                standby.root.morphFrame.currentCornerRadiusPxForTest > 84f &&
+                    standby.root.morphFrame.currentCornerRadiusPxForTest <= StandbyAodPolicy.DEFAULT_SCREEN_CORNER_RADIUS_DP * 3f + 0.5f,
+            )
+            assertTrue("封面应从 -90° 旋转朝 0° 收敛: rot=${standby.coverCard.rotation}", standby.coverCard.rotation > -89f && standby.coverCard.rotation < 0f)
+
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            assertFalse("稳态应关闭裁剪", standby.root.morphFrame.clipToOutline)
+            assertEquals(0f, standby.coverCard.rotation, 0.01f)
+            assertEquals(1f, standby.coverCard.scaleX, 0.001f)
+            assertEquals(0f, standby.coverCard.translationX, 0.1f)
+            assertEquals(0f, standby.coverCard.translationY, 0.1f)
+            assertEquals(1f, standby.root.backdropScrim.alpha, 0.001f)
+
+            // 唤醒退场：反向缩回卡片与封面。
+            NotificationMediaAodLyricHooker.dismissStandbyOverlay(state, animate = true, anchor = anchor)
+            idle(120)
+            assertTrue("退场中途应重新启用圆角裁剪缩回卡片", standby.root.morphFrame.clipToOutline)
+            assertTrue("退场中途封面应反向旋转回 -90°", standby.coverCard.rotation < -1f)
+            val exitMidRotation = standby.coverCard.rotation
+            val exitMidProgress = standby.morphProgressForTest
+
+            // 中途再次熄屏：从当前旋转与进度无缝接续回 Standby。
+            standby.cancelExitAndAnimateEnter(anchor = anchor)
+            assertEquals(exitMidProgress, standby.morphProgressForTest, 0.001f)
+            assertEquals(exitMidRotation, standby.coverCard.rotation, 0.05f)
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            assertEquals(0f, standby.coverCard.rotation, 0.01f)
+            assertSame(standby, state.standbyOverlay)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `full aod transition hook ignores card style so classic lockscreen card timing is untouched`() {
+        val state = ControllerState(fullAod = false, aodActive = false, playing = true)
+        NotificationMediaAodLyricHooker.states[Any()] = state
+        // 默认样式为卡片模式（非 Standby），收到 NotifiFullAodController 起点信号不得提前改写 fullAod。
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("卡片模式下不得提前将 fullAod 置为 true", state.fullAod)
+        assertNull(state.standbyOverlay)
+    }
+
+    @Test
+    fun `lazy item views only attach non-blank child rows instead of eight eager views`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val lines = listOf(
+                preparedLine("Main only"),
+                StandbyPreparedLine(
+                    sourceLine = null,
+                    content = AodLyricContent(
+                        main = "Main with translation",
+                        translation = "中文翻译",
+                        backing = "",
+                        backingTranslation = "",
+                        overlappingMain = "",
+                        overlappingTranslation = "",
+                        overlappingBacking = "",
+                        overlappingBackingTranslation = "",
+                        next = "",
+                        mainAlignment = AodLyricAlignment.LEFT,
+                        backingAlignment = AodLyricAlignment.LEFT,
+                        overlappingAlignment = AodLyricAlignment.LEFT,
+                        overlappingBackingAlignment = AodLyricAlignment.LEFT,
+                        nextAlignment = AodLyricAlignment.LEFT,
+                    ),
+                    isInterlude = false,
+                    isNextSongPreview = false,
+                ),
+                StandbyPreparedLine(
+                    sourceLine = null,
+                    content = AodLyricContent(
+                        main = "Main line",
+                        translation = "主翻译",
+                        backing = "Backing vocal",
+                        backingTranslation = "",
+                        overlappingMain = "",
+                        overlappingTranslation = "",
+                        overlappingBacking = "",
+                        overlappingBackingTranslation = "",
+                        next = "",
+                        mainAlignment = AodLyricAlignment.LEFT,
+                        backingAlignment = AodLyricAlignment.LEFT,
+                        overlappingAlignment = AodLyricAlignment.LEFT,
+                        overlappingBackingAlignment = AodLyricAlignment.LEFT,
+                        nextAlignment = AodLyricAlignment.LEFT,
+                    ),
+                    isInterlude = false,
+                    isNextSongPreview = false,
+                ),
+            )
+            standby.bind(
+                title = "Song",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), 0, false, 81),
+                preparedLines = lines,
+                activeIndex = 0,
+                style = standbyStyle(),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            val mainOnlyItem = standby.lyricsColumn.getChildAt(0) as LinearLayout
+            val bilingualItem = standby.lyricsColumn.getChildAt(1) as LinearLayout
+            val backingItem = standby.lyricsColumn.getChildAt(2) as LinearLayout
+            assertEquals("纯主句行应仅挂载 1 个子视图", 1, mainOnlyItem.childCount)
+            assertEquals("双语行应仅挂载 2 个子视图", 2, bilingualItem.childCount)
+            assertEquals("主句+翻译+伴唱行应仅挂载 3 个子视图", 3, backingItem.childCount)
+            assertTrue(mainOnlyItem.getChildAt(0) is AodWordSyncTextView)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `morph freezes flow background and toggles hardware layers then restores cleanly`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
+        try {
+            layoutRoot1200()
+            val anchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(48f, 920f, 1152f, 1420f),
+                albumRect = StandbyRect(96f, 968f, 280f, 1152f),
+                cardCornerRadiusPx = 84f,
+            )
+
+            assertFalse(standby.flowBackground.isMorphFrozenForTest)
+            assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
+            assertEquals(View.LAYER_TYPE_NONE, standby.lyricsViewport.layerType)
+
+            standby.animateEnter(anchor = anchor)
+            assertTrue("入场变形期间流光背景必须冻结以防 CPU 模糊掉帧", standby.flowBackground.isMorphFrozenForTest)
+            assertEquals(View.LAYER_TYPE_HARDWARE, standby.coverCard.layerType)
+            assertEquals(View.LAYER_TYPE_HARDWARE, standby.lyricsViewport.layerType)
+
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            assertFalse("入场结束后必须恢复流光流动", standby.flowBackground.isMorphFrozenForTest)
+            assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
+            assertEquals(View.LAYER_TYPE_NONE, standby.lyricsViewport.layerType)
+
+            NotificationMediaAodLyricHooker.dismissStandbyOverlay(state, animate = true, anchor = anchor)
+            assertTrue("退场变形期间流光背景必须冻结", standby.flowBackground.isMorphFrozenForTest)
+            assertEquals(View.LAYER_TYPE_HARDWARE, standby.coverCard.layerType)
+            assertEquals(View.LAYER_TYPE_HARDWARE, standby.lyricsViewport.layerType)
+
+            idle(StandbyAodPolicy.EXIT_DURATION_MS + 200L)
+            assertFalse("退场结束后必须恢复流光状态与硬件层", standby.flowBackground.isMorphFrozenForTest)
+            assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
+            assertEquals(View.LAYER_TYPE_NONE, standby.lyricsViewport.layerType)
+            assertNull(state.standbyOverlay)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `enter animation defers start until first layout predraw so layout time is not eaten`() {
+        val unlaidHost = FrameLayout(activity)
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(unlaidHost, activity)
+        try {
+            assertFalse("新建覆盖层尚未布局", standby.root.isLaidOut)
+            val anchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(48f, 920f, 1152f, 1420f),
+                albumRect = StandbyRect(96f, 968f, 280f, 1152f),
+                cardCornerRadiusPx = 84f,
+            )
+            standby.animateEnter(anchor = anchor)
+            assertTrue("未布局前应挂起等待首帧 OnPreDraw", standby.isEnterPendingLayoutForTest)
+            assertEquals(0f, standby.morphProgressForTest, 0.0001f)
+            assertTrue(standby.root.morphFrame.clipToOutline)
+            assertEquals(-90f, standby.coverCard.rotation, 0.01f)
+
+            // 模拟首帧排版延迟 50ms（短于兜底超时）：动画仍停在帧 0，未被吞掉时间。
+            idle(50)
+            assertEquals(0f, standby.morphProgressForTest, 0.0001f)
+
+            // 首帧布局完成并触发 OnPreDraw：正式从 progress=0 起播并走完全程。
+            unlaidHost.measure(
+                View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY),
+            )
+            unlaidHost.layout(0, 0, 1200, 2670)
+            standby.root.viewTreeObserver.dispatchOnPreDraw()
+            assertFalse(standby.isEnterPendingLayoutForTest)
+
+            idle(250)
+            assertTrue(
+                "250ms 处于 S 曲线主体展开段: progress=${standby.morphProgressForTest}",
+                standby.morphProgressForTest in 0.25f..0.65f,
+            )
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            assertEquals(1f, standby.morphProgressForTest, 0.0001f)
+            assertFalse(standby.root.morphFrame.clipToOutline)
+            assertFalse(standby.flowBackground.isMorphFrozenForTest)
+            assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `hero cover lives above morphFrame without clipping or alpha fade and preserves lockscreen anchor on exit`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
+        try {
+            layoutRoot1200()
+
+            // 1. Hero Cover 层级不变量：位于 morphFrame 之上、无裁剪且不截获点击/焦点，coverCard 不在 morphFrame 内。
+            val root = standby.root
+            val morphIndex = root.indexOfChild(root.morphFrame)
+            val heroIndex = root.indexOfChild(root.heroCoverLayer)
+            assertTrue("heroCoverLayer 必须位于 morphFrame 之上", heroIndex > morphIndex)
+            assertFalse(root.heroCoverLayer.clipChildren)
+            assertFalse(root.heroCoverLayer.clipToPadding)
+            assertFalse(root.heroCoverLayer.isClickable)
+            assertFalse(root.heroCoverLayer.isFocusable)
+            assertFalse(root.heroCoverLayer.heroCanvas.clipChildren)
+            assertFalse(root.heroCoverLayer.heroCanvas.clipToPadding)
+            assertSame(root.heroCoverLayer.heroCanvas, standby.coverCard.parent)
+
+            // 2. 传入真实锁屏卡片锚点（1108x582）与封面图：帧 0 coverCard.alpha=1.0 且像素对齐 albumRect。
+            val lockAnchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(46f, 920f, 1154f, 1502f),
+                albumRect = StandbyRect(94f, 968f, 278f, 1152f),
+                cardCornerRadiusPx = 84f,
+            )
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+            standby.commitArtworkForTest(bitmap, MediaFlowArtwork.prepare(bitmap, blur = false))
+            standby.animateEnter(anchor = lockAnchor)
+
+            assertEquals("入场帧 0 封面不透明直接起飞", 1f, standby.coverCard.alpha, 0.0001f)
+            assertEquals("morphFrame 起始 alpha 为 0.02 但不影响顶层 Hero Cover", StandbyAodPolicy.ENTER_ROOT_START_ALPHA, root.morphFrame.alpha, 0.0001f)
+            assertEquals(-90f, standby.coverCard.rotation, 0.01f)
+
+            // 验证帧 0 Skia 绘制时，即使 morphFrame 几乎透明且开启圆角裁剪，Hero Cover 仍在 albumRect 位置完整可见。
+            val frame0Bitmap = Bitmap.createBitmap(1200, 2670, Bitmap.Config.ARGB_8888)
+            try {
+                root.draw(Canvas(frame0Bitmap))
+                val samplePx = frame0Bitmap.getPixel(lockAnchor.albumRect!!.centerX.roundToInt(), lockAnchor.albumRect.centerY.roundToInt())
+                assertTrue("帧 0 锁屏封面位置应清晰绘出顶层青色封面: alpha=${Color.alpha(samplePx)} blue=${Color.blue(samplePx)}", Color.alpha(samplePx) >= 240 && Color.blue(samplePx) >= 200)
+            } finally {
+                frame0Bitmap.recycle()
+            }
+
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+
+            // 3. 退场时系统 Full AOD 传入被压扁的 1108x429 锚点：必须保留锁屏态 1108x582 入场锚点不被覆盖。
+            val squishedAodAnchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(46f, 1000f, 1154f, 1429f),
+                albumRect = StandbyRect(94f, 1020f, 250f, 1176f),
+                cardCornerRadiusPx = 84f,
+            )
+            NotificationMediaAodLyricHooker.dismissStandbyOverlay(state, animate = true, anchor = squishedAodAnchor)
+            assertSame("退场不得用压扁的 Full AOD 锚点覆盖入场锁屏锚点", lockAnchor, standby.transitionAnchorSnapshot)
+            idle(StandbyAodPolicy.EXIT_DURATION_MS + 200L)
+            assertNull(state.standbyOverlay)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `hero cover synthesizes card-left launch rect when albumRect is null`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            layoutRoot1200()
+            val cardOnlyAnchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(46f, 920f, 1154f, 1502f),
+                albumRect = null,
+                cardCornerRadiusPx = 84f,
+            )
+            val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
+            standby.commitArtworkForTest(bitmap, MediaFlowArtwork.prepare(bitmap, blur = false))
+            standby.animateEnter(anchor = cardOnlyAnchor)
+
+            assertEquals(1f, standby.coverCard.alpha, 0.0001f)
+            assertEquals(-90f, standby.coverCard.rotation, 0.01f)
+            val geometry = StandbyAodPolicy.resolveCanvasGeometry(standby.root.width, standby.root.height)
+            val mappedCenter = StandbyAodPolicy.mapCanvasPointToContainer(
+                geometry,
+                standby.coverCard.left + standby.coverCard.width / 2f + standby.coverCard.translationX,
+                standby.coverCard.top + standby.coverCard.height / 2f + standby.coverCard.translationY,
+            )
+            assertTrue("合成起始位置必须落在媒体卡片范围内", mappedCenter.x in cardOnlyAnchor.cardRect.left..cardOnlyAnchor.cardRect.right)
+            assertEquals(cardOnlyAnchor.cardRect.centerY, mappedCenter.y, 1.5f)
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `flow background morphFrozen and scrollFrozen are independent and startWave freezes flow during scroll`() {
+        val flowView = MediaFlowBackgroundView(activity, appleMusicStyle = true)
+        try {
+            assertFalse(flowView.isFrozenForTest)
+            flowView.setMorphFrozen(true)
+            flowView.setScrollFrozen(true)
+            assertTrue(flowView.isMorphFrozenForTest)
+            assertTrue(flowView.isScrollFrozenForTest)
+            assertTrue(flowView.isFrozenForTest)
+
+            // 解除 scrollFrozen 时，morphFrozen 仍生效，绝不可提前解冻。
+            flowView.setScrollFrozen(false)
+            assertFalse(flowView.isScrollFrozenForTest)
+            assertTrue(flowView.isMorphFrozenForTest)
+            assertTrue("morphFrozen 仍开启时总冻结态必须保持", flowView.isFrozenForTest)
+
+            // 再次同态叠加并解除 morphFrozen：仅在两者全 false 后恢复。
+            flowView.setScrollFrozen(true)
+            flowView.setMorphFrozen(false)
+            assertTrue("scrollFrozen 仍开启时总冻结态必须保持", flowView.isFrozenForTest)
+            flowView.setScrollFrozen(false)
+            assertFalse(flowView.isFrozenForTest)
+        } finally {
+            flowView.release()
+        }
+
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val lines = (0 until 20).map { preparedLine("Scroll Freeze Line $it") }
+            bindManual(standby, lines, activeIndex = 0)
+            layoutRoot1200()
+            assertFalse(standby.flowBackground.isScrollFrozenForTest)
+
+            bindManual(standby, lines, activeIndex = 6)
+            assertFalse("波浪滚动期间不得冻结流光背景", standby.flowBackground.isScrollFrozenForTest)
+            idle(StandbyAodPolicy.waveTotalDurationMs(8) + 200L)
+            assertFalse("波浪滚动结束后流光背景保持流动", standby.flowBackground.isScrollFrozenForTest)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `apple lyrics flow renderer computes subsequent frames asynchronously with double buffer and releases cleanly`() {
+        val artworkBitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val artwork = requireNotNull(MediaFlowArtwork.prepare(artworkBitmap, blur = false))
+        val readyCount = AtomicInteger(0)
+        val renderer = AppleLyricsFlowRenderer(activity, artwork) {
+            readyCount.incrementAndGet()
+        }
+        val target = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(target)
+            // 帧 0 冷绘制同步产出，确保首帧无黑屏。
+            renderer.draw(canvas, 120, 80, seconds = 0f, fraction = 1f, tone = MediaFlowTone.DARK)
+            val centerPixel = target.getPixel(60, 40)
+            assertTrue("帧 0 应有非透明流光着色像素", Color.alpha(centerPixel) == 255)
+
+            // 后续帧在后台单线程计算双缓冲并投递 onFrameReady 到主线程 Looper。
+            renderer.draw(canvas, 120, 80, seconds = 2f, fraction = 1f, tone = MediaFlowTone.DARK)
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (readyCount.get() == 0 && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                if (readyCount.get() == 0) Thread.sleep(10)
+            }
+            assertNull("后台模糊线程不应抛出异常: ${renderer.lastWorkerErrorForTest}", renderer.lastWorkerErrorForTest)
+            assertTrue(
+                "后台模糊线程应在合理时间内触发 onFrameReady (pending=${renderer.hasPendingSwap}, active=${renderer.isWorkerActiveForTest}, notifyPending=${renderer.isFrameNotifyPendingForTest}, next=${shadowOf(Looper.getMainLooper()).nextScheduledTaskTime})",
+                readyCount.get() >= 1,
+            )
+            assertTrue("后台产出帧在交换前应进入就绪双缓冲", renderer.hasPendingSwap)
+
+            // 在非冻结状态下以相同 (seconds=2f, fraction=1f, tone=DARK) 交换上屏：绝不再自激触发后台线程。
+            val countBeforeSwap = readyCount.get()
+            renderer.draw(canvas, 120, 80, seconds = 2f, fraction = 1f, tone = MediaFlowTone.DARK)
+            assertFalse("draw 交换后就绪双缓冲应清空", renderer.hasPendingSwap)
+            assertFalse("交换同参数帧后不得再次启动后台线程", renderer.isWorkerActiveForTest)
+
+            // 再次以相同 (seconds=2f, fraction=1f, tone=DARK, generation) 重绘，仍保持静默不空转。
+            repeat(3) {
+                renderer.draw(canvas, 120, 80, seconds = 2f, fraction = 1f, tone = MediaFlowTone.DARK)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+            }
+            assertFalse(renderer.isWorkerActiveForTest)
+            assertFalse(renderer.hasPendingSwap)
+            assertEquals("相同参数重复重绘不得产生额外 onFrameReady", countBeforeSwap, readyCount.get())
+
+            // 仅当 seconds / fraction / tone / artwork 任一变化时才触发下一次异步渲染。
+            val nextArtBmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+            val nextArt = requireNotNull(MediaFlowArtwork.prepare(nextArtBmp, blur = false))
+            try {
+                // (a) seconds 变化
+                val beforeSec = readyCount.get()
+                renderer.draw(canvas, 120, 80, seconds = 3f, fraction = 1f, tone = MediaFlowTone.DARK)
+                val secDeadline = System.currentTimeMillis() + 3_000L
+                while (readyCount.get() == beforeSec && System.currentTimeMillis() < secDeadline) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                    if (readyCount.get() == beforeSec) Thread.sleep(10)
+                }
+                assertTrue("seconds 变化应触发下一次渲染", readyCount.get() > beforeSec)
+                renderer.draw(canvas, 120, 80, seconds = 3f, fraction = 1f, tone = MediaFlowTone.DARK)
+                assertFalse(renderer.isWorkerActiveForTest)
+
+                // (b) fraction 变化
+                val beforeFrac = readyCount.get()
+                renderer.draw(canvas, 120, 80, seconds = 3f, fraction = 0.5f, tone = MediaFlowTone.DARK)
+                val fracDeadline = System.currentTimeMillis() + 3_000L
+                while (readyCount.get() == beforeFrac && System.currentTimeMillis() < fracDeadline) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                    if (readyCount.get() == beforeFrac) Thread.sleep(10)
+                }
+                assertTrue("fraction 变化应触发下一次渲染", readyCount.get() > beforeFrac)
+                renderer.draw(canvas, 120, 80, seconds = 3f, fraction = 0.5f, tone = MediaFlowTone.DARK)
+                assertFalse(renderer.isWorkerActiveForTest)
+
+                // (c) tone 变化
+                val beforeTone = readyCount.get()
+                renderer.draw(canvas, 120, 80, seconds = 3f, fraction = 0.5f, tone = MediaFlowTone.LIGHT)
+                val toneDeadline = System.currentTimeMillis() + 3_000L
+                while (readyCount.get() == beforeTone && System.currentTimeMillis() < toneDeadline) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                    if (readyCount.get() == beforeTone) Thread.sleep(10)
+                }
+                assertTrue("tone 变化应触发下一次渲染", readyCount.get() > beforeTone)
+                renderer.draw(canvas, 120, 80, seconds = 3f, fraction = 0.5f, tone = MediaFlowTone.LIGHT)
+                assertFalse(renderer.isWorkerActiveForTest)
+
+                // (d) artwork 变化
+                val beforeArt = readyCount.get()
+                renderer.updateArtwork(nextArt, playing = true)
+                renderer.draw(canvas, 120, 80, seconds = 3f, fraction = 0.5f, tone = MediaFlowTone.LIGHT)
+                val artDeadline = System.currentTimeMillis() + 3_000L
+                while (readyCount.get() == beforeArt && System.currentTimeMillis() < artDeadline) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                    if (readyCount.get() == beforeArt) Thread.sleep(10)
+                }
+                assertTrue("artwork 变化应触发下一次渲染", readyCount.get() > beforeArt)
+                renderer.draw(canvas, 120, 80, seconds = 3f, fraction = 0.5f, tone = MediaFlowTone.LIGHT)
+                assertFalse(renderer.isWorkerActiveForTest)
+            } finally {
+                nextArtBmp.recycle()
+            }
+        } finally {
+            renderer.release()
+            assertTrue(renderer.isReleasedForTest)
+            target.recycle()
+            artworkBitmap.recycle()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `blur controller uses single shared animator quantizes radii and skips unchanged rows on line advance`() {
+        val lines = (0 until 55).map { idx ->
+            RichLyricLine(begin = (idx + 1) * 3_000L, end = (idx + 2) * 3_000L, text = "Perf Line $idx")
+        }
+        LyriconDataBridge.updateSong(Song(id = "perf-55", name = "Perf", artist = "Artist", lyrics = lines))
+        LyriconDataBridge.updatePosition(4_000L) // activeIndex = 0
+        val timeline = LyriconDataBridge.timelineSnapshot()
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+
+        val applyCalls = mutableListOf<Pair<View, Int>>()
+        val backend = object : StandbyHyperOsBlurBackend {
+            override fun apply(view: View, radiusPx: Int): Boolean {
+                applyCalls += view to radiusPx
+                return true
+            }
+
+            override fun clear(view: View) = Unit
+        }
+        standby.setHyperOsBlurBackendForTest(backend)
+
+        try {
+            val animAdvStyle = standbyStyle().copy(
+                standbyBlurEffect = AppleLyricsBlurPolicy.ADVANCED_MATERIAL,
+                standbyBlurAnimation = true,
+                standbyAdvancedBlurMinRadiusPx = 13,
+                standbyAdvancedBlurMaxRadiusPx = 26,
+            )
+            val (prepared0, idx0) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = timeline,
+                style = animAdvStyle,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+            standby.bind(
+                title = "Perf",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = prepared0,
+                activeIndex = idx0,
+                style = animAdvStyle,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            layoutRoot1200()
+            idle(100)
+
+            // 切到第 10 句：最多 ~13 行变化模糊，必须只创建 1 个共享模糊 ValueAnimator，且视觉动画仅驱动变化行（远少于 55）。
+            val visualBefore = standby.visualAnimatorStartsForTest
+            val blurCreationsBefore = standby.blurAnimatorCreationsForTest
+            applyCalls.clear()
+            LyriconDataBridge.updatePosition(34_000L) // activeIndex = 10
+            val timeline10 = LyriconDataBridge.timelineSnapshot()
+            val (prepared10, idx10) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = timeline10,
+                style = animAdvStyle,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+            assertEquals(10, idx10)
+            standby.bind(
+                title = "Perf",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline10,
+                preparedLines = prepared10,
+                activeIndex = idx10,
+                style = animAdvStyle,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+
+            val visualStarted = standby.visualAnimatorStartsForTest - visualBefore
+            val blurCreated = standby.blurAnimatorCreationsForTest - blurCreationsBefore
+            assertEquals("多行模糊过渡必须复用单个共享 ValueAnimator", 1, blurCreated)
+            assertTrue("55 行换句仅应为实际变化行创建视觉动画（实际=$visualStarted）", visualStarted in 1..20)
+            assertTrue(standby.hasActiveBlurAnimatorForTest)
+
+            idle(StandbyAodPolicy.BLUR_ANIMATION_DURATION_MS + StandbyAodPolicy.waveTotalDurationMs(8) + 200L)
+            assertFalse("动画完成后共享模糊动画器应自动停止", standby.hasActiveBlurAnimatorForTest)
+
+            // 验证 ReflectionStandbyHyperOsBlurBackend 仅首次设置 setMiSelfBlurType，且复用同一个空 ArrayList。
+            val reflectionBackend = ReflectionStandbyHyperOsBlurBackend()
+            var typeCalls = 0
+            val passedLists = mutableListOf<ArrayList<Any>>()
+            val fakeView = object : View(activity) {
+                @Suppress("unused")
+                fun setMiSelfBlurType(type: Int) {
+                    typeCalls++
+                }
+
+                @Suppress("unused")
+                fun setMiSelfBlur(radius: Int, params: ArrayList<Any>) {
+                    passedLists += params
+                }
+            }
+            assertTrue(reflectionBackend.apply(fakeView, 13))
+            assertTrue(reflectionBackend.apply(fakeView, 20))
+            reflectionBackend.clear(fakeView)
+            assertEquals("setMiSelfBlurType 每个 View 仅应调用一次", 1, typeCalls)
+            assertEquals(3, passedLists.size)
+            assertSame("应复用同一空 ArrayList 实例", passedLists[0], passedLists[1])
+            assertSame("clear 也应复用同一空 ArrayList 实例", passedLists[0], passedLists[2])
+
+            // 验证 StandbyBlurController 0.5px（原生）/ 1px（高级材质）量化与去重跳过。
+            val nativeCalls = mutableListOf<Float?>()
+            val controller = StandbyBlurController(
+                backend = backend,
+                nativeBlurObserver = { _, radius -> nativeCalls += radius },
+            )
+            val probeView = View(activity)
+            controller.apply(probeView, AppleLyricsBlurPolicy.NATIVE, targetRadiusPx = 10, animate = false, isShown = true) {}
+            controller.apply(probeView, AppleLyricsBlurPolicy.NATIVE, targetRadiusPx = 10, animate = false, isShown = true) {}
+            assertEquals("相同量化半径应跳过重复 RenderEffect", 1, nativeCalls.size)
+
+            applyCalls.clear()
+            controller.apply(probeView, AppleLyricsBlurPolicy.ADVANCED_MATERIAL, targetRadiusPx = 15, animate = false, isShown = true) {}
+            controller.apply(probeView, AppleLyricsBlurPolicy.ADVANCED_MATERIAL, targetRadiusPx = 15, animate = false, isShown = true) {}
+            assertEquals("高级材质相同 1px 半径应跳过重复 backend.apply", 1, applyCalls.size)
+        } finally {
+            standby.release()
+        }
+    }
+
+    private class FakeHolder(
+        @JvmField val player: android.view.ViewGroup,
+        @JvmField val mediaBg: View?,
+        @JvmField val albumView: View?,
+        @JvmField val albumImageView: ImageView?,
+        @JvmField val titleText: TextView,
+        @JvmField val artistText: TextView,
+    )
+
+    private class FakeMediaData(
+        @JvmField val isPlaying: Boolean = true,
+        @JvmField val packageName: String = "com.example.music",
+    )
+
+    private class FakeController(
+        @JvmField val holder: FakeHolder,
+        @JvmField val mediaData: FakeMediaData,
+        @JvmField val mediaController: MediaController? = null,
+    )
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `captureStandbyTransitionAnchor handles flipped scaleX -1 rotationY 180 and 90 and albumImageView fallback`() {
+        layoutRoot1200()
+        val cardView = FrameLayout(activity)
+        val albumContainer = FrameLayout(activity)
+        val albumImage = ImageView(activity)
+        albumContainer.addView(albumImage, FrameLayout.LayoutParams(163, 163))
+        cardView.addView(albumContainer, FrameLayout.LayoutParams(163, 163).apply {
+            leftMargin = 50
+            topMargin = 427
+        })
+        player.addView(cardView, FrameLayout.LayoutParams(1108, 582))
+        player.layoutParams = FrameLayout.LayoutParams(1108, 582).apply {
+            leftMargin = 46
+            topMargin = 920
+        }
+        layoutRoot1200()
+
+        // 模拟 HyperOS FlipAnimation 结束后残留的 rotationY=180f, scaleX=-1f，且叠加卡片 translationY
+        cardView.translationY = 12f
+        albumContainer.rotationY = 180f
+        albumContainer.scaleX = -1f
+        albumImage.rotationY = 180f
+        albumImage.scaleX = -1f
+
+        val api = NativeApi.createForTest(
+            holderClass = FakeHolder::class.java,
+            controllerClass = FakeController::class.java,
+            mediaDataClass = FakeMediaData::class.java,
+        )
+        val holder = FakeHolder(
+            player = player,
+            mediaBg = cardView,
+            albumView = albumContainer,
+            albumImageView = albumImage,
+            titleText = TextView(activity),
+            artistText = TextView(activity),
+        )
+
+        val anchor180 = captureStandbyTransitionAnchor(
+            rootContainer = rootContainer,
+            api = api,
+            holder = holder,
+            player = player,
+            fromDesktop = false,
+        )
+        assertNotNull(anchor180)
+        requireNotNull(anchor180)
+        val rect180 = requireNotNull(anchor180.albumRect) { "scaleX=-1f & rotationY=180f 不得掉进 syntheticAlbum 兜底" }
+        assertEquals(96f, rect180.left, 1.5f)
+        assertEquals(1359f, rect180.top, 1.5f)
+        assertEquals(163f, rect180.width, 1.5f)
+        assertEquals(163f, rect180.height, 1.5f)
+        assertFalse(formatStandbyAnchorDebug(anchor180).contains("syntheticAlbum=true"))
+
+        // 模拟切歌翻转 90° 侧立瞬间：3D 投影宽度归零时仍能兜底拿到完整外包矩形
+        albumContainer.rotationY = 90f
+        albumImage.rotationY = 90f
+        val anchor90 = captureStandbyTransitionAnchor(
+            rootContainer = rootContainer,
+            api = api,
+            holder = holder,
+            player = player,
+            fromDesktop = false,
+        )
+        val rect90 = requireNotNull(anchor90?.albumRect)
+        assertEquals(163f, rect90.width, 1.5f)
+        assertEquals(163f, rect90.height, 1.5f)
+
+        // albumImageView 不可用（GONE）时必须自动回落到有效的 albumView
+        albumContainer.rotationY = 180f
+        albumImage.visibility = View.GONE
+        val anchorFallback = captureStandbyTransitionAnchor(
+            rootContainer = rootContainer,
+            api = api,
+            holder = holder,
+            player = player,
+            fromDesktop = false,
+        )
+        val rectFallback = requireNotNull(anchorFallback?.albumRect)
+        assertEquals(96f, rectFallback.left, 1.5f)
+        assertEquals(163f, rectFallback.width, 1.5f)
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `coverCard corner radius interpolates and nativeAlbumView hides during flight then restores on all paths`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
+        val nativeAlbum = ImageView(activity).apply { alpha = 0.85f }
+        try {
+            layoutRoot1200()
+            val lockAnchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(46f, 920f, 1154f, 1502f),
+                albumRect = StandbyRect(96f, 1347f, 259f, 1510f),
+                cardCornerRadiusPx = 84f,
+                albumCornerRadiusPx = 30f,
+            )
+            val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+            standby.commitArtworkForTest(bitmap, MediaFlowArtwork.prepare(bitmap, blur = false))
+
+            standby.animateEnter(anchor = lockAnchor, nativeAlbumView = nativeAlbum)
+            // p=0 帧 coverCard 圆角必须匹配缩略图圆角 / startScale，且此时 nativeAlbum 尚未隐身
+            val outline0 = android.graphics.Outline()
+            standby.coverCard.outlineProvider.getOutline(standby.coverCard, outline0)
+            val expectedStartRadius = 30f / (163f / standby.coverCard.width.toFloat())
+            assertEquals(expectedStartRadius, outline0.radius, 1.0f)
+            assertEquals(0.85f, nativeAlbum.alpha, 0.001f)
+
+            // 入场飞行段（p > 0.005f）：nativeAlbum 必须临时隐藏防止双封面，且圆角向 COVER_CORNER_FRACTION 收敛
+            idle(200)
+            assertEquals(0f, nativeAlbum.alpha, 0.001f)
+            val outlineMid = android.graphics.Outline()
+            standby.coverCard.outlineProvider.getOutline(standby.coverCard, outlineMid)
+            val targetSteadyRadius = standby.coverCard.width * StandbyAodPolicy.COVER_CORNER_FRACTION
+            assertTrue(
+                "飞行中圆角应介于起点与终点之间: mid=${outlineMid.radius} start=$expectedStartRadius end=$targetSteadyRadius",
+                outlineMid.radius < expectedStartRadius && outlineMid.radius > targetSteadyRadius,
+            )
+
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            val outlineSteady = android.graphics.Outline()
+            standby.coverCard.outlineProvider.getOutline(standby.coverCard, outlineSteady)
+            assertEquals(targetSteadyRadius, outlineSteady.radius, 0.5f)
+            assertEquals(0f, nativeAlbum.alpha, 0.001f)
+
+            // 退场飞行段（p > 0.12f）仍隐藏，退场完成后立刻恢复原 alpha=0.85f
+            NotificationMediaAodLyricHooker.dismissStandbyOverlay(
+                state = state,
+                animate = true,
+                anchor = lockAnchor,
+                nativeAlbumView = nativeAlbum,
+            )
+            idle(120)
+            assertEquals(0f, nativeAlbum.alpha, 0.001f)
+            idle(StandbyAodPolicy.EXIT_DURATION_MS + 200L)
+            assertEquals("退场完成后必须恢复原生 albumView alpha", 0.85f, nativeAlbum.alpha, 0.001f)
+            assertNull(state.standbyOverlay)
+
+            // 验证退场中途 p > 0.02f 时原生封面仍隐藏、p <= 0.52 时歌词先淡出，且流光背景从卡片缩放铺满/缩回
+            val standbyExitProbe = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+            val stateExitProbe = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standbyExitProbe)
+            standbyExitProbe.bind(
+                title = "Exit Probe",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 7),
+                preparedLines = listOf(preparedLine("Exit Probe Line")),
+                activeIndex = 0,
+                style = standbyStyle(),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            standbyExitProbe.animateEnter(anchor = lockAnchor, nativeAlbumView = nativeAlbum)
+            assertTrue(
+                "p=0 时 flowBackground 必须按卡片比例收缩进 lockAnchor.cardRect",
+                standbyExitProbe.flowBackground.scaleX < 0.5f && standbyExitProbe.flowBackground.scaleY < 0.99f,
+            )
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            assertEquals(1f, standbyExitProbe.flowBackground.scaleX, 0.001f)
+            assertEquals(1f, standbyExitProbe.flowBackground.scaleY, 0.001f)
+            assertEquals(0f, standbyExitProbe.flowBackground.translationX, 0.1f)
+            assertEquals(0f, standbyExitProbe.flowBackground.translationY, 0.1f)
+
+            NotificationMediaAodLyricHooker.dismissStandbyOverlay(
+                state = stateExitProbe,
+                animate = true,
+                anchor = lockAnchor,
+                nativeAlbumView = nativeAlbum,
+            )
+            // 推进至退场后半段（0.02 < p < 0.52）：歌词已提前淡出，但 nativeAlbum 仍保持隐藏防双影
+            var exitSteps = 0
+            while (standbyExitProbe.morphProgressForTest > 0.45f && exitSteps++ < 25) {
+                idle(32)
+            }
+            assertTrue(
+                "退场 p=${standbyExitProbe.morphProgressForTest} 应在 (0.02, 0.48]",
+                standbyExitProbe.morphProgressForTest in 0.021f..0.48f,
+            )
+            assertEquals("退场前半段结束后歌词必须已先行淡出", 0f, standbyExitProbe.rightPanel.alpha, 0.01f)
+            assertEquals("退场落位前原生封面仍须保持隐藏", 0f, nativeAlbum.alpha, 0.001f)
+            assertEquals("退场缩回过程中封面仍须保持实心 1.0f", 1f, standbyExitProbe.coverCard.alpha, 0.001f)
+            idle(StandbyAodPolicy.EXIT_DURATION_MS + 200L)
+            assertEquals(0.85f, nativeAlbum.alpha, 0.001f)
+
+            // 验证 removeStandbyOverlay / releaseAll 路径同样幂等恢复
+            val standby2 = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+            val state2 = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby2)
+            NotificationMediaAodLyricHooker.states[Any()] = state2
+            val bmp2 = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+            standby2.commitArtworkForTest(bmp2, MediaFlowArtwork.prepare(bmp2, blur = false))
+            standby2.animateEnter(anchor = lockAnchor, nativeAlbumView = nativeAlbum)
+            idle(150)
+            assertEquals(0f, nativeAlbum.alpha, 0.001f)
+            NotificationMediaAodLyricHooker.removeStandbyOverlay(state2)
+            assertEquals("removeStandbyOverlay 必须恢复原生 alpha", 0.85f, nativeAlbum.alpha, 0.001f)
+
+            val standby3 = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+            val state3 = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby3)
+            NotificationMediaAodLyricHooker.states[Any()] = state3
+            val bmp3 = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+            standby3.commitArtworkForTest(bmp3, MediaFlowArtwork.prepare(bmp3, blur = false))
+            standby3.animateEnter(anchor = lockAnchor, nativeAlbumView = nativeAlbum)
+            idle(150)
+            assertEquals(0f, nativeAlbum.alpha, 0.001f)
+            NotificationMediaAodLyricHooker.releaseAll()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("releaseAll 必须恢复原生 alpha", 0.85f, nativeAlbum.alpha, 0.001f)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `standby artwork selects highest resolution up to 1024 prevents cross-track mismatch and upgrades cache`() {
+        assertEquals(1024, MAX_COVER_BITMAP_SIDE)
+
+        // 1. selectStandbyCoverBitmap 优先选高分图并安全回收未选中的自有副本，不回收 mediaArt
+        val mediaArt = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        val iconBmp = Bitmap.createBitmap(156, 156, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val fallbackBmp = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.YELLOW) }
+        val chosenHigh = selectStandbyCoverBitmap(mediaArt, iconBmp, fallbackBmp)
+        assertNotNull(chosenHigh)
+        assertEquals("mediaMetadata", chosenHigh!!.source)
+        assertEquals(1024, chosenHigh.bitmap.width)
+        assertFalse(mediaArt.isRecycled)
+        assertTrue(iconBmp.isRecycled)
+        assertTrue(fallbackBmp.isRecycled)
+        chosenHigh.bitmap.recycle()
+
+        // 同分辨率优先级 mediaMetadata > artworkIcon > fallbackSnapshot
+        val equalMedia = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+        val equalIcon = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+        val chosenTie = selectStandbyCoverBitmap(equalMedia, equalIcon, null)
+        assertEquals("mediaMetadata", chosenTie!!.source)
+        assertTrue(equalIcon.isRecycled)
+        chosenTie.bitmap.recycle()
+        equalMedia.recycle()
+
+        // scaleBitmapCopy 超过 1024 缩到 1024，低分图绝不放大
+        val huge = Bitmap.createBitmap(1500, 1500, Bitmap.Config.ARGB_8888)
+        val scaledHuge = scaleBitmapCopy(huge)!!
+        assertEquals(1024, scaledHuge.width)
+        assertEquals(1024, scaledHuge.height)
+        huge.recycle()
+        scaledHuge.recycle()
+        val tiny = Bitmap.createBitmap(156, 156, Bitmap.Config.ARGB_8888)
+        val keptTiny = scaleBitmapCopy(tiny)!!
+        assertEquals(156, keptTiny.width)
+        tiny.recycle()
+        keptTiny.recycle()
+
+        // 2. StandbyArtworkCache 只允许升分辨率，禁止低分图覆盖已有高分缓存
+        StandbyArtworkCache.clear()
+        val flow = MediaFlowArtwork.prepare(mediaArt, blur = false)!!
+        val lowCache = Bitmap.createBitmap(156, 156, Bitmap.Config.ARGB_8888)
+        val highCache = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888)
+        val lowAgain = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        assertTrue(StandbyArtworkCache.put("track-1", lowCache, flow))
+        assertTrue("高分图必须升级覆盖低分缓存", StandbyArtworkCache.put("track-1", highCache, flow))
+        assertFalse("低分图不得覆盖高分缓存", StandbyArtworkCache.put("track-1", lowAgain, flow))
+        val cacheHit = StandbyArtworkCache.obtain("track-1")!!
+        assertEquals(1024, cacheHit.cover.width)
+        cacheHit.cover.recycle()
+        StandbyArtworkCache.clear()
+        mediaArt.recycle()
+
+        // 3. 端到端低分→高分热升级与防跨曲错图
+        MediaMetadataHelper.clearArtworkResolution()
+        val pkg = "com.example.music"
+        val session = MediaSession(activity, "StandbyArtworkUpgradeTest").apply { isActive = true }
+        shadowOf(session.controller).setPackageName(pkg)
+        val sessionManager = activity.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+        shadowOf(sessionManager).addController(session.controller)
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            // 3a. 跨曲错图保护：MediaSession 标题与当前绑定歌曲不同，跳过 MediaMetadata 1024 图而采用 156 Icon
+            val wrongTrackArt = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+            val wrongMeta = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, "wrong-id")
+                .putString(MediaMetadata.METADATA_KEY_TITLE, "Other Song")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "Artist")
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, wrongTrackArt)
+                .build()
+            session.setMetadata(wrongMeta)
+            shadowOf(session.controller).setMetadata(wrongMeta)
+
+            val smallIconBmp = Bitmap.createBitmap(156, 156, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
+            val smallIcon = Icon.createWithBitmap(smallIconBmp)
+            val timeline = LyriconDataBridge.LyricTimelineSnapshot(
+                lines = listOf(RichLyricLine(begin = 0L, end = 5_000L, text = "Line 1")),
+                currentIndex = 0,
+                isTextMode = false,
+                version = 99,
+            )
+            val (prepared, idx) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = timeline,
+                style = standbyStyle(),
+                playerPackageName = pkg,
+                context = activity,
+                prefsOverride = prefs,
+            )
+            standby.bind(
+                title = "Target Song",
+                artist = "Artist",
+                packageName = pkg,
+                artworkIcon = smallIcon,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = idx,
+                style = standbyStyle(),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            val deadline1 = System.currentTimeMillis() + 3_000L
+            while (standby.currentCoverBitmapForTest == null && System.currentTimeMillis() < deadline1) {
+                idle(20)
+                if (standby.currentCoverBitmapForTest == null) Thread.sleep(10)
+            }
+            assertEquals(156, standby.currentCoverBitmapForTest?.width)
+
+            // 3b. 同曲高清封面到达：MediaSession 更新为同歌名 + 1024x1024 位图，即使 token 不变也能热升级
+            val hdArt = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+            val rightMeta = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, "target-id")
+                .putString(MediaMetadata.METADATA_KEY_TITLE, "Target Song")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "Artist")
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, hdArt)
+                .build()
+            session.setMetadata(rightMeta)
+            shadowOf(session.controller).setMetadata(rightMeta)
+            MediaMetadataHelper.clearMediaInfoCache()
+
+            standby.bind(
+                title = "Target Song",
+                artist = "Artist",
+                packageName = pkg,
+                artworkIcon = smallIcon,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = idx,
+                style = standbyStyle(),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            val deadline2 = System.currentTimeMillis() + 3_000L
+            while ((standby.currentCoverBitmapForTest?.width ?: 0) < 1024 && System.currentTimeMillis() < deadline2) {
+                idle(20)
+                if ((standby.currentCoverBitmapForTest?.width ?: 0) < 1024) Thread.sleep(10)
+            }
+            assertEquals("相同 token 必须热升级至 1024x1024", 1024, standby.currentCoverBitmapForTest?.width)
+            wrongTrackArt.recycle()
+            smallIconBmp.recycle()
+            hdArt.recycle()
+        } finally {
+            standby.release()
+            session.release()
+            MediaMetadataHelper.clearArtworkResolution()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `flow timeline freezes cleanly and 60fps vsync flow view skips redundant old-frame invalidates`() {
+        val timeline = MediaFlowTimeline()
+        timeline.setPlaying(true)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(30))
+        val beforeFreeze = timeline.currentTimeSeconds()
+        assertTrue(beforeFreeze > 0f)
+
+        timeline.setFrozen(true)
+        val frozenT1 = timeline.currentTimeSeconds()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(40))
+        val frozenT2 = timeline.currentTimeSeconds()
+        assertEquals("冻结期间时间轴不得推进", frozenT1, frozenT2, 0.0001f)
+
+        timeline.setFrozen(false)
+        val resumed = timeline.currentTimeSeconds()
+        assertTrue("解冻后不得把冻结期间时间计入造成跳帧: delta=${resumed - frozenT1}", resumed - frozenT1 < 0.02f)
+
+        val flowView = MediaFlowBackgroundView(activity, timeline = timeline, appleMusicStyle = true, targetFps = 60)
+        val target = Bitmap.createBitmap(1200, 2670, Bitmap.Config.ARGB_8888)
+        try {
+            rootContainer.addView(flowView, FrameLayout.LayoutParams(1200, 2670))
+            layoutRoot1200()
+            flowView.update(tone = MediaFlowTone.DARK, playing = true)
+
+            // 冷首帧：在 doFrame + draw 后生成 frontBuffer
+            flowView.doFrame(1_000_000_000L)
+            val invalidatesAfterCold = flowView.doFrameInvalidatesForTest
+            assertEquals(1, invalidatesAfterCold)
+            flowView.draw(Canvas(target))
+            assertTrue(requireNotNull(flowView.appleRendererForTest).hasReadyFrontFrame(1200, 2670))
+
+            // 10ms 后（< 15ms 门限）VSync 跳过，不调度后台也不画旧帧
+            flowView.doFrame(1_010_000_000L)
+            assertEquals(1, flowView.doFrameInvalidatesForTest)
+            assertFalse(requireNotNull(flowView.appleRendererForTest).isWorkerActiveForTest)
+
+            // 16ms 后（>= 15ms 门限）直接触发 requestAsyncFrame，不在 doFrame 中重复 invalidate 旧帧
+            ShadowSystemClock.advanceBy(Duration.ofMillis(25))
+            flowView.doFrame(1_016_000_000L)
+            assertEquals("稳态帧不得在 doFrame 先画一次旧帧", 1, flowView.doFrameInvalidatesForTest)
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (flowView.onFrameReadyInvalidatesForTest == 0 && System.currentTimeMillis() < deadline) {
+                idle(16)
+                if (flowView.onFrameReadyInvalidatesForTest == 0) Thread.sleep(10)
+            }
+            assertTrue("后台计算完应通过 onFrameReady 触发单次 invalidate", flowView.onFrameReadyInvalidatesForTest >= 1)
+        } finally {
+            flowView.release()
+            rootContainer.removeView(flowView)
+            target.recycle()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `backing and backing translation render with reduced size and softer colors in StandbyLyricItemView`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val line = StandbyPreparedLine(
+                sourceLine = null,
+                content = AodLyricContent(
+                    main = "Tell a lie, you're uptight",
+                    translation = "说个谎，你很紧张",
+                    backing = "What did I do?",
+                    backingTranslation = "我做了什么？",
+                    overlappingMain = "",
+                    overlappingTranslation = "",
+                    overlappingBacking = "",
+                    overlappingBackingTranslation = "",
+                    next = "",
+                    mainAlignment = AodLyricAlignment.LEFT,
+                    backingAlignment = AodLyricAlignment.LEFT,
+                    overlappingAlignment = AodLyricAlignment.LEFT,
+                    overlappingBackingAlignment = AodLyricAlignment.LEFT,
+                    nextAlignment = AodLyricAlignment.LEFT,
+                ),
+                isInterlude = false,
+                isNextSongPreview = false,
+            )
+            val style = standbyStyle().copy(mainTextSize = 18, backingTextSize = 17, translationTextSize = 15)
+            bindManual(standby, listOf(line), activeIndex = 0, style = style)
+            val itemView = standby.lyricsColumn.getChildAt(0) as LinearLayout
+            val mainView = itemView.getChildAt(0) as TextView
+            val translationView = itemView.getChildAt(1) as TextView
+            val backingView = itemView.getChildAt(2) as TextView
+            val backingTranslationView = itemView.getChildAt(3) as TextView
+
+            assertTrue("伴唱字号必须明显小于主句", backingView.textSize < mainView.textSize * 0.75f)
+            assertTrue("伴唱翻译字号必须小于伴唱原文", backingTranslationView.textSize < backingView.textSize)
+            assertTrue("伴唱翻译字号必须小于主句翻译", backingTranslationView.textSize < translationView.textSize)
+            assertEquals(StandbyAodPolicy.BACKING_TEXT_COLOR_ARGB, backingView.currentTextColor)
+            assertEquals(StandbyAodPolicy.BACKING_TEXT_COLOR_ARGB, backingTranslationView.currentTextColor)
+            assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, translationView.alpha, 0.001f)
+            assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, backingTranslationView.alpha, 0.001f)
+            val effectiveTranslationAlpha =
+                (Color.alpha(translationView.currentTextColor) / 255f) * translationView.alpha * itemView.alpha
+            val effectiveBackingTransAlpha =
+                (Color.alpha(backingTranslationView.currentTextColor) / 255f) * backingTranslationView.alpha * itemView.alpha
+            assertEquals(
+                Color.alpha(StandbyAodPolicy.TRANSLATION_TEXT_COLOR_ARGB) / 255f,
+                effectiveTranslationAlpha,
+                0.01f,
+            )
+            assertEquals(
+                Color.alpha(StandbyAodPolicy.BACKING_TRANSLATION_COLOR_ARGB) / 255f,
+                effectiveBackingTransAlpha,
+                0.01f,
+            )
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `exit live anchor tracking ignores squished full aod follows +120px shift lands cleanly and keeps reversal safe`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
+        val nativeAlbum = ImageView(activity).apply { alpha = 1f }
+        try {
+            layoutRoot1200()
+            val enterAnchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(46f, 920f, 1154f, 1502f), // 1108x582
+                albumRect = StandbyRect(96f, 968f, 259f, 1131f),
+                cardCornerRadiusPx = 84f,
+                albumCornerRadiusPx = 30f,
+            )
+            var currentLiveAnchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(46f, 1000f, 1154f, 1429f), // Full AOD 压缩态 429px
+                albumRect = StandbyRect(96f, 1020f, 259f, 1183f),
+                cardCornerRadiusPx = 84f,
+                albumCornerRadiusPx = 30f,
+            )
+            val finalLiveAnchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(46f, 1040f, 1154f, 1622f), // +120px 展开稳态 582px
+                albumRect = StandbyRect(96f, 1088f, 259f, 1251f), // +120px
+                cardCornerRadiusPx = 84f,
+                albumCornerRadiusPx = 36f,
+            )
+            val provider: () -> StandbyTransitionAnchor? = { currentLiveAnchor }
+
+            standby.bind(
+                title = "Live Exit",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.CYAN),
+                timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 11),
+                preparedLines = listOf(preparedLine("Live Exit Line")),
+                activeIndex = 0,
+                style = standbyStyle(),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            standby.animateEnter(
+                anchor = enterAnchor,
+                nativeAlbumView = nativeAlbum,
+                liveAnchorProvider = provider,
+                fromDesktop = false,
+            )
+            assertEquals(0f, standby.coverCard.elevation, 0.01f)
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            assertTrue(standby.coverCard.elevation > 10f)
+            assertEquals(0f, nativeAlbum.alpha, 0.001f)
+
+            // 1. 开始退场：前 2 帧处于 Full AOD 429px 压缩态，必须被忽略（锚点停留在 enterAnchor）
+            NotificationMediaAodLyricHooker.dismissStandbyOverlay(
+                state = state,
+                animate = true,
+                anchor = currentLiveAnchor,
+                nativeAlbumView = nativeAlbum,
+                liveAnchorProvider = provider,
+            )
+            idle(32)
+            assertEquals(968f, requireNotNull(standby.transitionAnchorSnapshot?.albumRect).top, 0.5f)
+            assertEquals(0f, nativeAlbum.alpha, 0.001f)
+            assertEquals(1f, standby.coverCard.alpha, 0.001f)
+
+            // 2. 卡片展开并下移 +120px：飞行中平滑追随，始终不提前露底
+            currentLiveAnchor = finalLiveAnchor
+            var steps = 0
+            while (standby.morphProgressForTest > 0.25f && steps++ < 20) {
+                idle(32)
+            }
+            val midAlbumTop = requireNotNull(standby.transitionAnchorSnapshot?.albumRect).top
+            assertTrue(
+                "退场飞行段应实时追随 +120px 偏移: midAlbumTop=$midAlbumTop",
+                midAlbumTop > 968f && midAlbumTop <= 1088f,
+            )
+            assertEquals(0f, nativeAlbum.alpha, 0.001f)
+            assertEquals(1f, standby.coverCard.alpha, 0.001f)
+
+            // 3. 验证退场中途反向接续入场不崩溃且位置连续
+            standby.cancelExitAndAnimateEnter(
+                anchor = finalLiveAnchor,
+                nativeAlbumView = nativeAlbum,
+                liveAnchorProvider = provider,
+                fromDesktop = false,
+            )
+            assertEquals(midAlbumTop, requireNotNull(standby.transitionAnchorSnapshot?.albumRect).top, 1f)
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+
+            // 4. 完整退场至终点：最终落位 0px 误差匹配 finalLiveAnchor，恢复原生封面且阴影归零
+            NotificationMediaAodLyricHooker.dismissStandbyOverlay(
+                state = state,
+                animate = true,
+                anchor = finalLiveAnchor,
+                nativeAlbumView = nativeAlbum,
+                liveAnchorProvider = provider,
+            )
+            idle(StandbyAodPolicy.EXIT_DURATION_MS + 200L)
+            assertEquals(1088f, requireNotNull(standby.transitionAnchorSnapshot?.albumRect).top, 0.01f)
+            assertEquals(1f, nativeAlbum.alpha, 0.001f)
+            assertEquals(0f, standby.coverCard.elevation, 0.01f)
+            assertNull(state.standbyOverlay)
+
+            // 5. fromDesktop=true 无锚点入场：退场时即使外部传入兜底 anchor 也保持无锚点全屏淡出，不突变卡片缩回
+            val desktopStandby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+            val desktopState = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = desktopStandby)
+            try {
+                desktopStandby.animateEnter(
+                    anchor = null,
+                    nativeAlbumView = nativeAlbum,
+                    liveAnchorProvider = provider,
+                    fromDesktop = true,
+                )
+                idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+                NotificationMediaAodLyricHooker.dismissStandbyOverlay(
+                    state = desktopState,
+                    animate = true,
+                    anchor = finalLiveAnchor,
+                    nativeAlbumView = nativeAlbum,
+                    liveAnchorProvider = provider,
+                )
+                idle(100)
+                assertNull("桌面无锚点入场退场不得突变成卡片缩回", desktopStandby.transitionAnchorSnapshot)
+                idle(StandbyAodPolicy.EXIT_DURATION_MS + 200L)
+                assertNull(desktopState.standbyOverlay)
+                assertEquals(1f, nativeAlbum.alpha, 0.001f)
+            } finally {
+                desktopStandby.release()
+            }
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `onFullAodTransitionStarted multi-stage retry mounts standby when isInteractive flips at 70ms`() {
+        val powerManager = activity.getSystemService(PowerManager::class.java)
+        shadowOf(powerManager).setIsInteractive(true)
+        prefs.edit()
+            .putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+            .commit()
+        val controller = Any()
+        val state = ControllerState(fullAod = false, aodActive = false, playing = true)
+        NotificationMediaAodLyricHooker.states[controller] = state
+        NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
+        val attempts = mutableListOf<Boolean>()
+        NotificationMediaAodLyricHooker.safeApplyForTest = { _, st ->
+            val interactive = powerManager.isInteractive
+            attempts += interactive
+            if (!interactive && st.fullAod && st.standbyOverlay == null) {
+                st.aodActive = true
+                st.standbyOverlay = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+            }
+            true
+        }
+
+        try {
+            NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+            assertNull("首帧仍亮屏时不得挂载", state.standbyOverlay)
+            assertEquals(1, attempts.size)
+
+            idle(32)
+            assertNull("32ms 仍亮屏时不挂载", state.standbyOverlay)
+            assertEquals(2, attempts.size)
+
+            // 模拟 HyperOS PowerManager.isInteractive 延迟 ~70ms 才翻转 false
+            idle(38)
+            shadowOf(powerManager).setIsInteractive(false)
+
+            // 80ms 重检应立刻命中并挂载 Standby，不必等到 800ms 后 onFullAodStateChanged(true)
+            idle(12)
+            assertNotNull("80ms 重检应在 isInteractive=false 后立刻挂载 Standby", state.standbyOverlay)
+            assertEquals(3, attempts.size)
+            assertEquals(listOf(true, true, false), attempts)
+        } finally {
+            NotificationMediaAodLyricHooker.safeApplyForTest = null
+            NotificationMediaAodLyricHooker.prefsOverrideForTest = null
+            state.standbyOverlay?.release()
+            state.standbyOverlay = null
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `exit tracks cardRect from shrunk full aod to expanded lock card within 1px and sets unlaid flowBackground pivot fallback`() {
+        val unlaidStandby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            // 验证首帧布局完成前（flowBackground.width == 0）pivot 兜底对齐画布中心，不偏向 (0,0)
+            assertEquals(0, unlaidStandby.flowBackground.width)
+            val geometry = StandbyAodPolicy.resolveCanvasGeometry(rootContainer.width, rootContainer.height)
+            val enterAnchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(74f, 1188f, 1126f, 1734f), // 1053x546 (0.95x Full AOD)
+                albumRect = StandbyRect(121f, 1231f, 276f, 1386f), // 155x155
+                cardCornerRadiusPx = 78f,
+                albumCornerRadiusPx = 28f,
+            )
+            unlaidStandby.animateEnter(anchor = enterAnchor, fromDesktop = false)
+            assertEquals(geometry.canvasWidth / 2f, unlaidStandby.flowBackground.pivotX, 0.5f)
+            assertEquals(geometry.canvasHeight / 2f, unlaidStandby.flowBackground.pivotY, 0.5f)
+        } finally {
+            unlaidStandby.release()
+        }
+
+        // 校验 resolveStandbyExpandedCardHeightPx 在无 SystemUI 资源环境安全返回 0f
+        assertEquals(0f, resolveStandbyExpandedCardHeightPx(activity), 0.01f)
+
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
+        val nativeAlbum = ImageView(activity).apply { alpha = 1f }
+        try {
+            layoutRoot1200()
+            val enterAnchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(74f, 1188f, 1126f, 1734f), // 1052x546
+                albumRect = StandbyRect(121f, 1231f, 276f, 1386f), // 155x155
+                cardCornerRadiusPx = 78f,
+                albumCornerRadiusPx = 28f,
+            )
+            val squishedAod = StandbyTransitionAnchor(
+                cardRect = StandbyRect(46f, 1020f, 1154f, 1449f), // 429px
+                albumRect = StandbyRect(96f, 1050f, 259f, 1213f),
+                cardCornerRadiusPx = 84f,
+                albumCornerRadiusPx = 30f,
+            )
+            val expandedLockCard = StandbyTransitionAnchor(
+                cardRect = StandbyRect(46f, 897f, 1154f, 1472f), // 1108x575
+                albumRect = StandbyRect(96f, 940f, 259f, 1103f), // 163x163
+                cardCornerRadiusPx = 84f,
+                albumCornerRadiusPx = 32f,
+            )
+            var currentLiveAnchor = squishedAod
+            val provider: () -> StandbyTransitionAnchor? = { currentLiveAnchor }
+
+            standby.bind(
+                title = "Card Scale Sync",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 12),
+                preparedLines = listOf(preparedLine("Card Scale Sync Line")),
+                activeIndex = 0,
+                style = standbyStyle(),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            standby.animateEnter(
+                anchor = enterAnchor,
+                nativeAlbumView = nativeAlbum,
+                liveAnchorProvider = provider,
+                fromDesktop = false,
+            )
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+
+            NotificationMediaAodLyricHooker.dismissStandbyOverlay(
+                state = state,
+                animate = true,
+                anchor = squishedAod,
+                nativeAlbumView = nativeAlbum,
+                liveAnchorProvider = provider,
+            )
+            // 先忽略 429px Full AOD 压缩态，再切到 1108x575 @ 897 展开态
+            idle(32)
+            currentLiveAnchor = expandedLockCard
+            idle(StandbyAodPolicy.EXIT_DURATION_MS + 200L)
+
+            val finalClip = requireNotNull(standby.root.morphFrame.currentClipRectForTest)
+            assertEquals(expandedLockCard.cardRect.left, finalClip.left, 1f)
+            assertEquals(expandedLockCard.cardRect.top, finalClip.top, 1f)
+            assertEquals(expandedLockCard.cardRect.right, finalClip.right, 1f)
+            assertEquals(expandedLockCard.cardRect.bottom, finalClip.bottom, 1f)
+
+            val geometry = StandbyAodPolicy.resolveCanvasGeometry(1200, 2670)
+            val expectedLocalCenter = StandbyAodPolicy.mapContainerPointToCanvas(
+                geometry = geometry,
+                containerX = expandedLockCard.cardRect.centerX,
+                containerY = expandedLockCard.cardRect.centerY,
+            )
+            assertEquals(
+                expectedLocalCenter.x - geometry.canvasWidth / 2f,
+                standby.flowBackground.translationX,
+                1f,
+            )
+            assertEquals(
+                expectedLocalCenter.y - geometry.canvasHeight / 2f,
+                standby.flowBackground.translationY,
+                1f,
+            )
+            assertEquals(
+                expandedLockCard.cardRect.height,
+                standby.flowBackground.scaleX * geometry.canvasWidth,
+                1f,
+            )
+            assertEquals(
+                expandedLockCard.cardRect.width,
+                standby.flowBackground.scaleY * geometry.canvasHeight,
+                1f,
+            )
+            assertEquals(expandedLockCard.albumRect!!.top, requireNotNull(standby.transitionAnchorSnapshot?.albumRect).top, 0.5f)
+            assertEquals(1f, nativeAlbum.alpha, 0.001f)
+            assertNull(state.standbyOverlay)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `direct biometric unlock removes standby synchronously and suppresses exit animation while screen off restores normal lockscreen exit`() {
+        val keyguardManager = activity.getSystemService(KeyguardManager::class.java)
+        shadowOf(keyguardManager).setKeyguardLocked(true)
+        prefs.edit()
+            .putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+            .commit()
+        NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
+
+        val lockAnchor = StandbyTransitionAnchor(
+            cardRect = StandbyRect(46f, 897f, 1154f, 1472f),
+            albumRect = StandbyRect(96f, 940f, 259f, 1103f),
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 32f,
+        )
+        val nativeAlbum = ImageView(activity).apply { alpha = 1f }
+        val controller = Any()
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
+        NotificationMediaAodLyricHooker.states[controller] = state
+
+        try {
+            layoutRoot1200()
+            standby.bind(
+                title = "Biometric Direct",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.GREEN),
+                timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 15),
+                preparedLines = listOf(preparedLine("Direct Unlock Line")),
+                activeIndex = 0,
+                style = standbyStyle(),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            standby.animateEnter(anchor = lockAnchor, nativeAlbumView = nativeAlbum, fromDesktop = false)
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            assertEquals(0f, nativeAlbum.alpha, 0.001f)
+            assertNotNull(standby.root.parent)
+
+            // 1. 活跃态收到指纹直进解锁信号：立即同步硬撤除并恢复原生封面，抑制后续亮屏退场信号
+            NotificationMediaAodLyricHooker.onDirectUnlockDetected("biometric_mode_1")
+            assertNull("直进解锁后必须同步置空 standbyOverlay", state.standbyOverlay)
+            assertNull("直进解锁后必须立即从容器摘除 Standby 根视图", standby.root.parent)
+            assertFalse(state.fullAod)
+            assertEquals("直进解锁后必须立即恢复原生 albumView alpha", 1f, nativeAlbum.alpha, 0.001f)
+            assertFalse("抑制窗口内应禁止播放退场动画", NotificationMediaAodLyricHooker.shouldAnimateStandbyExit(activity))
+
+            // 紧接着到达的 ACTION_SCREEN_ON / FullAod 退出信号也不得重启退场
+            NotificationMediaAodLyricHooker.hideLockScreenOverlays()
+            NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = false, fromDesktop = false)
+            assertNull(state.standbyOverlay)
+
+            // 2. 再次息屏清除抑制窗；普通亮屏播放退场动画途中若突然指纹解锁（notifyKeyguardGoingAway），立刻硬打断
+            NotificationMediaAodLyricHooker.onScreenOffForStandby()
+            assertTrue("息屏复位且 Keyguard 锁定时应恢复正常退场资格", NotificationMediaAodLyricHooker.shouldAnimateStandbyExit(activity))
+
+            val standby2 = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+            state.fullAod = true
+            state.aodActive = true
+            state.standbyOverlay = standby2
+            try {
+                standby2.bind(
+                    title = "Biometric Mid Exit",
+                    artist = "Artist",
+                    packageName = "com.example.music",
+                    artworkIcon = null,
+                    fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                    timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 16),
+                    preparedLines = listOf(preparedLine("Mid Exit Direct Unlock")),
+                    activeIndex = 0,
+                    style = standbyStyle(),
+                    simplifyTraditional = false,
+                    removeCjkSpaces = false,
+                    playing = true,
+                    aodActive = true,
+                    mainTypeface = null,
+                    secondaryTypeface = null,
+                )
+                standby2.animateEnter(anchor = lockAnchor, nativeAlbumView = nativeAlbum, fromDesktop = false)
+                idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+
+                NotificationMediaAodLyricHooker.hideLockScreenOverlays()
+                idle(120)
+                assertTrue("普通亮屏回锁屏必须正在播放退场动画", standby2.isExiting)
+                assertEquals(0f, nativeAlbum.alpha, 0.001f)
+
+                NotificationMediaAodLyricHooker.onDirectUnlockDetected("keyguard_going_away")
+                assertNull("退场中途收到 keyguardGoingAway 必须立刻硬撤除", state.standbyOverlay)
+                assertNull(standby2.root.parent)
+                assertEquals(1f, nativeAlbum.alpha, 0.001f)
+            } finally {
+                standby2.release()
+            }
+
+            // 3. 即使经过息屏复位，若 Keyguard 仍处于非锁定态（isKeyguardLocked=false），也不得播放退场动画
+            NotificationMediaAodLyricHooker.onScreenOffForStandby()
+            shadowOf(keyguardManager).setKeyguardLocked(false)
+            assertFalse(NotificationMediaAodLyricHooker.shouldAnimateStandbyExit(activity))
+        } finally {
+            NotificationMediaAodLyricHooker.prefsOverrideForTest = null
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `same song updates preserve translationY and ghosts cleanly across isomorphic and line-count rebuilds`() {
+        val style = standbyStyle()
+        val song = Song(
+            id = "steady-same-song",
+            name = "Steady",
+            artist = "Artist",
+            lyrics = listOf(
+                RichLyricLine(begin = 10_000, end = 14_000, text = "Line one"),
+                RichLyricLine(begin = 14_000, end = 18_000, text = "Line two"),
+                RichLyricLine(begin = 18_000, end = 22_000, text = "Line three"),
+                RichLyricLine(begin = 22_000, end = 26_000, text = "Line four"),
+                RichLyricLine(begin = 26_000, end = 30_000, text = "Line five"),
+            ),
+        )
+        LyriconDataBridge.updateSong(song)
+        // 先亮出前奏三点
+        LyriconDataBridge.updatePosition(7_000L)
+        val tIntro = LyriconDataBridge.timelineSnapshot()
+        val (pIntro, idxIntro) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+            timeline = tIntro,
+            style = style,
+            playerPackageName = "com.example.music",
+            context = activity,
+            prefsOverride = prefs,
+        )
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            standby.bind(
+                title = "Steady",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = tIntro,
+                preparedLines = pIntro,
+                activeIndex = idxIntro,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            layoutRoot1200()
+
+            // 推进到第 4 句建立非零滚动平移，然后移除前奏派生出活跃幽灵再紧接同构翻译更新。
+            LyriconDataBridge.updatePosition(23_000L)
+            val tFourth = LyriconDataBridge.timelineSnapshot()
+            val (pFourth, idxFourth) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = tFourth,
+                style = style,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+            standby.bind(
+                title = "Steady",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = tFourth,
+                preparedLines = pFourth,
+                activeIndex = idxFourth,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            layoutRoot1200()
+            idle(StandbyAodPolicy.SCROLL_DURATION_MS + 100L)
+            val steadyTranslationY = standby.lyricsColumn.translationY
+            assertTrue("聚焦第 4 句后 lyricsColumn 应产生位移: $steadyTranslationY", kotlin.math.abs(steadyTranslationY) > 1f)
+
+            // 同构原地快速路径：补齐翻译，songVersion 不变，version 递增。
+            val firstRowBefore = standby.lyricsColumn.getChildAt(0)
+            val translatedSong = song.copy(
+                lyrics = song.lyrics!!.mapIndexed { idx, line ->
+                    line.copy(translation = "翻译 $idx")
+                },
+            )
+            assertTrue(LyriconDataBridge.replaceSameSongContent(translatedSong))
+            assertTrue(LyriconDataBridge.updatePosition(23_000L))
+            val tTranslated = LyriconDataBridge.timelineSnapshot()
+            assertEquals(tFourth.songVersion, tTranslated.songVersion)
+            assertTrue(tTranslated.version > tFourth.version)
+            val (pTranslated, idxTranslated) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = tTranslated,
+                style = style,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+            standby.bind(
+                title = "Steady",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = tTranslated,
+                preparedLines = pTranslated,
+                activeIndex = idxTranslated,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            assertSame("同构更新必须原地复用行视图不销毁重建", firstRowBefore, standby.lyricsColumn.getChildAt(0))
+            assertEquals("同构同曲更新绝不能归零 lyricsColumn.translationY", steadyTranslationY, standby.lyricsColumn.translationY, 0.5f)
+            layoutRoot1200()
+            idle(StandbyAodPolicy.SCROLL_DURATION_MS + 100L)
+
+            // 异构同曲平滑重建（模拟 Steady 5 行 -> 7 行 + 切句到第 5 句）：
+            // 先让前奏退场幽灵活跃或切歌回到前奏再叠同曲移除，验证 ghosts 不被清空且平滑动画不硬切。
+            val expandedSong = song.copy(
+                lyrics = listOf(
+                    RichLyricLine(begin = 10_000, end = 12_000, text = "Line one a"),
+                    RichLyricLine(begin = 12_000, end = 14_000, text = "Line one b"),
+                    RichLyricLine(begin = 14_000, end = 18_000, text = "Line two"),
+                    RichLyricLine(begin = 18_000, end = 22_000, text = "Line three"),
+                    RichLyricLine(begin = 22_000, end = 26_000, text = "Line four"),
+                    RichLyricLine(begin = 26_000, end = 30_000, text = "Line five"),
+                    RichLyricLine(begin = 30_000, end = 34_000, text = "Line six"),
+                ),
+            )
+            assertTrue(LyriconDataBridge.replaceSameSongContent(expandedSong))
+            assertTrue(LyriconDataBridge.updatePosition(27_000L))
+            val tExpanded = LyriconDataBridge.timelineSnapshot()
+            val (pExpanded, idxExpanded) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = tExpanded,
+                style = style,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+            val beforeRebuildY = standby.lyricsColumn.translationY
+            standby.bind(
+                title = "Steady",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = tExpanded,
+                preparedLines = pExpanded,
+                activeIndex = idxExpanded,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            assertEquals("异构同曲更新不能清零 translationY", beforeRebuildY, standby.lyricsColumn.translationY, 0.5f)
+            layoutRoot1200()
+            assertTrue("异构同曲切句应起播平滑波浪滚动动画", standby.isScrollAnimatorRunningForTest)
+            idle(StandbyAodPolicy.SCROLL_DURATION_MS + 100L)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `entry layout protections handle pendingScroll priority, zero-height retry, secondary bind protection, centered pivot, and live intro bloom during enter`() {
+        val style = standbyStyle()
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            // 1. 先未布局状态下绑定到待滚动状态触发 pendingScrollIndex，随后同曲增量插入前奏写入 pendingInsertedSpecs
+            val linesBase = listOf(
+                preparedLine("Alpha"),
+                preparedLine("Beta"),
+            )
+            bindManual(standby, linesBase, activeIndex = 1, version = 1)
+            // 尚未布局时 bind 会写入 pendingScrollIndex = 1；接着插入前奏写入 pendingInsertedSpecs
+            val linesWithIntro = listOf(
+                preparedLine("•••", interlude = true, alignment = AodLyricAlignment.CENTER),
+                preparedLine("Alpha"),
+                preparedLine("Beta"),
+            )
+            bindManual(standby, linesWithIntro, activeIndex = 0, version = 1)
+            assertTrue(standby.hasPendingStructuralForTest)
+
+            // 模拟布局前第二次同 version bind()：新插入行仍维持 INSERT_START_ALPHA / INSERT_START_SCALE，不启动冲突视觉动画
+            val startsBefore = standby.visualAnimatorStartsForTest
+            bindManual(standby, linesWithIntro, activeIndex = 0, version = 1)
+            val introItem = standby.lyricsColumn.getChildAt(0)
+            assertEquals("第二次 bind 不得覆盖新插入行起始 alpha", StandbyAodPolicy.INSERT_START_ALPHA, introItem.alpha, 0.001f)
+            assertEquals("第二次 bind 不得覆盖新插入行起始 scale", StandbyAodPolicy.INSERT_START_SCALE, introItem.scaleX, 0.001f)
+            assertEquals("不得为未布局新插入行起冲突视觉动画", startsBefore, standby.visualAnimatorStartsForTest)
+
+            // 模拟一次 height==0 时的 preDraw 分发（未就绪）：consumePendingStructural 返回 false 并保留挂起等待，绝不自删放弃
+            standby.lyricsColumn.viewTreeObserver.dispatchOnPreDraw()
+            assertTrue("未完成实际布局（height==0）时应保持 pending 等待消费", standby.hasPendingStructuralForTest)
+
+            // 完成实际布局并分发 preDraw（viewport height > 0 且 item height > 0）：优先消费结构动画而非 pendingScrollIndex
+            layoutRoot1200()
+            standby.lyricsColumn.viewTreeObserver.dispatchOnPreDraw()
+            assertFalse("布局就绪后结构动画必须被完整消费", standby.hasPendingStructuralForTest)
+
+            // 校验居中对齐间奏行在 onLayout 后 pivotX 落在中心而非 width=0 时的 0f
+            assertTrue("居中对齐间奏行 pivotX 必须接近水平中心: pivotX=${introItem.pivotX}, width=${introItem.width}", introItem.pivotX > introItem.width * 0.25f)
+
+            // 完成插入绽放动画
+            idle(StandbyAodPolicy.INSERT_TOTAL_DURATION_MS + StandbyAodPolicy.SCROLL_DURATION_MS + 100L)
+            assertEquals(1f, introItem.alpha, 0.01f)
+
+            // 2. enterAnimator 运行途中（息屏前 780ms 内）真换歌，新歌含前奏也必须触发 liveSongSwitchIntroBloom
+            standby.animateEnter(fromDesktop = true)
+            idle(100)
+            assertTrue(standby.morphProgressForTest in 0.01f..0.99f)
+            bindManual(
+                standby,
+                listOf(preparedLine("•••", interlude = true), preparedLine("New song line")),
+                activeIndex = 0,
+                version = 2,
+            )
+            val bloomIntro = standby.lyricsColumn.getChildAt(0)
+            assertEquals("入场变形途中切歌，新歌前奏仍须从 INSERT_START_ALPHA 绽放", StandbyAodPolicy.INSERT_START_ALPHA, bloomIntro.alpha, 0.001f)
+            assertEquals(StandbyAodPolicy.INSERT_START_SCALE, bloomIntro.scaleX, 0.001f)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `bindWordSync keeps drawn interlude frame across duplicate binds and placeholder unbind, and ghost coordinates avoid double padding`() {
+        val style = standbyStyle()
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "ghost-frame-align",
+                name = "Ghost Frame",
+                artist = "Artist",
+                lyrics = listOf(
+                    RichLyricLine(begin = 10_000, end = 14_000, text = "First lyric line"),
+                ),
+            )
+        )
+        // 1. 验证 AodWordSyncTextView 同间奏重复 bindWordSync 与占位解绑保留真实绘制亮帧
+        LyriconDataBridge.updatePosition(8_000L)
+        val dotView = AodWordSyncTextView(activity).apply {
+            text = "•••"
+            textSize = 26f
+            interludePlaceholderMode = true
+            smoothInterludeCollapse = true
+        }
+        rootContainer.addView(dotView, FrameLayout.LayoutParams(400, 120))
+        rootContainer.measure(
+            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+        )
+        rootContainer.layout(0, 0, 1080, 2400)
+        dotView.bindWordSync("test_interlude", "•••", null, 0L..9_999L, playing = true) {}
+        val drawBmp = Bitmap.createBitmap(400, 120, Bitmap.Config.ARGB_8888)
+        dotView.draw(Canvas(drawBmp))
+        val drawnFrame = requireNotNull(dotView.currentInterludeFrame())
+        assertEquals(255, drawnFrame.groupAlpha)
+
+        // 估算时钟接近 interlude.last（9_990ms 会算出 groupAlpha=0），重复同区间 bindWordSync 不得覆写刚画出的亮帧
+        LyriconDataBridge.updatePosition(9_990L)
+        dotView.bindWordSync("test_interlude", "•••", null, 0L..9_999L, playing = true) {}
+        assertEquals(255, requireNotNull(dotView.currentInterludeFrame()).groupAlpha)
+
+        // 占位行先收到 unbind（interlude = null）也不得清空 lastDrawnInterludeFrame
+        dotView.bindWordSync("test_interlude", "•••", null, null, playing = false) {}
+        val frozen = requireNotNull(dotView.freezeInterludeForExit())
+        assertEquals(255, frozen.groupAlpha)
+        rootContainer.removeView(dotView)
+
+        // 2. 验证带非零 paddingLeft/paddingTop 的间奏行被移除时，幽灵 dots 坐标不双倍叠加 padding
+        LyriconDataBridge.updatePosition(7_500L)
+        val tIntro = LyriconDataBridge.timelineSnapshot()
+        val (pIntro, idxIntro) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+            timeline = tIntro,
+            style = style,
+            playerPackageName = "com.example.music",
+            context = activity,
+            prefsOverride = prefs,
+        )
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            standby.bind(
+                title = "Ghost Frame",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = tIntro,
+                preparedLines = pIntro,
+                activeIndex = idxIntro,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            val introItem = standby.lyricsColumn.getChildAt(0)
+            introItem.setPadding(36, 18, 12, 18)
+            layoutRoot1200()
+            // 先实际画一帧让 main 写出真实 lastDrawnInterludeFrame
+            val viewportBmp = Bitmap.createBitmap(
+                standby.lyricsViewport.width,
+                standby.lyricsViewport.height,
+                Bitmap.Config.ARGB_8888,
+            )
+            standby.lyricsViewport.draw(Canvas(viewportBmp))
+
+            val mainView = (introItem as LinearLayout).getChildAt(0) as AodWordSyncTextView
+            val textSize = mainView.paint.textSize
+            val dotsW = interludeDotsWidth(textSize)
+            val layoutWidth = mainView.layout?.width?.toFloat()
+                ?: (mainView.width - mainView.compoundPaddingLeft - mainView.compoundPaddingRight).toFloat()
+            val expectedStartX = mainView.left + mainView.compoundPaddingLeft + resolveInterludeDotsStartX(
+                totalWidth = dotsW,
+                viewWidth = layoutWidth,
+                isAlignedRight = false,
+                centerIfPossible = false,
+                alignRight = false,
+            )
+            val expectedPivotX = expectedStartX + dotsW / 2f
+
+            // 移除前奏触发幽灵
+            LyriconDataBridge.updatePosition(11_000L)
+            val tFirst = LyriconDataBridge.timelineSnapshot()
+            val (pFirst, idxFirst) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = tFirst,
+                style = style,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+            standby.bind(
+                title = "Ghost Frame",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = tFirst,
+                preparedLines = pFirst,
+                activeIndex = idxFirst,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            assertEquals(1, standby.exitingInterludeGhostCountForTest)
+            val ghost = standby.lyricsViewport.exitingLayer.getChildAt(0)
+            assertEquals("幽灵 dots X 轴不得双倍叠加 removed.paddingLeft", expectedPivotX, ghost.pivotX, 1f)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `lockscreen card and standby non-current and translation opacity match unsung current line without double dimming`() {
+        // 1. 锁屏 AOD 媒体卡片：翻译/发音与下一句歌词均使用主标题色按未唱亮度比例缩放后的颜色。
+        val cardOverlay = createMinimalCardOverlay()
+        val cardTitleColor = 0xE5FFFFFF.toInt()
+        val expectedCardUnsung = AodWordSyncTextView.withDimAlpha(cardTitleColor)
+        applyLockScreenAodRowColors(cardOverlay, cardTitleColor)
+        assertEquals(cardTitleColor, cardOverlay.main.currentTextColor)
+        assertEquals(cardTitleColor, cardOverlay.backing.currentTextColor)
+        assertEquals(cardTitleColor, cardOverlay.overlappingMain.currentTextColor)
+        assertEquals(cardTitleColor, cardOverlay.overlappingBacking.currentTextColor)
+        assertEquals(expectedCardUnsung, cardOverlay.translation.currentTextColor)
+        assertEquals(expectedCardUnsung, cardOverlay.backingTranslation.currentTextColor)
+        assertEquals(expectedCardUnsung, cardOverlay.overlappingTranslation.currentTextColor)
+        assertEquals(expectedCardUnsung, cardOverlay.overlappingBackingTranslation.currentTextColor)
+        assertEquals(expectedCardUnsung, cardOverlay.next.currentTextColor)
+
+        // 2. 全屏 Standby：当前句翻译与非当前句原文/翻译最终渲染透明度均为 0.4（无二次相乘发虚），
+        // 且切入带逐字进度的新当前句时容器直接到 1.0，不出现 0.4×0.4=0.16 闪暗。
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val l0 = StandbyPreparedLine(
+                sourceLine = null,
+                content = AodLyricContent(
+                    main = "First line",
+                    translation = "第一句翻译",
+                    backing = "echo",
+                    backingTranslation = "伴唱翻译",
+                    overlappingMain = "",
+                    overlappingTranslation = "",
+                    overlappingBacking = "",
+                    overlappingBackingTranslation = "",
+                    next = "",
+                    mainAlignment = AodLyricAlignment.LEFT,
+                    backingAlignment = AodLyricAlignment.LEFT,
+                    overlappingAlignment = AodLyricAlignment.LEFT,
+                    overlappingBackingAlignment = AodLyricAlignment.LEFT,
+                    nextAlignment = AodLyricAlignment.LEFT,
+                ),
+                isInterlude = false,
+                isNextSongPreview = false,
+            )
+            val l1 = StandbyPreparedLine(
+                sourceLine = null,
+                content = l0.content.copy(main = "Second line", translation = "第二句翻译"),
+                isInterlude = false,
+                isNextSongPreview = false,
+            )
+            val preview = preparedLine("下一首：Next - Artist", preview = true)
+            val words = listOf(
+                LyricWord(begin = 1_000L, end = 1_400L, duration = 400L, text = "Second "),
+                LyricWord(begin = 1_400L, end = 1_800L, duration = 400L, text = "line"),
+            )
+            val line0 = RichLyricLine(begin = 0L, end = 1_000L, text = "First line", translation = "第一句翻译")
+            val line1 = RichLyricLine(begin = 1_000L, end = 2_000L, text = "Second line", translation = "第二句翻译", words = words)
+            LyriconDataBridge.updateSong(
+                Song(name = "Alpha", artist = "Test", lyrics = listOf(line0, line1)),
+            )
+            LyriconDataBridge.updatePosition(500L)
+            val style = standbyStyle()
+            standby.bind(
+                title = "Alpha",
+                artist = "Test",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = LyriconDataBridge.timelineSnapshot(),
+                preparedLines = listOf(l0, l1, preview),
+                activeIndex = 0,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            layoutRoot1200()
+
+            val activeItem = standby.lyricsColumn.getChildAt(0) as LinearLayout
+            val nonCurrentItem = standby.lyricsColumn.getChildAt(1) as LinearLayout
+            val previewItem = standby.lyricsColumn.getChildAt(2) as LinearLayout
+
+            assertEquals(1.0f, activeItem.alpha, 0.001f)
+            assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, nonCurrentItem.alpha, 0.001f)
+            assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, previewItem.alpha, 0.001f)
+
+            val activeTrans = activeItem.getChildAt(1) as TextView
+            val nonCurrentTrans = nonCurrentItem.getChildAt(1) as TextView
+            val previewText = previewItem.getChildAt(0) as TextView
+
+            assertEquals(
+                AodWordSyncTextView.DIM_ALPHA_FACTOR,
+                activeItem.alpha * activeTrans.alpha,
+                0.001f,
+            )
+            assertEquals(
+                "非当前句翻译最终透明度应维持 0.4，而非 0.4×0.4=0.16",
+                AodWordSyncTextView.DIM_ALPHA_FACTOR,
+                nonCurrentItem.alpha * nonCurrentTrans.alpha,
+                0.001f,
+            )
+            assertEquals(
+                "下一首预告最终透明度应为 0.4",
+                AodWordSyncTextView.DIM_ALPHA_FACTOR,
+                previewItem.alpha * previewText.alpha,
+                0.001f,
+            )
+
+            // 同曲切到带逐字数据的下一句：新当前句立即 1.0（未唱部分 0.4 连续衔接），旧当前句平滑退回 0.4 且其翻译全程稳定在 0.4。
+            LyriconDataBridge.updatePosition(1_050L)
+            standby.bind(
+                title = "Alpha",
+                artist = "Test",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = LyriconDataBridge.timelineSnapshot(),
+                preparedLines = listOf(l0, l1, preview),
+                activeIndex = 1,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            assertSame(nonCurrentItem, standby.lyricsColumn.getChildAt(1))
+            assertTrue((nonCurrentItem.getChildAt(0) as AodWordSyncTextView).hasWordSync)
+            assertEquals("带逐字进度切入当前句须立刻升至 1.0 避免 0.16 闪暗", 1.0f, nonCurrentItem.alpha, 0.001f)
+            assertEquals(
+                AodWordSyncTextView.DIM_ALPHA_FACTOR,
+                nonCurrentItem.alpha * nonCurrentTrans.alpha,
+                0.001f,
+            )
+            idle(StandbyAodPolicy.VISUAL_TRANSITION_DURATION_MS + 100L)
+            assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, activeItem.alpha, 0.001f)
+            assertEquals(
+                AodWordSyncTextView.DIM_ALPHA_FACTOR,
+                activeItem.alpha * activeTrans.alpha,
+                0.001f,
+            )
+        } finally {
+            standby.release()
+        }
     }
 
     private fun createMinimalCardOverlay(): LyricOverlay {

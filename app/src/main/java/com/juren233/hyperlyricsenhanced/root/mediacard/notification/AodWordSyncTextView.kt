@@ -19,6 +19,7 @@ import android.view.Choreographer
 import android.view.Gravity
 import android.widget.TextView
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
+import com.juren233.hyperlyricsenhanced.lyric.view.line.InterludeDotsFrame
 import com.juren233.hyperlyricsenhanced.lyric.view.line.drawInterludeDots
 import com.juren233.hyperlyricsenhanced.lyric.view.line.interludeDotsWidth
 import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsFrame
@@ -53,8 +54,16 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     private var loopRunning = false
     private var lastKeepAliveMs = 0L
 
+    /** 仅全屏 Standby 开启：间奏尾段 420ms 五次平滑收束至 0x/0 alpha，不改动超级岛与卡片 AOD。 */
+    var smoothInterludeCollapse: Boolean = false
+
+    /** 标记本行属于前奏/间奏占位行：冻结退场或未绑定时绝不回落绘制字面文本 `"•••"`。 */
+    var interludePlaceholderMode: Boolean = false
+    private var frozenInterludeFrame: InterludeDotsFrame? = null
+    private var lastDrawnInterludeFrame: InterludeDotsFrame? = null
+
     /** 当前绑定的是前奏/间奏指示行。 */
-    val isInterludeIndicator: Boolean get() = interlude != null
+    val isInterludeIndicator: Boolean get() = interlude != null || frozenInterludeFrame != null
 
     /** 当前行绑定了可用的逐字数据（逐字扫过生效）。 */
     val hasWordSync: Boolean get() = syncWords != null
@@ -104,17 +113,74 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             }
         }
         val changed = syncText != text || syncWords !== usable ||
-            this.interlude != interlude || this.playing != playing
+            this.interlude != interlude || this.playing != playing || frozenInterludeFrame != null
         if (usable != null && usable !== syncWords) AodWordProgress.logBoundWords(row, text, usable)
         syncLeaveMs = if (usable != null) AodWordProgress.displayLeaveMs() else null
         syncRow = row
         syncText = text
         syncWords = usable
+        val interludeChanged = this.interlude != interlude
         this.interlude = interlude
+        if (interlude != null) {
+            frozenInterludeFrame = null
+            if (interludeChanged || lastDrawnInterludeFrame == null) {
+                val position = AodWordProgress.currentPositionMs().coerceIn(interlude.first, interlude.last)
+                lastDrawnInterludeFrame = resolveInterludeFrameForView(position, interlude)
+            }
+        } else if (!interludePlaceholderMode) {
+            lastDrawnInterludeFrame = null
+        }
         this.playing = playing
         this.keepAlive = keepAlive
         if (changed) invalidate()
         if (shouldRun()) startLoop()
+    }
+
+    /** 读取最近一次绘制/绑定时的前奏/间奏三点帧（用于退场幽灵准确接续屏幕当前可见帧，避免跳变到新位置被钳至 0）。 */
+    fun currentInterludeFrame(): InterludeDotsFrame? {
+        frozenInterludeFrame?.let { return it }
+        lastDrawnInterludeFrame?.let { return it }
+        val range = interlude ?: return null
+        val position = AodWordProgress.currentPositionMs().coerceIn(range.first, range.last)
+        return resolveInterludeFrameForView(position, range)
+    }
+
+    /**
+     * 冻结当前三点状态并停止帧循环，供 Standby 退场或提前移除幽灵动画使用：
+     * 保留最后一帧三点（不再推演），绝不回落为字面文本 `"•••"`。
+     */
+    fun freezeInterludeForExit(): InterludeDotsFrame? {
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        loopRunning = false
+        playing = false
+        val captured = currentInterludeFrame()
+        if (interlude != null || interludePlaceholderMode || frozenInterludeFrame != null) {
+            interludePlaceholderMode = true
+            frozenInterludeFrame = captured
+            interlude = null
+            syncWords = null
+            invalidate()
+        } else {
+            syncWords = null
+        }
+        return captured
+    }
+
+    /** 返回三点指示器在当前视图坐标系下的水平视觉中心 X（用于按圆点中心缩放）。 */
+    fun resolveInterludeDotsCenterX(): Float {
+        val textSize = paint.textSize
+        val totalWidth = interludeDotsWidth(textSize)
+        val horizontal = gravity and Gravity.HORIZONTAL_GRAVITY_MASK
+        val layoutWidth = layout?.width?.toFloat()
+            ?: (width - compoundPaddingLeft - compoundPaddingRight).coerceAtLeast(0).toFloat()
+        val startX = resolveInterludeDotsStartX(
+            totalWidth = totalWidth,
+            viewWidth = layoutWidth,
+            isAlignedRight = false,
+            centerIfPossible = horizontal == Gravity.CENTER_HORIZONTAL,
+            alignRight = horizontal == Gravity.RIGHT || horizontal == Gravity.END,
+        )
+        return compoundPaddingLeft + startX + totalWidth / 2f
     }
 
     /** 最后一个字唱完后还要留出补亮时间，帧循环跑到补满为止。 */
@@ -160,6 +226,19 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             canvas.restore()
             return
         }
+        val frozen = frozenInterludeFrame
+        if (frozen != null && layout != null) {
+            if (frozen.groupAlpha > 0 && frozen.groupScale > 0.001f) {
+                canvas.save()
+                canvas.translate((compoundPaddingLeft + scrollX).toFloat(), extendedPaddingTop.toFloat())
+                drawInterludeFrame(canvas, layout, frozen)
+                canvas.restore()
+            }
+            return
+        }
+        if (interludePlaceholderMode) {
+            return
+        }
         val words = syncWords
         val position = AodWordProgress.currentPositionMs()
         val chars = if (words != null && layout != null && text.toString() == syncText) {
@@ -184,11 +263,23 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         canvas.restore()
     }
 
+    private fun resolveInterludeFrameForView(position: Long, range: LongRange): InterludeDotsFrame =
+        if (smoothInterludeCollapse) {
+            StandbyAodPolicy.resolveSmoothInterludeDotsFrame(position, range.first, range.last)
+        } else {
+            resolveInterludeDotsFrame(position, range.first, range.last)
+        }
+
     private fun drawInterlude(canvas: Canvas, layout: Layout, range: LongRange) {
+        val position = AodWordProgress.currentPositionMs().coerceIn(range.first, range.last)
+        val frame = resolveInterludeFrameForView(position, range)
+        lastDrawnInterludeFrame = frame
+        drawInterludeFrame(canvas, layout, frame)
+    }
+
+    private fun drawInterludeFrame(canvas: Canvas, layout: Layout, frame: InterludeDotsFrame) {
         val textSize = paint.textSize
         val horizontal = gravity and Gravity.HORIZONTAL_GRAVITY_MASK
-        val position = AodWordProgress.currentPositionMs().coerceIn(range.first, range.last)
-        val frame = resolveInterludeDotsFrame(position, range.first, range.last)
         val startX = resolveInterludeDotsStartX(
             totalWidth = interludeDotsWidth(textSize),
             viewWidth = layout.width.toFloat(),
@@ -246,7 +337,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     private fun drawProgress(canvas: Canvas, layout: Layout, fill: AodWordFill, positionMs: Double) {
         val bright = currentTextColor
         dimPaint.set(paint)
-        dimPaint.color = withAlpha(bright, DIM_ALPHA_FACTOR)
+        dimPaint.color = withDimAlpha(bright)
         brightPaint.set(paint)
         brightPaint.color = bright
         brightPaint.shader = null
@@ -304,19 +395,20 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         }
     }
 
-    private fun withAlpha(color: Int, factor: Float): Int {
-        val alpha = ((color ushr 24) * factor).toInt().coerceIn(0, 255)
-        return (alpha shl 24) or (color and 0x00FFFFFF)
-    }
-
-    private companion object {
-        /** 未唱部分相对已唱部分的亮度。 */
+    internal companion object {
+        /** 未唱部分相对已唱部分的亮度（锁屏 AOD 非当前句、翻译/发音与逐字未唱共用单一来源）。 */
         const val DIM_ALPHA_FACTOR = 0.4f
 
+        /** 按未唱亮度比例缩放给定 ARGB 颜色的 alpha 通道。 */
+        fun withDimAlpha(color: Int): Int {
+            val alpha = ((color ushr 24) * DIM_ALPHA_FACTOR).toInt().coerceIn(0, 255)
+            return (alpha shl 24) or (color and 0x00FFFFFF)
+        }
+
         /** 柔边宽度，相对字号。 */
-        const val EDGE_WIDTH_FACTOR = 0.6f
+        private const val EDGE_WIDTH_FACTOR = 0.6f
 
         /** 小于 DRAW_WAKE_LOCK_TIMEOUT_MS（1s），保证播放期间锁不断档。 */
-        const val KEEP_ALIVE_INTERVAL_MS = 500L
+        private const val KEEP_ALIVE_INTERVAL_MS = 500L
     }
 }

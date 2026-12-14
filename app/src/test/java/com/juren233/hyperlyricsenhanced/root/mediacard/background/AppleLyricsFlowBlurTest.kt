@@ -36,6 +36,31 @@ class AppleLyricsFlowBlurTest {
         assertArrayEquals(blur(input, 41, 1), blur(input, 1, 41))
     }
 
+    @Test
+    fun `three-pass box blur preserves edge symmetry and completes quickly on standby buffer`() {
+        val w = 145
+        val h = 65
+        val input = IntArray(w * h) { index ->
+            val x = index % w
+            val y = index / w
+            if (x == w / 2 && y == h / 2) 0xffffffff.toInt() else 0xff000000.toInt()
+        }
+        val scratch = IntArray(w * h)
+        val output = IntArray(w * h)
+        val startNs = System.nanoTime()
+        repeat(20) {
+            AppleLyricsFlowBlur.apply(input, scratch, w, h, vertical = false)
+            AppleLyricsFlowBlur.apply(scratch, output, w, h, vertical = true)
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+        assertTrue("20 帧 145x65 模糊应远快于 500ms: actual=${elapsedMs}ms", elapsedMs < 500.0)
+        // 中心十字对称检查
+        val cy = h / 2
+        for (dx in 0..w / 2) {
+            assertEquals(output[cy * w + (w / 2 - dx)], output[cy * w + (w / 2 + dx)])
+        }
+    }
+
     private fun blur(input: IntArray, w: Int, h: Int): IntArray {
         val scratch = IntArray(input.size)
         val output = IntArray(input.size)

@@ -13,6 +13,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.PorterDuff
@@ -28,18 +29,24 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.RoundedCorner
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleThreads
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
@@ -48,6 +55,10 @@ import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.IRichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
+import com.juren233.hyperlyricsenhanced.lyric.view.line.InterludeDotsFrame
+import com.juren233.hyperlyricsenhanced.lyric.view.line.drawInterludeDots
+import com.juren233.hyperlyricsenhanced.lyric.view.line.interludeDotsWidth
+import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsStartX
 import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.island.IslandRuntimePreferenceReader
@@ -57,7 +68,9 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
+import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -77,7 +90,10 @@ internal class StandbyOverlay(
     val root: StandbyRootView,
     val hostContainer: ViewGroup,
     val flowBackground: MediaFlowBackgroundView,
+    val coverCard: View,
+    val coverUnderlayView: ImageView,
     val coverImageView: ImageView,
+    val rightPanel: View,
     val titleView: TextView,
     val artistView: TextView,
     val lyricsViewport: StandbyLyricsViewport,
@@ -95,23 +111,72 @@ internal class StandbyOverlay(
     private var appliedSimplify: Boolean = false
     private var appliedRemoveSpaces: Boolean = false
     private var appliedTimelineVersion: Int = -1
+    private var appliedSongVersion: Int = -1
     private var appliedCurrentIndex: Int = -1
     private var appliedPlaying: Boolean = false
     private var hasInitializedFocus: Boolean = false
     private var scrollAnimator: ValueAnimator? = null
     private var pendingScrollIndex: Int? = null
+    private var pendingStructuralPreDraw: ViewTreeObserver.OnPreDrawListener? = null
+    private var pendingStructuralObserver: ViewTreeObserver? = null
+
+    /** 增量插删后、布局完成前记录的存活行「变更前实时视觉 Y」，布局完成后用于 FLIP 残差。 */
+    private var pendingOldVisuals: IdentityHashMap<View, Float>? = null
+
+    /** 新插入动态行在布局完成后由 `startWave` 统一驱动淡入放大的目标状态。 */
+    private var pendingInsertedSpecs: IdentityHashMap<View, InsertedItemSpec>? = null
+
+    /** 提前移除的前奏/间奏幽灵退场列表（位于 `lyricsViewport.exitingLayer`）。 */
+    private val exitingInterludeGhosts = ArrayList<ExitingInterludeGhost>()
+
     private var lastArtworkToken: String? = null
     private var artworkRequestSeq: Int = 0
+    private var currentCoverMaxSide: Int = 0
     private var ownedCoverBitmap: Bitmap? = null
+    private var underlayBitmap: Bitmap? = null
+    private var coverFadeAnimator: ValueAnimator? = null
     private var released: Boolean = false
+
+    private var enterAnimator: ValueAnimator? = null
+    private var exitAnimator: ValueAnimator? = null
+    private var pendingEnterPreDraw: ViewTreeObserver.OnPreDrawListener? = null
+    private var pendingEnterObserver: ViewTreeObserver? = null
+    private var pendingEnterFallback: Runnable? = null
+    private var morphLayersActive: Boolean = false
+    private var lastWakeLockAcquireMs: Long = 0L
+
+    /** 进退息屏变形统一进度：`0` = 锁屏/收束，`1` = 全屏 Standby 稳态。 */
+    private var transitionProgress: Float = 1f
+    private var transitionAnchor: StandbyTransitionAnchor? = null
+    private var liveAnchorProvider: (() -> StandbyTransitionAnchor?)? = null
+    private var enteredFromDesktop: Boolean = false
+    private var nativeAlbumViewRef: WeakReference<View>? = null
+    private var hiddenNativeAlbumViewRef: WeakReference<View>? = null
+    private var savedNativeAlbumAlpha: Float = 1f
+
+    /** 正在退场（唤醒类退出）：忽略后续 [bind]，不再被视为活跃 AOD 覆盖层。 */
+    var isExiting: Boolean = false
+        private set
+
+    internal val isEnterPendingLayoutForTest: Boolean get() = pendingEnterPreDraw != null
+
+    private data class InsertedItemSpec(
+        val targetAlpha: Float,
+        val targetScale: Float,
+    )
+
+    private class ExitingInterludeGhost(
+        val view: StandbyExitingInterludeView,
+        val animator: ValueAnimator,
+    )
 
     private val keepAliveRunnable = object : Runnable {
         override fun run() {
-            if (released || !lifetime.allowsUpdates || !appliedPlaying || !root.isShown) {
+            if (released || isExiting || !lifetime.allowsUpdates || !appliedPlaying || !root.isShown) {
                 releaseWakeLockIfHeld()
                 return
             }
-            drawWakeLock.acquire(NotificationMediaAodLyricHooker.DRAW_WAKE_LOCK_TIMEOUT_MS)
+            acquireDrawWakeLock()
             mainHandler.postDelayed(this, KEEP_ALIVE_INTERVAL_MS)
         }
     }
@@ -121,6 +186,10 @@ internal class StandbyOverlay(
             val height = bottom - top
             val oldHeight = oldBottom - oldTop
             if (height <= 0 || released || !lifetime.allowsUpdates) return@addOnLayoutChangeListener
+            if (pendingOldVisuals != null || pendingInsertedSpecs != null) {
+                consumePendingStructural()
+                return@addOnLayoutChangeListener
+            }
             val pending = pendingScrollIndex
             if (pending != null) {
                 consumePendingScroll(pending)
@@ -130,8 +199,21 @@ internal class StandbyOverlay(
         }
         lyricsColumn.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (released || !lifetime.allowsUpdates) return@addOnLayoutChangeListener
+            if (pendingOldVisuals != null || pendingInsertedSpecs != null) {
+                consumePendingStructural()
+                return@addOnLayoutChangeListener
+            }
             val pending = pendingScrollIndex ?: return@addOnLayoutChangeListener
             consumePendingScroll(pending)
+        }
+        coverCard.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (v.width > 0 && v.height > 0) {
+                v.pivotX = v.width / 2f
+                v.pivotY = v.height / 2f
+                if (!released && (enterAnimator != null || exitAnimator != null || transitionProgress < 0.999f)) {
+                    applyMorphFrame(transitionProgress, entering = !isExiting)
+                }
+            }
         }
     }
 
@@ -145,6 +227,38 @@ internal class StandbyOverlay(
         if (targetItem != null && targetItem.height <= 0) return
         pendingScrollIndex = null
         scrollToActiveLine(pending, animate = false)
+    }
+
+    /**
+     * 增量插删后的布局完成回调：给存活行注入反向 FLIP 残差
+     * （`oldVisualTop - (newColumnBaseY + newTop)`），并与新插入行的圆点中心缩放淡入一起由
+     * 单一 [ValueAnimator] 驱动收敛。
+     */
+    private fun consumePendingStructural(): Boolean {
+        val oldVisuals = pendingOldVisuals
+        val insertedSpecs = pendingInsertedSpecs
+        if (oldVisuals == null && insertedSpecs == null) return true
+        if (lyricsViewport.height <= 0 || itemViews.any { it.height <= 0 }) {
+            logInterludeDiag {
+                "consumeStructuralDeferred viewportH=${lyricsViewport.height} zeroItems=${itemViews.count { it.height <= 0 }}"
+            }
+            return false
+        }
+        pendingOldVisuals = null
+        pendingInsertedSpecs = null
+        pendingScrollIndex = null
+        clearPendingStructuralLayoutObserver()
+        val animateWave = root.isShown && (hasInitializedFocus || !insertedSpecs.isNullOrEmpty())
+        logInterludeDiag {
+            "consumeStructuralReady activeIndex=$appliedCurrentIndex inserted=${insertedSpecs?.size ?: 0} animate=$animateWave"
+        }
+        startWave(
+            activeIndex = appliedCurrentIndex,
+            oldVisuals = oldVisuals,
+            insertedSpecs = insertedSpecs,
+            animate = animateWave,
+        )
+        return true
     }
 
     fun bind(
@@ -164,7 +278,7 @@ internal class StandbyOverlay(
         mainTypeface: Typeface?,
         secondaryTypeface: Typeface?,
     ) {
-        if (released || !lifetime.allowsUpdates) return
+        if (released || isExiting || !lifetime.allowsUpdates) return
         val activePlayback = playing && aodActive
         appliedPlaying = activePlayback
 
@@ -182,31 +296,209 @@ internal class StandbyOverlay(
         val styleChanged = appliedStyle != style ||
             appliedSimplify != simplifyTraditional ||
             appliedRemoveSpaces != removeCjkSpaces
-        val songChanged = appliedTimelineVersion != timeline.version
-        val structureChanged = newSignature != appliedLinesSignature || styleChanged || songChanged
+        val isNewSong = appliedSongVersion != timeline.songVersion
+        var structureChanged = newSignature != appliedLinesSignature || styleChanged || isNewSong
+        var diff: StandbyLineDiff? = null
+        if (structureChanged && !styleChanged && !isNewSong) {
+            // 仅前奏/间奏/下一首预告动态行增删：原地增量处理，不重建其他歌词行。
+            diff = StandbyAodPolicy.diffDynamicLines(appliedLinesSignature, newSignature) {
+                it.isInterlude || it.isNextSongPreview
+            }
+            if (diff != null) structureChanged = false
+        }
 
+        var insertedViews: List<View> = emptyList()
+        var liveSongSwitchIntroBloom = false
+        var sameSongUpdated = false
         if (structureChanged) {
-            scrollAnimator?.cancel()
-            scrollAnimator = null
-            if (songChanged) {
+            val isSameSongUpdate = !isNewSong && !styleChanged && hasInitializedFocus
+            if (isSameSongUpdate) {
+                val isIsomorphic = preparedLines.size == itemViews.size &&
+                    preparedLines.indices.all { idx ->
+                        itemViews[idx].isInterludeRow == preparedLines[idx].isInterlude &&
+                            appliedLinesSignature.getOrNull(idx)?.isNextSongPreview == preparedLines[idx].isNextSongPreview
+                    }
+                if (isIsomorphic) {
+                    val oldVisuals = pendingOldVisuals
+                        ?: IdentityHashMap<View, Float>().also { pendingOldVisuals = it }
+                    itemViews.forEach { item ->
+                        if (item.height > 0 && !oldVisuals.containsKey(item)) {
+                            oldVisuals[item] = currentVisualTop(item)
+                        }
+                    }
+                    scrollAnimator?.cancel()
+                    scrollAnimator = null
+                    pendingScrollIndex = null
+                    val factory = itemFactory(style, mainTypeface, secondaryTypeface)
+                    preparedLines.forEachIndexed { idx, prepared ->
+                        itemViews[idx].bindContent(
+                            prepared = prepared,
+                            swapTranslation = factory.swapTranslation,
+                            mainSizeSp = factory.mainSp,
+                            backingSizeSp = factory.backingSp,
+                            translationSizeSp = factory.translationSp,
+                            backingTranslationSizeSp = factory.backingTranslationSp,
+                            mainTypeface = factory.boldMainTypeface,
+                            secondaryTypeface = factory.regularSecondaryTypeface,
+                        )
+                    }
+                    sameSongUpdated = true
+                    logInterludeDiag {
+                        "path=sameSongInPlace lines=${preparedLines.size} activeIndex=$activeIndex songVer=${timeline.songVersion}"
+                    }
+                } else {
+                    val priorVisuals = pendingOldVisuals
+                    val oldVisualsByKey = HashMap<Triple<String, Boolean, Boolean>, ArrayDeque<Float>>(itemViews.size)
+                    itemViews.forEachIndexed { idx, oldItem ->
+                        val sig = appliedLinesSignature.getOrNull(idx)
+                        if (sig != null && oldItem.height > 0) {
+                            val key = Triple(sig.main, sig.isInterlude, sig.isNextSongPreview)
+                            val y = priorVisuals?.get(oldItem) ?: currentVisualTop(oldItem)
+                            oldVisualsByKey.getOrPut(key) { ArrayDeque() }.addLast(y)
+                        }
+                    }
+                    val oldActiveVisualTop = appliedCurrentIndex.takeIf { it in itemViews.indices }?.let { idx ->
+                        val activeItem = itemViews[idx]
+                        if (activeItem.height > 0) priorVisuals?.get(activeItem) ?: currentVisualTop(activeItem) else null
+                    }
+                    val hadOldInterlude = itemViews.any { it.isInterludeRow }
+                    val newHasInterlude = preparedLines.any { it.isInterlude }
+                    if (hadOldInterlude && !newHasInterlude) {
+                        itemViews.forEach { oldItem ->
+                            if (!oldItem.isInterludeRow) return@forEach
+                            val visualTop = priorVisuals?.get(oldItem) ?: currentVisualTop(oldItem)
+                            val widthBefore = oldItem.width
+                            val heightBefore = oldItem.height
+                            val leftBefore = oldItem.left
+                            val alphaBefore = oldItem.alpha
+                            val scaleBefore = oldItem.scaleX
+                            val frozenFrame = oldItem.freezeForExit()
+                            val ok = frozenFrame != null &&
+                                frozenFrame.groupAlpha > 4 &&
+                                frozenFrame.groupScale > 0.02f &&
+                                alphaBefore > 0.02f &&
+                                widthBefore > 0 &&
+                                heightBefore > 0 &&
+                                root.isShown
+                            if (ok) {
+                                launchInterludeExitGhost(
+                                    removed = oldItem,
+                                    frame = requireNotNull(frozenFrame),
+                                    left = leftBefore,
+                                    visualTop = visualTop,
+                                    width = widthBefore,
+                                    height = heightBefore,
+                                    startAlpha = alphaBefore,
+                                    startScale = scaleBefore,
+                                )
+                            }
+                            logInterludeDiag {
+                                "sameSongRebuildExitGhost launched=$ok frozen=${frozenFrame != null} alpha=$alphaBefore size=${widthBefore}x$heightBefore"
+                            }
+                        }
+                    }
+                    scrollAnimator?.cancel()
+                    scrollAnimator = null
+                    clearPendingStructuralLayoutObserver()
+                    pendingOldVisuals = null
+                    pendingInsertedSpecs = null
+                    pendingScrollIndex = null
+                    rebuildLyricItems(
+                        preparedLines = preparedLines,
+                        style = style,
+                        mainTypeface = mainTypeface,
+                        secondaryTypeface = secondaryTypeface,
+                    )
+                    val newOldVisuals = IdentityHashMap<View, Float>()
+                    val inserted = ArrayList<View>(1)
+                    preparedLines.forEachIndexed { idx, prepared ->
+                        val newItem = itemViews[idx]
+                        val key = Triple(prepared.content.main, prepared.isInterlude, prepared.isNextSongPreview)
+                        val matchedY = oldVisualsByKey[key]?.removeFirstOrNull()
+                        if (matchedY != null) {
+                            newOldVisuals[newItem] = matchedY
+                        }
+                        if (!hadOldInterlude && prepared.isInterlude) {
+                            newItem.setVisualAlpha(StandbyAodPolicy.INSERT_START_ALPHA)
+                            newItem.scaleX = StandbyAodPolicy.INSERT_START_SCALE
+                            newItem.scaleY = StandbyAodPolicy.INSERT_START_SCALE
+                            inserted += newItem
+                        }
+                    }
+                    if (activeIndex in itemViews.indices) {
+                        val activeView = itemViews[activeIndex]
+                        if (!newOldVisuals.containsKey(activeView) &&
+                            oldActiveVisualTop != null &&
+                            !inserted.contains(activeView)
+                        ) {
+                            newOldVisuals[activeView] = oldActiveVisualTop
+                        }
+                    }
+                    if (newOldVisuals.isNotEmpty()) {
+                        pendingOldVisuals = newOldVisuals
+                    }
+                    insertedViews = inserted
+                    sameSongUpdated = true
+                    logInterludeDiag {
+                        "path=sameSongRebuild oldLines=${appliedLinesSignature.size} newLines=${preparedLines.size} matched=${newOldVisuals.size} activeIndex=$activeIndex inserted=${inserted.size} songVer=${timeline.songVersion}"
+                    }
+                }
+            } else {
+                val wasPreviousSongShown = isNewSong && appliedSongVersion != -1 && root.isShown
+                scrollAnimator?.cancel()
+                scrollAnimator = null
+                clearPendingStructuralLayoutObserver()
+                pendingOldVisuals = null
+                pendingInsertedSpecs = null
                 pendingScrollIndex = null
+                clearExitingInterludeGhosts()
                 setLyricsTranslationY(0f)
                 hasInitializedFocus = false
+                rebuildLyricItems(
+                    preparedLines = preparedLines,
+                    style = style,
+                    mainTypeface = mainTypeface,
+                    secondaryTypeface = secondaryTypeface,
+                )
+                if (wasPreviousSongShown &&
+                    activeIndex in preparedLines.indices &&
+                    preparedLines[activeIndex].isInterlude
+                ) {
+                    val introItem = itemViews[activeIndex]
+                    introItem.setVisualAlpha(StandbyAodPolicy.INSERT_START_ALPHA)
+                    introItem.scaleX = StandbyAodPolicy.INSERT_START_SCALE
+                    introItem.scaleY = StandbyAodPolicy.INSERT_START_SCALE
+                    insertedViews = listOf(introItem)
+                    liveSongSwitchIntroBloom = true
+                }
+                logInterludeDiag {
+                    "path=newSongRebuild lines=${preparedLines.size} activeIndex=$activeIndex isNewSong=$isNewSong styleChanged=$styleChanged introBloom=$liveSongSwitchIntroBloom songVer=${timeline.songVersion}"
+                }
             }
-            rebuildLyricItems(
+            appliedLinesSignature = newSignature
+            appliedStyle = style
+            appliedSimplify = simplifyTraditional
+            appliedRemoveSpaces = removeCjkSpaces
+            appliedTimelineVersion = timeline.version
+            appliedSongVersion = timeline.songVersion
+        } else if (diff != null) {
+            insertedViews = applyIncrementalLineChanges(
+                diff = diff,
                 preparedLines = preparedLines,
                 style = style,
                 mainTypeface = mainTypeface,
                 secondaryTypeface = secondaryTypeface,
             )
             appliedLinesSignature = newSignature
-            appliedStyle = style
-            appliedSimplify = simplifyTraditional
-            appliedRemoveSpaces = removeCjkSpaces
             appliedTimelineVersion = timeline.version
+            appliedSongVersion = timeline.songVersion
+        } else if (appliedTimelineVersion != timeline.version || appliedSongVersion != timeline.songVersion) {
+            appliedTimelineVersion = timeline.version
+            appliedSongVersion = timeline.songVersion
         }
+        val incrementalEdited = diff != null
 
-        val indexChanged = structureChanged || appliedCurrentIndex != activeIndex
+        val indexChanged = structureChanged || incrementalEdited || appliedCurrentIndex != activeIndex
         appliedCurrentIndex = activeIndex
 
         bindWordSyncForActiveLine(
@@ -218,9 +510,19 @@ internal class StandbyOverlay(
         )
 
         if (indexChanged) {
-            val animate = hasInitializedFocus && !structureChanged
-            updateItemVisuals(activeIndex = activeIndex, style = style, animate = animate)
-            scrollToActiveLine(activeIndex = activeIndex, animate = animate)
+            val animate = (hasInitializedFocus && (!structureChanged || sameSongUpdated)) || liveSongSwitchIntroBloom
+            updateItemVisuals(
+                activeIndex = activeIndex,
+                style = style,
+                animate = animate,
+                insertedViews = insertedViews,
+            )
+            if (incrementalEdited || pendingOldVisuals != null || pendingInsertedSpecs != null) {
+                // 滚动、FLIP 残差与新插入动态行缩放淡入在布局完成后由统一动画注入，保证帧 0 零跳变。
+                requestStructuralLayout()
+            } else {
+                scrollToActiveLine(activeIndex = activeIndex, animate = animate)
+            }
             hasInitializedFocus = true
         }
 
@@ -238,26 +540,641 @@ internal class StandbyOverlay(
         blurController.nativeBlurObserver = observer
     }
 
+    internal fun commitArtworkForTest(bitmap: Bitmap?, flowArtwork: MediaFlowArtwork?) {
+        commitArtwork(bitmap, flowArtwork, crossfade = true)
+    }
+
+    internal val morphProgressForTest: Float get() = transitionProgress
+
+    internal val transitionAnchorSnapshot: StandbyTransitionAnchor? get() = transitionAnchor
+
+    internal val currentCoverBitmapForTest: Bitmap? get() = ownedCoverBitmap
+
+    internal val exitingInterludeGhostCountForTest: Int get() = exitingInterludeGhosts.size
+
+    internal val isScrollAnimatorRunningForTest: Boolean get() = scrollAnimator?.isRunning == true
+
+    internal val hasPendingStructuralForTest: Boolean
+        get() = pendingOldVisuals != null || pendingInsertedSpecs != null
+
+    internal var visualAnimatorStartsForTest: Int = 0
+        private set
+
+    internal val blurAnimatorCreationsForTest: Int
+        get() = blurController.animatorCreationsForTest
+
+    internal val hasActiveBlurAnimatorForTest: Boolean
+        get() = blurController.hasActiveSharedAnimatorForTest
+
+    // ---- 进入 / 退出息屏切换动画（从锁屏媒体卡片/现有画面缩放变形）----
+
+    /**
+     * 进入息屏动画：当 [anchor] 存在时从锁屏媒体卡片与专辑封面实时坐标缩放、旋转 `0° → 90°` 并展开圆角裁剪至全屏；
+     * 无锚点（如从桌面/应用熄屏）时走全屏圆角缩放落位。
+     * 变形层起始 alpha 恒 ≥ 0.02（> 0.01），防止 `MediaFlowBackgroundView` 触发 250ms 隐藏探测降频。
+     */
+    fun animateEnter(
+        anchor: StandbyTransitionAnchor? = null,
+        nativeAlbumView: View? = null,
+        liveAnchorProvider: (() -> StandbyTransitionAnchor?)? = null,
+        fromDesktop: Boolean = false,
+        requestFrameRefresh: () -> Unit = {},
+    ) {
+        if (released) return
+        enteredFromDesktop = fromDesktop
+        transitionAnchor = if (fromDesktop) null else anchor
+        setNativeAlbumView(nativeAlbumView)
+        if (liveAnchorProvider != null) {
+            this.liveAnchorProvider = liveAnchorProvider
+        }
+        startEnter(
+            fromProgress = 0f,
+            requestFrameRefresh = requestFrameRefresh,
+        )
+    }
+
+    /** 退场中途再次熄屏：取消退场并从当前变形进度无缝反向接续入场；已有锁屏锚点时保留真实锁屏态坐标。 */
+    fun cancelExitAndAnimateEnter(
+        anchor: StandbyTransitionAnchor? = null,
+        nativeAlbumView: View? = null,
+        liveAnchorProvider: (() -> StandbyTransitionAnchor?)? = null,
+        fromDesktop: Boolean = false,
+        requestFrameRefresh: () -> Unit = {},
+    ) {
+        if (released || !isExiting) return
+        if (!fromDesktop) {
+            enteredFromDesktop = false
+            if (transitionAnchor == null && anchor != null) {
+                transitionAnchor = anchor
+            }
+        }
+        setNativeAlbumView(nativeAlbumView)
+        if (liveAnchorProvider != null) {
+            this.liveAnchorProvider = liveAnchorProvider
+        }
+        startEnter(
+            fromProgress = transitionProgress.coerceIn(0f, 1f),
+            requestFrameRefresh = requestFrameRefresh,
+        )
+    }
+
+    fun updateNativeAlbumView(nativeAlbumView: View?) {
+        if (released) return
+        setNativeAlbumView(nativeAlbumView)
+    }
+
+    fun updateLiveAnchorContext(
+        nativeAlbumView: View?,
+        liveAnchorProvider: (() -> StandbyTransitionAnchor?)?,
+    ) {
+        if (released) return
+        setNativeAlbumView(nativeAlbumView)
+        if (liveAnchorProvider != null) {
+            this.liveAnchorProvider = liveAnchorProvider
+        }
+    }
+
+    private fun setNativeAlbumView(view: View?) {
+        if (view == null) return
+        val currentlyHidden = hiddenNativeAlbumViewRef?.get()
+        if (currentlyHidden != null && currentlyHidden !== view) {
+            restoreNativeAlbumAlpha()
+        }
+        if (nativeAlbumViewRef?.get() !== view) {
+            nativeAlbumViewRef = WeakReference(view)
+        }
+    }
+
+    private fun syncNativeAlbumVisibility(shouldHide: Boolean) {
+        if (shouldHide) {
+            val target = nativeAlbumViewRef?.get() ?: return
+            val currentlyHidden = hiddenNativeAlbumViewRef?.get()
+            if (currentlyHidden === target) {
+                if (target.alpha != 0f) target.alpha = 0f
+                return
+            }
+            if (currentlyHidden != null) {
+                restoreNativeAlbumAlpha()
+            }
+            savedNativeAlbumAlpha = target.alpha
+            hiddenNativeAlbumViewRef = WeakReference(target)
+            target.alpha = 0f
+        } else {
+            restoreNativeAlbumAlpha()
+        }
+    }
+
+    private fun restoreNativeAlbumAlpha() {
+        val target = hiddenNativeAlbumViewRef?.get()
+        val restoreAlpha = savedNativeAlbumAlpha
+        hiddenNativeAlbumViewRef = null
+        savedNativeAlbumAlpha = 1f
+        if (target != null) {
+            target.alpha = restoreAlpha
+        }
+    }
+
+    private fun clearPendingEnterStart() {
+        val listener = pendingEnterPreDraw
+        val observer = pendingEnterObserver
+        pendingEnterPreDraw = null
+        pendingEnterObserver = null
+        if (listener != null) {
+            if (observer != null && observer.isAlive) {
+                observer.removeOnPreDrawListener(listener)
+            }
+            val currentObserver = root.viewTreeObserver
+            if (currentObserver.isAlive) {
+                currentObserver.removeOnPreDrawListener(listener)
+            }
+        }
+        pendingEnterFallback?.let { mainHandler.removeCallbacks(it) }
+        pendingEnterFallback = null
+    }
+
+    /**
+     * 进退息屏变形期间冻结流光 CPU 高斯模糊并给封面卡片与歌词视口临时开启 GPU 硬件层，
+     * 避免每帧重复模糊与 55 行歌词离屏合成造成掉帧；动画结束/取消/释放时立刻恢复。
+     */
+    private fun setMorphHardwareLayers(active: Boolean) {
+        if (morphLayersActive == active) return
+        morphLayersActive = active
+        flowBackground.setMorphFrozen(active)
+        val layerType = if (active) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
+        coverCard.setLayerType(layerType, null)
+        lyricsViewport.setLayerType(layerType, null)
+    }
+
+    private fun startEnter(
+        fromProgress: Float,
+        requestFrameRefresh: () -> Unit,
+    ) {
+        clearPendingEnterStart()
+        exitAnimator?.cancel()
+        exitAnimator = null
+        isExiting = false
+        enterAnimator?.cancel()
+        enterAnimator = null
+
+        applyMorphFrame(fromProgress, entering = true)
+        acquireDrawWakeLock()
+        runCatching(requestFrameRefresh)
+        val remaining = (1f - fromProgress).coerceIn(0f, 1f)
+        if (remaining <= 0.001f) {
+            applyMorphFrame(1f, entering = true)
+            setMorphHardwareLayers(false)
+            return
+        }
+        setMorphHardwareLayers(true)
+        val durationMs = (StandbyAodPolicy.ENTER_MORPH_DURATION_MS * remaining)
+            .roundToInt()
+            .toLong()
+            .coerceAtLeast(MIN_REVERSAL_DURATION_MS)
+        var frames = 0
+        var startUptimeMs = 0L
+        var lastFrameUptimeMs = 0L
+        var maxGapMs = 0L
+        val animator = ValueAnimator.ofFloat(fromProgress, 1f)
+        animator.duration = durationMs
+        animator.interpolator = ENTER_MORPH_INTERPOLATOR
+        animator.addUpdateListener { animation ->
+            if (released) return@addUpdateListener
+            if (BuildConfig.DEBUG) {
+                val now = SystemClock.uptimeMillis()
+                frames++
+                if (lastFrameUptimeMs > 0L) {
+                    val gap = now - lastFrameUptimeMs
+                    if (gap > maxGapMs) maxGapMs = gap
+                }
+                lastFrameUptimeMs = now
+            }
+            applyMorphFrame(animation.animatedValue as Float, entering = true)
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var canceled = false
+
+            override fun onAnimationCancel(animation: Animator) {
+                canceled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                if (enterAnimator === animation) enterAnimator = null
+                if (BuildConfig.DEBUG) {
+                    val elapsed = if (startUptimeMs > 0L) {
+                        (SystemClock.uptimeMillis() - startUptimeMs).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    HookLogger.i(
+                        "StandbyMorphPerf",
+                        "dir=enter anchored=${transitionAnchor != null} canceled=$canceled " +
+                            "frames=$frames elapsedMs=$elapsed maxGapMs=$maxGapMs durationMs=$durationMs " +
+                            formatStandbyAnchorDebug(transitionAnchor),
+                    )
+                }
+                if (!canceled && !released) {
+                    applyMorphFrame(1f, entering = true)
+                    setMorphHardwareLayers(false)
+                }
+            }
+        })
+        enterAnimator = animator
+
+        if (root.isLaidOut && root.width > 0 && root.height > 0) {
+            startUptimeMs = SystemClock.uptimeMillis()
+            lastFrameUptimeMs = startUptimeMs
+            animator.start()
+            return
+        }
+
+        val observer = root.viewTreeObserver
+        if (!observer.isAlive) {
+            startUptimeMs = SystemClock.uptimeMillis()
+            lastFrameUptimeMs = startUptimeMs
+            animator.start()
+            return
+        }
+
+        // 首次挂载尚未完成 measure/layout：等到首帧布局完成后的 OnPreDraw 再起播 ValueAnimator，
+        // 彻底避免首帧排版耗时从动画时长中被吞掉导致一帧跳过起跑段。
+        fun launchPendingEnter() {
+            clearPendingEnterStart()
+            if (released || isExiting || enterAnimator !== animator || animator.isStarted) return
+            applyMorphFrame(fromProgress, entering = true)
+            acquireDrawWakeLock()
+            runCatching(requestFrameRefresh)
+            startUptimeMs = SystemClock.uptimeMillis()
+            lastFrameUptimeMs = startUptimeMs
+            animator.start()
+        }
+
+        val listener = ViewTreeObserver.OnPreDrawListener {
+            launchPendingEnter()
+            true
+        }
+        val fallback = Runnable { launchPendingEnter() }
+        pendingEnterPreDraw = listener
+        pendingEnterObserver = observer
+        pendingEnterFallback = fallback
+        observer.addOnPreDrawListener(listener)
+        mainHandler.postDelayed(fallback, ENTER_PREDRAW_FALLBACK_MS)
+    }
+
+    /**
+     * 退出息屏动画（约 640ms，对齐 HyperOS 唤醒亮屏节奏）：沿实时追踪的锁屏媒体卡片与专辑封面坐标
+     * 反向缩回并平滑消隐阴影（无锚点时缩放淡出）；幂等，已在退场中时不重启。动画结束后回调 [onFinished]。
+     * 退场期间冻结间奏三点帧（绝不回退字面 `"•••"`）并停止歌词/模糊动画循环，保持零阻塞触控。
+     */
+    fun animateExit(
+        anchor: StandbyTransitionAnchor? = null,
+        nativeAlbumView: View? = null,
+        liveAnchorProvider: (() -> StandbyTransitionAnchor?)? = null,
+        requestFrameRefresh: () -> Unit = {},
+        onFinished: () -> Unit,
+    ) {
+        if (released || isExiting) return
+        isExiting = true
+        clearPendingEnterStart()
+        enterAnimator?.cancel()
+        enterAnimator = null
+        stopLyricAnimations()
+        root.isClickable = false
+        root.isFocusable = false
+        if (nativeAlbumViewRef?.get() == null && nativeAlbumView != null) {
+            setNativeAlbumView(nativeAlbumView)
+        }
+        if (liveAnchorProvider != null) {
+            this.liveAnchorProvider = liveAnchorProvider
+        }
+        if (!root.isShown) {
+            restoreNativeAlbumAlpha()
+            setMorphHardwareLayers(false)
+            onFinished()
+            return
+        }
+        // 优先保留入场时采集的真实锁屏卡片锚点；仅非桌面入场时补采兜底锚点。
+        if (!enteredFromDesktop && transitionAnchor == null && anchor != null) {
+            transitionAnchor = anchor
+        }
+        val startProgress = transitionProgress.coerceIn(0f, 1f)
+        if (startProgress <= 0.001f) {
+            transitionAnchor?.let { currentAnchor ->
+                val snapped = StandbyAodPolicy.resolveExitLiveAnchor(
+                    currentAnchor = currentAnchor,
+                    liveAnchor = this.liveAnchorProvider?.invoke(),
+                    referenceCardHeightPx = currentAnchor.cardRect.height,
+                    dtMs = 16f,
+                    progress = 0f,
+                )
+                transitionAnchor = snapped
+            }
+            applyMorphFrame(0f, entering = false)
+            restoreNativeAlbumAlpha()
+            setMorphHardwareLayers(false)
+            onFinished()
+            return
+        }
+
+        setMorphHardwareLayers(true)
+        acquireDrawWakeLock()
+        runCatching(requestFrameRefresh)
+        val durationMs = (StandbyAodPolicy.EXIT_MORPH_DURATION_MS * startProgress)
+            .roundToInt()
+            .toLong()
+            .coerceAtLeast(MIN_REVERSAL_DURATION_MS)
+        var frames = 0
+        var liveUpdates = 0
+        val initialExitAnchor = transitionAnchor
+        val enterCardTop = initialExitAnchor?.cardRect?.top?.roundToInt() ?: -1
+        val enterAlbumTop = initialExitAnchor?.albumRect?.top?.roundToInt() ?: -1
+        var referenceCardHeightPx = maxOf(
+            initialExitAnchor?.cardRect?.height ?: 0f,
+            resolveStandbyExpandedCardHeightPx(root.context),
+        )
+        val startUptimeMs = SystemClock.uptimeMillis()
+        var lastFrameUptimeMs = startUptimeMs
+        var lastLiveUpdateUptimeMs = startUptimeMs
+        var maxGapMs = 0L
+        val animator = ValueAnimator.ofFloat(startProgress, 0f)
+        animator.duration = durationMs
+        animator.interpolator = EXIT_MORPH_INTERPOLATOR
+        animator.addUpdateListener { animation ->
+            if (released) return@addUpdateListener
+            val now = SystemClock.uptimeMillis()
+            val dtMs = (now - lastLiveUpdateUptimeMs).coerceAtLeast(1L).toFloat()
+            lastLiveUpdateUptimeMs = now
+            if (BuildConfig.DEBUG) {
+                frames++
+                if (lastFrameUptimeMs > 0L) {
+                    val gap = now - lastFrameUptimeMs
+                    if (gap > maxGapMs) maxGapMs = gap
+                }
+                lastFrameUptimeMs = now
+            }
+            val progress = animation.animatedValue as Float
+            val currentAnchor = transitionAnchor
+            if (currentAnchor != null) {
+                if (currentAnchor.cardRect.height > referenceCardHeightPx) {
+                    referenceCardHeightPx = currentAnchor.cardRect.height
+                }
+                val liveAnchor = this.liveAnchorProvider?.invoke()
+                val nextAnchor = StandbyAodPolicy.resolveExitLiveAnchor(
+                    currentAnchor = currentAnchor,
+                    liveAnchor = liveAnchor,
+                    referenceCardHeightPx = referenceCardHeightPx,
+                    dtMs = dtMs,
+                    progress = progress,
+                )
+                if (nextAnchor !== currentAnchor) {
+                    transitionAnchor = nextAnchor
+                    liveUpdates++
+                }
+            }
+            applyMorphFrame(progress, entering = false)
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var canceled = false
+
+            override fun onAnimationCancel(animation: Animator) {
+                canceled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                if (exitAnimator === animation) exitAnimator = null
+                if (!canceled && !released) {
+                    val currentAnchor = transitionAnchor
+                    if (currentAnchor != null) {
+                        val liveAnchor = this@StandbyOverlay.liveAnchorProvider?.invoke()
+                        val snapped = StandbyAodPolicy.resolveExitLiveAnchor(
+                            currentAnchor = currentAnchor,
+                            liveAnchor = liveAnchor,
+                            referenceCardHeightPx = maxOf(referenceCardHeightPx, currentAnchor.cardRect.height),
+                            dtMs = 16f,
+                            progress = 0f,
+                        )
+                        if (snapped !== currentAnchor) {
+                            transitionAnchor = snapped
+                            liveUpdates++
+                        }
+                    }
+                    applyMorphFrame(0f, entering = false)
+                    restoreNativeAlbumAlpha()
+                    setMorphHardwareLayers(false)
+                }
+                if (BuildConfig.DEBUG) {
+                    val elapsed = (SystemClock.uptimeMillis() - startUptimeMs).coerceAtLeast(0L)
+                    val exitCardTop = transitionAnchor?.cardRect?.top?.roundToInt() ?: -1
+                    val exitAlbumTop = transitionAnchor?.albumRect?.top?.roundToInt() ?: -1
+                    HookLogger.i(
+                        "StandbyMorphPerf",
+                        "dir=exit anchored=${transitionAnchor != null} canceled=$canceled " +
+                            "frames=$frames elapsedMs=$elapsed maxGapMs=$maxGapMs durationMs=$durationMs " +
+                            "liveUpdates=$liveUpdates enterCardTop=$enterCardTop exitCardTop=$exitCardTop " +
+                            "enterAlbumTop=$enterAlbumTop exitAlbumTop=$exitAlbumTop " +
+                            formatStandbyAnchorDebug(transitionAnchor),
+                    )
+                }
+                if (canceled || released) return
+                onFinished()
+            }
+        })
+        exitAnimator = animator
+        animator.start()
+    }
+
+    private fun resolveContainerDimensions(): Pair<Int, Int> {
+        val w = root.width.takeIf { it > 0 }
+            ?: hostContainer.width.takeIf { it > 0 }
+            ?: root.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val h = root.height.takeIf { it > 0 }
+            ?: hostContainer.height.takeIf { it > 0 }
+            ?: root.resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        return w to h
+    }
+
+    private fun resolveCoverRectInCanvas(containerW: Int, containerH: Int): StandbyRect {
+        if (coverCard.width > 0 && coverCard.height > 0) {
+            return StandbyRect(
+                left = coverCard.left.toFloat(),
+                top = coverCard.top.toFloat(),
+                right = coverCard.right.toFloat(),
+                bottom = coverCard.bottom.toFloat(),
+            )
+        }
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
+        val insets = root.landscapeCutoutInsets
+        val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = geometry.canvasWidth.toFloat(),
+            canvasHeight = geometry.canvasHeight.toFloat(),
+            cutoutLeft = insets.left.toFloat(),
+            cutoutRight = insets.right.toFloat(),
+            density = density,
+        )
+        return StandbyRect(
+            left = metrics.coverLeft,
+            top = metrics.coverTop,
+            right = metrics.coverLeft + metrics.coverSide,
+            bottom = metrics.coverTop + metrics.coverSide,
+        )
+    }
+
+    private fun applyMorphFrame(progress: Float, entering: Boolean) {
+        val clamped = progress.coerceIn(0f, 1f)
+        transitionProgress = clamped
+        val (containerW, containerH) = resolveContainerDimensions()
+        val coverRect = resolveCoverRectInCanvas(containerW, containerH)
+        if (coverCard.width > 0 && coverCard.height > 0) {
+            coverCard.pivotX = coverCard.width / 2f
+            coverCard.pivotY = coverCard.height / 2f
+        } else {
+            coverCard.pivotX = coverRect.width / 2f
+            coverCard.pivotY = coverRect.height / 2f
+        }
+        val coverHasArtwork = ownedCoverBitmap != null || coverImageView.drawable != null
+        val frame = StandbyAodPolicy.evaluateMorphState(
+            progress = clamped,
+            entering = entering,
+            containerWidth = containerW,
+            containerHeight = containerH,
+            density = density,
+            anchor = transitionAnchor,
+            coverRectInCanvas = coverRect,
+            coverHasArtwork = coverHasArtwork,
+            screenCornerRadiusPx = root.screenCornerRadiusPx,
+        )
+        root.alpha = 1f
+        root.backdropScrim.alpha = frame.backdropAlpha
+        root.morphFrame.alpha = frame.morphSurfaceAlpha
+        root.morphFrame.scaleX = frame.morphSurfaceScale
+        root.morphFrame.scaleY = frame.morphSurfaceScale
+        root.morphFrame.updateMorphClip(frame.morphClipRect, frame.morphCornerRadiusPx)
+
+        if (flowBackground.width > 0 && flowBackground.height > 0) {
+            flowBackground.pivotX = flowBackground.width / 2f
+            flowBackground.pivotY = flowBackground.height / 2f
+        } else {
+            val geometry = StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
+            flowBackground.pivotX = geometry.canvasWidth / 2f
+            flowBackground.pivotY = geometry.canvasHeight / 2f
+        }
+        flowBackground.translationX = frame.backgroundTransform.translationX
+        flowBackground.translationY = frame.backgroundTransform.translationY
+        flowBackground.scaleX = frame.backgroundTransform.scaleX
+        flowBackground.scaleY = frame.backgroundTransform.scaleY
+
+        coverCard.alpha = frame.coverAlpha
+        coverCard.translationX = frame.coverTransform.translationX
+        coverCard.translationY = frame.coverTransform.translationY
+        coverCard.scaleX = frame.coverTransform.scaleX
+        coverCard.scaleY = frame.coverTransform.scaleY
+        coverCard.rotation = frame.coverTransform.rotationDegrees
+        val targetElevation = StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP * density * frame.coverElevationFraction
+        if ((targetElevation <= 0f && coverCard.elevation != 0f) ||
+            abs(coverCard.elevation - targetElevation) > 0.25f
+        ) {
+            coverCard.elevation = targetElevation
+        }
+
+        val targetCorner = if (clamped >= 0.999f) null else frame.coverCornerRadiusPx
+        val coverOutlineProvider = coverCard.outlineProvider as? StandbyCoverOutlineProvider
+        if (coverOutlineProvider != null) {
+            val previousCorner = coverOutlineProvider.cornerRadiusPx
+            val cornerChanged = when {
+                previousCorner == null && targetCorner == null -> false
+                previousCorner == null || targetCorner == null -> true
+                else -> abs(targetCorner - previousCorner) > 0.5f
+            }
+            if (cornerChanged) {
+                coverOutlineProvider.cornerRadiusPx = targetCorner
+                coverCard.invalidateOutline()
+            }
+        }
+
+        val hasRealAlbumAnchor = transitionAnchor?.albumRect?.isValid == true
+        val shouldHideNativeAlbum = !released && hasRealAlbumAnchor && coverHasArtwork && if (entering) {
+            clamped > 0.005f
+        } else {
+            clamped > 0.001f
+        }
+        syncNativeAlbumVisibility(shouldHideNativeAlbum)
+
+        rightPanel.alpha = frame.panelAlpha
+        rightPanel.scaleX = frame.panelScale
+        rightPanel.scaleY = frame.panelScale
+        rightPanel.translationY = frame.panelTranslationY
+    }
+
+    private fun stopLyricAnimations() {
+        mainHandler.removeCallbacks(keepAliveRunnable)
+        scrollAnimator?.cancel()
+        scrollAnimator = null
+        flowBackground.setScrollFrozen(false)
+        clearExitingInterludeGhosts()
+        blurController.cancelAnimators()
+        itemViews.forEach { item ->
+            item.cancelVisualAnimation()
+            if (item.isInterludeRow) {
+                item.freezeForExit()
+            } else {
+                item.unbindWordSync()
+            }
+        }
+    }
+
+    private fun acquireDrawWakeLock() {
+        val now = SystemClock.elapsedRealtime()
+        if (drawWakeLock.isHeld && now - lastWakeLockAcquireMs < WAKE_LOCK_REACQUIRE_MIN_INTERVAL_MS) {
+            return
+        }
+        runCatching {
+            drawWakeLock.acquire(NotificationMediaAodLyricHooker.DRAW_WAKE_LOCK_TIMEOUT_MS)
+            lastWakeLockAcquireMs = now
+        }
+    }
+
     fun release() {
         if (released) return
         released = true
         lifetime.dispose()
         mainHandler.removeCallbacks(keepAliveRunnable)
+        clearPendingEnterStart()
         scrollAnimator?.cancel()
         scrollAnimator = null
+        flowBackground.setScrollFrozen(false)
+        enterAnimator?.cancel()
+        enterAnimator = null
+        exitAnimator?.cancel()
+        exitAnimator = null
+        restoreNativeAlbumAlpha()
+        nativeAlbumViewRef = null
+        liveAnchorProvider = null
+        enteredFromDesktop = false
+        setMorphHardwareLayers(false)
+        (coverCard.outlineProvider as? StandbyCoverOutlineProvider)?.cornerRadiusPx = null
+        clearPendingStructuralLayoutObserver()
+        pendingOldVisuals = null
+        pendingInsertedSpecs = null
+        clearExitingInterludeGhosts()
+        coverFadeAnimator?.cancel()
+        coverFadeAnimator = null
         blurController.clearAll(itemViews)
         itemViews.forEach { item ->
-            item.animate().cancel()
+            item.cancelVisualAnimation()
             item.unbindWordSync()
         }
         itemViews.clear()
         releaseWakeLockIfHeld()
         flowBackground.release()
         coverImageView.setImageDrawable(null)
+        coverUnderlayView.setImageDrawable(null)
         ownedCoverBitmap?.let { bitmap ->
             if (!bitmap.isRecycled) bitmap.recycle()
         }
         ownedCoverBitmap = null
+        underlayBitmap?.let { bitmap ->
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+        underlayBitmap = null
         (root.parent as? ViewGroup)?.removeView(root)
     }
 
@@ -329,53 +1246,233 @@ internal class StandbyOverlay(
         val iconIdentity = artworkIcon?.let(System::identityHashCode) ?: 0
         val fallbackIdentity = fallbackAlbumDrawable?.let(System::identityHashCode) ?: 0
         val token = "${packageName.orEmpty()}:$title:$artist:$iconIdentity:$fallbackIdentity"
-        if (token == lastArtworkToken) {
-            flowBackground.update(tone = MediaFlowTone.DARK, playing = playing)
-            return false
-        }
-        lastArtworkToken = token
-        val requestId = ++artworkRequestSeq
         val context = root.context.applicationContext ?: root.context
+
+        if (token == lastArtworkToken) {
+            val cachedHit = StandbyArtworkCache.obtain(token)
+            if (cachedHit != null && maxOf(cachedHit.cover.width, cachedHit.cover.height) > currentCoverMaxSide) {
+                commitArtwork(cachedHit.cover, cachedHit.flow, crossfade = true)
+                return true
+            }
+            val canUpgrade = currentCoverMaxSide < LOW_RES_UPGRADE_THRESHOLD_PX &&
+                hasHigherResMediaArtwork(context, packageName, title, currentCoverMaxSide)
+            if (!canUpgrade) {
+                flowBackground.update(tone = MediaFlowTone.DARK, playing = playing)
+                return false
+            }
+        } else {
+            lastArtworkToken = token
+            // 1 槽位最近曲目缓存命中：同步提交封面与流光，进场首帧不再黑闪；
+            // 若命中为低分图且 MediaMetadataHelper 已有更高清版本，仍放行一次热升级加载。
+            val hit = StandbyArtworkCache.obtain(token)
+            if (hit != null) {
+                commitArtwork(hit.cover, hit.flow, crossfade = true)
+                val hitMaxSide = maxOf(hit.cover.width, hit.cover.height)
+                if (hitMaxSide >= LOW_RES_UPGRADE_THRESHOLD_PX ||
+                    !hasHigherResMediaArtwork(context, packageName, title, hitMaxSide)
+                ) {
+                    return true
+                }
+            }
+        }
+
+        val requestId = ++artworkRequestSeq
         val fallbackSnapshot = fallbackAlbumDrawable?.let(::drawableToScaledBitmap)
 
+        // 首次挂载异步加载未完成前，若有可用的原生封面则先即时显示，避免首帧黑框。
+        if (ownedCoverBitmap == null && fallbackSnapshot != null && !fallbackSnapshot.isRecycled) {
+            val instant = runCatching { fallbackSnapshot.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+            if (instant != null) {
+                commitArtwork(instant, MediaFlowArtwork.prepare(instant, blur = false), crossfade = false)
+            }
+        }
+
         StandbyArtworkLoader.execute {
-            val loaded = loadCoverBitmap(
+            val loadedCover = loadCoverBitmap(
                 context = context,
+                title = title,
                 artworkIcon = artworkIcon,
                 packageName = packageName,
                 fallbackSnapshot = fallbackSnapshot,
             )
+            val loaded = loadedCover?.bitmap
             val flowArtwork = loaded?.let { MediaFlowArtwork.prepare(it, blur = false) }
+            if (loaded != null && flowArtwork != null) {
+                runCatching { loaded.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                    ?.let { copy -> StandbyArtworkCache.put(token, copy, flowArtwork) }
+            }
             mainHandler.post {
                 if (released || !lifetime.allowsUpdates || artworkRequestSeq != requestId) {
                     if (loaded != null && !loaded.isRecycled) loaded.recycle()
                     return@post
                 }
-                if (loaded != null) {
-                    val previous = ownedCoverBitmap
-                    ownedCoverBitmap = loaded
-                    coverImageView.setImageBitmap(loaded)
-                    if (previous != null && previous !== loaded && !previous.isRecycled) {
-                        previous.recycle()
-                    }
-                } else {
-                    coverImageView.setImageDrawable(null)
-                    ownedCoverBitmap?.let { previous ->
-                        if (!previous.isRecycled) previous.recycle()
-                    }
-                    ownedCoverBitmap = null
-                }
-                flowBackground.update(
-                    artwork = flowArtwork,
-                    tone = MediaFlowTone.DARK,
-                    playing = appliedPlaying,
-                )
-                if (!appliedPlaying && root.isShown) {
-                    drawWakeLock.acquire(NotificationMediaAodLyricHooker.DRAW_WAKE_LOCK_TIMEOUT_MS)
-                }
+                commitArtwork(loaded, flowArtwork, crossfade = true)
             }
         }
         return true
+    }
+
+    private fun hasHigherResMediaArtwork(
+        context: Context,
+        packageName: String?,
+        title: String,
+        currentMaxSide: Int,
+    ): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        val mediaInfo = runCatching {
+            MediaMetadataHelper.getMediaInfo(context, packageName, HookLogger)
+        }.getOrNull() ?: return false
+        val art = mediaInfo.albumArt ?: return false
+        if (art.isRecycled || art.width <= 0 || art.height <= 0) return false
+        val titleMatches = title.isBlank() || mediaInfo.title.isBlank() ||
+            MediaMetadataHelper.artworkTitlesMatch(mediaInfo.title, title)
+        if (!titleMatches) return false
+        return maxOf(art.width, art.height) > currentMaxSide
+    }
+
+    /** 提交封面与流光；已有封面时做约 380ms 的柔和交叉淡变而不是硬换图。 */
+    private fun commitArtwork(loaded: Bitmap?, flowArtwork: MediaFlowArtwork?, crossfade: Boolean) {
+        if (released) return
+        if (loaded != null) {
+            currentCoverMaxSide = maxOf(loaded.width, loaded.height)
+            val previous = ownedCoverBitmap
+            ownedCoverBitmap = loaded
+            if (crossfade && previous != null && previous !== loaded &&
+                !previous.isRecycled && root.isShown && coverImageView.drawable != null
+            ) {
+                startCoverCrossfade(previous, loaded)
+            } else {
+                finishCoverCrossfade()
+                coverImageView.setImageBitmap(loaded)
+                if (previous != null && previous !== loaded && !previous.isRecycled) {
+                    previous.recycle()
+                }
+            }
+        } else {
+            currentCoverMaxSide = 0
+            finishCoverCrossfade()
+            coverImageView.setImageDrawable(null)
+            ownedCoverBitmap?.let { previous ->
+                if (!previous.isRecycled) previous.recycle()
+            }
+            ownedCoverBitmap = null
+        }
+        flowBackground.update(
+            artwork = flowArtwork,
+            tone = MediaFlowTone.DARK,
+            playing = appliedPlaying,
+        )
+        if (!released && transitionAnchor?.albumRect?.isValid == true &&
+            (enterAnimator != null || exitAnimator != null || transitionProgress > 0.005f)
+        ) {
+            applyMorphFrame(transitionProgress, entering = !isExiting)
+        }
+        if (!appliedPlaying && root.isShown) {
+            acquireDrawWakeLock()
+        }
+    }
+
+    private fun startCoverCrossfade(previous: Bitmap, next: Bitmap) {
+        finishCoverCrossfade()
+        coverUnderlayView.setImageBitmap(previous)
+        underlayBitmap = previous
+        coverImageView.setImageBitmap(next)
+        coverImageView.alpha = 0f
+        val animator = ValueAnimator.ofFloat(0f, 1f)
+        animator.duration = StandbyAodPolicy.ARTWORK_CROSSFADE_MS
+        animator.addUpdateListener { animation ->
+            if (!released) {
+                coverImageView.alpha = StandbyAodPolicy.easeOut(animation.animatedValue as Float)
+            }
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var canceled = false
+
+            override fun onAnimationCancel(animation: Animator) {
+                canceled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                if (coverFadeAnimator === animation) coverFadeAnimator = null
+                if (!canceled && !released) finishCoverCrossfade()
+            }
+        })
+        coverFadeAnimator = animator
+        acquireDrawWakeLock()
+        animator.start()
+    }
+
+    /** 立即收束进行中的封面交叉淡变：顶层封面不透明，底层旧封面释放。 */
+    private fun finishCoverCrossfade() {
+        coverFadeAnimator?.let { animator ->
+            coverFadeAnimator = null
+            animator.cancel()
+        }
+        coverImageView.alpha = 1f
+        if (underlayBitmap != null) {
+            coverUnderlayView.setImageDrawable(null)
+            underlayBitmap?.let { bitmap ->
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+            underlayBitmap = null
+        }
+    }
+
+    private class ItemFactory(
+        val itemGapPx: Int,
+        val density: Float,
+        val mainSp: Float,
+        val backingSp: Float,
+        val translationSp: Float,
+        val backingTranslationSp: Float,
+        val boldMainTypeface: Typeface,
+        val regularSecondaryTypeface: Typeface,
+        val swapTranslation: Boolean,
+    )
+
+    private fun itemFactory(
+        style: AodTextStyleConfig,
+        mainTypeface: Typeface?,
+        secondaryTypeface: Typeface?,
+    ): ItemFactory {
+        val itemGapPx = (StandbyAodPolicy.LYRIC_ITEM_GAP_DP * density).roundToInt()
+        val blurBleedYPx = (StandbyAodPolicy.LYRIC_BLUR_BLEED_Y_DP * density).roundToInt()
+        return ItemFactory(
+            itemGapPx = (itemGapPx - 2 * blurBleedYPx).coerceAtLeast(0),
+            density = density,
+            mainSp = StandbyAodPolicy.standbyMainTextSizeSp(style.mainTextSize),
+            backingSp = StandbyAodPolicy.standbyBackingTextSizeSp(style.backingTextSize, style.mainTextSize),
+            translationSp = StandbyAodPolicy.standbyTranslationTextSizeSp(style.translationTextSize),
+            backingTranslationSp = StandbyAodPolicy.standbyBackingTranslationTextSizeSp(
+                cardTranslationSp = style.translationTextSize,
+                cardMainSp = style.mainTextSize,
+                cardBackingSp = style.backingTextSize,
+            ),
+            boldMainTypeface = Typeface.create(mainTypeface ?: Typeface.DEFAULT, Typeface.BOLD),
+            regularSecondaryTypeface = secondaryTypeface ?: Typeface.DEFAULT,
+            swapTranslation = style.swapTranslation,
+        )
+    }
+
+    private fun createItemView(factory: ItemFactory, prepared: StandbyPreparedLine): StandbyLyricItemView =
+        StandbyLyricItemView(root.context, factory.density).apply {
+            bindContent(
+                prepared = prepared,
+                swapTranslation = factory.swapTranslation,
+                mainSizeSp = factory.mainSp,
+                backingSizeSp = factory.backingSp,
+                translationSizeSp = factory.translationSp,
+                backingTranslationSizeSp = factory.backingTranslationSp,
+                mainTypeface = factory.boldMainTypeface,
+                secondaryTypeface = factory.regularSecondaryTypeface,
+            )
+        }
+
+    private fun layoutParamsFor(index: Int, factory: ItemFactory) = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.WRAP_CONTENT,
+    ).apply {
+        topMargin = if (index == 0) 0 else factory.itemGapPx
     }
 
     private fun rebuildLyricItems(
@@ -386,43 +1483,257 @@ internal class StandbyOverlay(
     ) {
         blurController.clearAll(itemViews)
         itemViews.forEach { item ->
-            item.animate().cancel()
+            item.cancelVisualAnimation()
             item.unbindWordSync()
         }
         itemViews.clear()
         lyricsColumn.removeAllViews()
 
-        val itemGapPx = (StandbyAodPolicy.LYRIC_ITEM_GAP_DP * density).roundToInt()
-        val blurBleedYPx = (StandbyAodPolicy.LYRIC_BLUR_BLEED_Y_DP * density).roundToInt()
-        val adjustedGapPx = (itemGapPx - 2 * blurBleedYPx).coerceAtLeast(0)
-        val mainSp = StandbyAodPolicy.standbyMainTextSizeSp(style.mainTextSize)
-        val backingSp = StandbyAodPolicy.standbyBackingTextSizeSp(style.backingTextSize)
-        val translationSp = StandbyAodPolicy.standbyTranslationTextSizeSp(style.translationTextSize)
-        val boldMainTypeface = Typeface.create(mainTypeface ?: Typeface.DEFAULT, Typeface.BOLD)
-        val regularSecondaryTypeface = secondaryTypeface ?: Typeface.DEFAULT
-
+        val factory = itemFactory(style, mainTypeface, secondaryTypeface)
         preparedLines.forEachIndexed { index, prepared ->
-            val itemView = StandbyLyricItemView(root.context, density).apply {
-                bindContent(
-                    prepared = prepared,
-                    swapTranslation = style.swapTranslation,
-                    mainSizeSp = mainSp,
-                    backingSizeSp = backingSp,
-                    translationSizeSp = translationSp,
-                    mainTypeface = boldMainTypeface,
-                    secondaryTypeface = regularSecondaryTypeface,
-                )
-            }
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                topMargin = if (index == 0) 0 else adjustedGapPx
-            }
-            lyricsColumn.addView(itemView, lp)
+            val itemView = createItemView(factory, prepared)
+            lyricsColumn.addView(itemView, layoutParamsFor(index, factory))
             itemViews += itemView
         }
     }
+
+    /**
+     * 前奏/间奏/下一首预告的增量插删：只移除/创建目标行，其余存活行保留原视图及其
+     * 当前 alpha/scale/模糊状态；变更前记录存活行实时视觉 Y，供布局后 FLIP 补位。
+     * 若被移除的是仍可见的前奏/间奏三点，则在 `lyricsViewport.exitingLayer` 派生平滑缩隐幽灵，
+     * 绝不出现一帧硬切消失。
+     * @return 新插入的行视图（布局完成后由 `startWave` 统一驱动圆点中心绽放）。
+     */
+    private fun applyIncrementalLineChanges(
+        diff: StandbyLineDiff,
+        preparedLines: List<StandbyPreparedLine>,
+        style: AodTextStyleConfig,
+        mainTypeface: Typeface?,
+        secondaryTypeface: Typeface?,
+    ): List<View> {
+        val oldVisuals = pendingOldVisuals ?: IdentityHashMap<View, Float>().also { pendingOldVisuals = it }
+        pendingScrollIndex = null
+        itemViews.forEach { item ->
+            if (item.height > 0 && !oldVisuals.containsKey(item)) {
+                oldVisuals[item] = currentVisualTop(item)
+            }
+        }
+        // 保持存活行的当前实时位置：只取消动画驱动，不重置位移。
+        scrollAnimator?.cancel()
+        scrollAnimator = null
+
+        diff.removedOld.forEach { oldIndex ->
+            val removed = itemViews[oldIndex]
+            val visualTop = currentVisualTop(removed)
+            val widthBefore = removed.width
+            val heightBefore = removed.height
+            val leftBefore = removed.left
+            val alphaBefore = removed.alpha
+            val scaleBefore = removed.scaleX
+            blurController.clear(removed)
+            removed.cancelVisualAnimation()
+            val frozenFrame = if (removed.isInterludeRow) removed.freezeForExit() else null
+            if (!removed.isInterludeRow) removed.unbindWordSync()
+            lyricsColumn.removeView(removed)
+            oldVisuals.remove(removed)
+            pendingInsertedSpecs?.remove(removed)
+            if (removed.isInterludeRow) {
+                val launchGhost = frozenFrame != null &&
+                    frozenFrame.groupAlpha > 4 &&
+                    frozenFrame.groupScale > 0.02f &&
+                    alphaBefore > 0.02f &&
+                    widthBefore > 0 &&
+                    heightBefore > 0 &&
+                    root.isShown
+                if (launchGhost) {
+                    launchInterludeExitGhost(
+                        removed = removed,
+                        frame = requireNotNull(frozenFrame),
+                        left = leftBefore,
+                        visualTop = visualTop,
+                        width = widthBefore,
+                        height = heightBefore,
+                        startAlpha = alphaBefore,
+                        startScale = scaleBefore,
+                    )
+                }
+                logInterludeDiag {
+                    val skipReason = when {
+                        frozenFrame == null -> "frozenFrame=null"
+                        frozenFrame.groupAlpha <= 4 -> "frozenAlpha=${frozenFrame.groupAlpha}"
+                        frozenFrame.groupScale <= 0.02f -> "frozenScale=${frozenFrame.groupScale}"
+                        alphaBefore <= 0.02f -> "viewAlpha=$alphaBefore"
+                        widthBefore <= 0 || heightBefore <= 0 -> "size=${widthBefore}x$heightBefore"
+                        !root.isShown -> "rootNotShown"
+                        else -> "ok"
+                    }
+                    "incrementalExitGhost launched=$launchGhost reason=$skipReason oldIndex=$oldIndex"
+                }
+            }
+        }
+
+        val factory = itemFactory(style, mainTypeface, secondaryTypeface)
+        val newItems = arrayOfNulls<StandbyLyricItemView>(preparedLines.size)
+        diff.kept.forEach { (oldIndex, newIndex) -> newItems[newIndex] = itemViews[oldIndex] }
+        val inserted = ArrayList<View>(diff.insertedNew.size)
+        diff.insertedNew.forEach { newIndex ->
+            val prepared = preparedLines[newIndex]
+            val item = createItemView(factory, prepared).apply {
+                alpha = StandbyAodPolicy.INSERT_START_ALPHA
+                scaleX = StandbyAodPolicy.INSERT_START_SCALE
+                scaleY = StandbyAodPolicy.INSERT_START_SCALE
+            }
+            newItems[newIndex] = item
+            lyricsColumn.addView(item, newIndex, layoutParamsFor(newIndex, factory))
+            inserted += item
+            if (prepared.isInterlude) {
+                logInterludeDiag { "incrementalInsert mode=incremental newIndex=$newIndex activeIndex=$appliedCurrentIndex" }
+            }
+        }
+        itemViews.clear()
+        newItems.forEach { itemViews += requireNotNull(it) }
+        itemViews.forEachIndexed { index, item ->
+            val lp = item.layoutParams as? LinearLayout.LayoutParams ?: return@forEachIndexed
+            val margin = if (index == 0) 0 else factory.itemGapPx
+            if (lp.topMargin != margin) {
+                lp.topMargin = margin
+                item.layoutParams = lp
+            }
+        }
+        return inserted
+    }
+
+    private fun launchInterludeExitGhost(
+        removed: StandbyLyricItemView,
+        frame: InterludeDotsFrame,
+        left: Int,
+        visualTop: Float,
+        width: Int,
+        height: Int,
+        startAlpha: Float,
+        startScale: Float,
+    ) {
+        val mainView = removed.main
+        val textSize = mainView.paint.textSize
+        val dotColor = mainView.currentTextColor
+        val horizontalGravity = mainView.gravity and Gravity.HORIZONTAL_GRAVITY_MASK
+        val layoutWidth = mainView.layout?.width?.toFloat()
+            ?: (mainView.width - mainView.compoundPaddingLeft - mainView.compoundPaddingRight)
+                .coerceAtLeast(0).toFloat()
+        val startXInLayout = resolveInterludeDotsStartX(
+            totalWidth = interludeDotsWidth(textSize),
+            viewWidth = layoutWidth,
+            isAlignedRight = false,
+            centerIfPossible = horizontalGravity == Gravity.CENTER_HORIZONTAL,
+            alignRight = horizontalGravity == Gravity.RIGHT || horizontalGravity == Gravity.END,
+        )
+        val startX = (mainView.left + mainView.compoundPaddingLeft + startXInLayout)
+            .coerceAtLeast(0f)
+        val centerY = (mainView.top + mainView.extendedPaddingTop +
+            (mainView.layout?.height?.div(2f) ?: (mainView.height / 2f)))
+            .takeIf { mainView.height > 0 } ?: (height / 2f)
+        val ghostView = StandbyExitingInterludeView(
+            context = root.context,
+            frame = frame,
+            dotTextSize = textSize,
+            dotColor = dotColor,
+            dotsStartX = startX,
+            dotsCenterY = centerY,
+        ).apply {
+            alpha = startAlpha
+            scaleX = startScale
+            scaleY = startScale
+            pivotX = startX + interludeDotsWidth(textSize) / 2f
+            pivotY = centerY
+            translationX = left.toFloat()
+            translationY = visualTop
+        }
+        lyricsViewport.exitingLayer.addView(
+            ghostView,
+            FrameLayout.LayoutParams(width, height),
+        )
+        val driftPx = StandbyAodPolicy.INTERLUDE_EXIT_GHOST_DRIFT_DP * density
+        val total = StandbyAodPolicy.INTERLUDE_EXIT_GHOST_MS
+        val animator = ValueAnimator.ofFloat(0f, total.toFloat()).apply {
+            duration = total
+            interpolator = LinearInterpolator()
+            addUpdateListener { animation ->
+                if (released) return@addUpdateListener
+                val p = StandbyAodPolicy.interludeExitGhostProgress(animation.animatedValue as Float)
+                ghostView.alpha = StandbyAodPolicy.lerp(startAlpha, 0f, p)
+                val s = StandbyAodPolicy.lerp(startScale, StandbyAodPolicy.INTERLUDE_EXIT_GHOST_END_SCALE, p)
+                ghostView.scaleX = s
+                ghostView.scaleY = s
+                ghostView.translationY = visualTop + driftPx * p
+            }
+        }
+        val ghost = ExitingInterludeGhost(ghostView, animator)
+        animator.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                exitingInterludeGhosts.remove(ghost)
+                (ghostView.parent as? ViewGroup)?.removeView(ghostView)
+            }
+        })
+        exitingInterludeGhosts += ghost
+        acquireDrawWakeLock()
+        animator.start()
+    }
+
+    private fun clearExitingInterludeGhosts() {
+        val snapshot = exitingInterludeGhosts.toList()
+        exitingInterludeGhosts.clear()
+        snapshot.forEach { ghost ->
+            ghost.animator.cancel()
+            (ghost.view.parent as? ViewGroup)?.removeView(ghost.view)
+        }
+    }
+
+    private fun clearPendingStructuralLayoutObserver() {
+        val observer = pendingStructuralObserver
+        val preDraw = pendingStructuralPreDraw
+        pendingStructuralObserver = null
+        pendingStructuralPreDraw = null
+        if (observer != null && preDraw != null && observer.isAlive) {
+            observer.removeOnPreDrawListener(preDraw)
+        }
+    }
+
+    private fun requestStructuralLayout() {
+        lyricsColumn.requestLayout()
+        if (pendingStructuralPreDraw != null) return
+        val observer = lyricsColumn.viewTreeObserver
+        if (!observer.isAlive) return
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (released || !lifetime.allowsUpdates) {
+                    val current = lyricsColumn.viewTreeObserver
+                    if (current.isAlive) current.removeOnPreDrawListener(this)
+                    if (pendingStructuralPreDraw === this) {
+                        pendingStructuralPreDraw = null
+                        pendingStructuralObserver = null
+                    }
+                    return true
+                }
+                if (consumePendingStructural()) {
+                    val current = lyricsColumn.viewTreeObserver
+                    if (current.isAlive) current.removeOnPreDrawListener(this)
+                    if (pendingStructuralPreDraw === this) {
+                        pendingStructuralPreDraw = null
+                        pendingStructuralObserver = null
+                    }
+                } else {
+                    lyricsColumn.requestLayout()
+                }
+                return true
+            }
+        }
+        pendingStructuralObserver = observer
+        pendingStructuralPreDraw = listener
+        observer.addOnPreDrawListener(listener)
+    }
+
+    private fun currentVisualTop(item: View): Float =
+        lyricsColumn.translationY + item.top + item.translationY
 
     private fun bindWordSyncForActiveLine(
         preparedLines: List<StandbyPreparedLine>,
@@ -432,8 +1743,8 @@ internal class StandbyOverlay(
         playing: Boolean,
     ) {
         val keepAlive = {
-            if (!released && lifetime.allowsUpdates) {
-                drawWakeLock.acquire(NotificationMediaAodLyricHooker.DRAW_WAKE_LOCK_TIMEOUT_MS)
+            if (!released && !isExiting && lifetime.allowsUpdates) {
+                acquireDrawWakeLock()
             }
         }
         val standbyStyle = style.copy(wordSyncEffect = true, interludeDots = true)
@@ -462,16 +1773,22 @@ internal class StandbyOverlay(
         }
     }
 
-    private fun updateItemVisuals(activeIndex: Int, style: AodTextStyleConfig, animate: Boolean) {
+    private fun updateItemVisuals(
+        activeIndex: Int,
+        style: AodTextStyleConfig,
+        animate: Boolean,
+        insertedViews: List<View> = emptyList(),
+    ) {
         val wakeLockForBlur = {
-            if (!released && lifetime.allowsUpdates && root.isShown) {
-                drawWakeLock.acquire(NotificationMediaAodLyricHooker.DRAW_WAKE_LOCK_TIMEOUT_MS)
+            if (!released && !isExiting && lifetime.allowsUpdates && root.isShown) {
+                acquireDrawWakeLock()
             }
         }
         val animateBlur = animate && style.standbyBlurAnimation
         itemViews.forEachIndexed { index, item ->
             val distance = StandbyAodPolicy.lineDistance(index = index, currentIndex = activeIndex)
             val targetAlpha = StandbyAodPolicy.alphaForDistance(distance)
+            val targetScale = StandbyAodPolicy.scaleForDistance(distance)
             val targetRadiusPx = StandbyAodPolicy.blurRadiusPx(
                 distance = distance,
                 style = style,
@@ -486,14 +1803,60 @@ internal class StandbyOverlay(
                 onAnimationStartWakeLock = wakeLockForBlur,
             )
             if (animate && root.isShown) {
-                item.animate().cancel()
-                item.animate()
-                    .alpha(targetAlpha)
-                    .setDuration(StandbyAodPolicy.VISUAL_TRANSITION_DURATION_MS)
-                    .start()
+                val inserting = insertedViews.any { it === item } ||
+                    pendingInsertedSpecs?.containsKey(item) == true
+                if (inserting) {
+                    // 新插入动态行尚未布局，延后到布局完成由 `startWave` 统一以真实圆点中心和 drawWakeLock 驱动。
+                    item.cancelVisualAnimation()
+                    item.setVisualAlpha(StandbyAodPolicy.INSERT_START_ALPHA)
+                    item.scaleX = StandbyAodPolicy.INSERT_START_SCALE
+                    item.scaleY = StandbyAodPolicy.INSERT_START_SCALE
+                    val specs = pendingInsertedSpecs
+                        ?: IdentityHashMap<View, InsertedItemSpec>().also { pendingInsertedSpecs = it }
+                    specs[item] = InsertedItemSpec(targetAlpha = targetAlpha, targetScale = targetScale)
+                    if (item.isInterludeRow) {
+                        logInterludeDiag { "protectInsertedSpec index=$index targetAlpha=$targetAlpha" }
+                    }
+                } else {
+                    val scaleAtTarget = abs(item.scaleX - targetScale) < 0.001f &&
+                        abs(item.scaleY - targetScale) < 0.001f
+                    // 刚切入当前句且已绑定逐字进度：未唱部分本身即为 DIM_ALPHA_FACTOR(0.4)，直接将容器升至 1.0，
+                    // 避免容器动画途中与逐字未唱亮度二次相乘（0.4 × 0.4 = 0.16）导致切句瞬间发暗闪一下。
+                    val snapActiveWordSync = distance == 0 && item.main.hasWordSync && scaleAtTarget
+                    val alreadyAtTarget = abs(item.alpha - targetAlpha) < 0.001f && scaleAtTarget
+                    if (alreadyAtTarget || snapActiveWordSync) {
+                        if (item.animatingVisual || !alreadyAtTarget) {
+                            item.cancelVisualAnimation()
+                            item.setVisualAlpha(targetAlpha)
+                            item.scaleX = targetScale
+                            item.scaleY = targetScale
+                        } else {
+                            item.syncSecondaryRowAlpha(targetAlpha)
+                        }
+                    } else {
+                        item.cancelVisualAnimation()
+                        item.animatingVisual = true
+                        visualAnimatorStartsForTest++
+                        item.animate()
+                            .alpha(targetAlpha)
+                            .scaleX(targetScale)
+                            .scaleY(targetScale)
+                            .setDuration(StandbyAodPolicy.VISUAL_TRANSITION_DURATION_MS)
+                            .setInterpolator(SCROLL_INTERPOLATOR)
+                            .setUpdateListener { item.syncSecondaryRowAlpha(item.alpha) }
+                            .withEndAction {
+                                item.animatingVisual = false
+                                item.animate().setUpdateListener(null)
+                                item.syncSecondaryRowAlpha(item.alpha)
+                            }
+                            .start()
+                    }
+                }
             } else {
-                item.animate().cancel()
-                item.alpha = targetAlpha
+                item.cancelVisualAnimation()
+                item.setVisualAlpha(targetAlpha)
+                item.scaleX = targetScale
+                item.scaleY = targetScale
             }
         }
     }
@@ -503,7 +1866,25 @@ internal class StandbyOverlay(
         lyricsViewport.updateTopFadeForTranslation(translationY)
     }
 
+    private fun resetItemTranslations() {
+        itemViews.forEach { it.translationY = 0f }
+    }
+
     private fun scrollToActiveLine(activeIndex: Int, animate: Boolean) {
+        startWave(activeIndex = activeIndex, oldVisuals = null, insertedSpecs = null, animate = animate)
+    }
+
+    /**
+     * 统一波浪滚动：单个 [ValueAnimator] 驱动 [lyricsColumn] 与各行错峰位移，以及新插入动态行的
+     * 圆点中心淡入绽放。每行实时视觉 Y = `列平移 + top + 行平移`；起点取当前实时视觉位置（打断时无缝继承，
+     * 增量插删时存活行取变更前记录的视觉位置，新插入曲中间奏取前句与后句空隙中点避免叠字）。
+     */
+    private fun startWave(
+        activeIndex: Int,
+        oldVisuals: Map<View, Float>?,
+        insertedSpecs: Map<View, InsertedItemSpec>?,
+        animate: Boolean,
+    ) {
         val targetItem = if (activeIndex >= 0) {
             itemViews.getOrNull(activeIndex)
         } else {
@@ -512,6 +1893,7 @@ internal class StandbyOverlay(
         if (targetItem == null) {
             scrollAnimator?.cancel()
             scrollAnimator = null
+            resetItemTranslations()
             setLyricsTranslationY(0f)
             return
         }
@@ -526,60 +1908,207 @@ internal class StandbyOverlay(
             itemHeight = targetItem.height,
             viewportHeight = viewportHeight,
         )
-        if (!animate || !root.isShown) {
+        val startColumnY = lyricsColumn.translationY
+        val items = itemViews.toList()
+        val count = items.size
+        val startVisual = FloatArray(count)
+        val endVisual = FloatArray(count)
+        items.forEachIndexed { index, item ->
+            endVisual[index] = targetY + item.top
+            startVisual[index] = if (oldVisuals != null) {
+                val surviving = oldVisuals[item]
+                if (surviving != null) {
+                    surviving
+                } else {
+                    val prevBottom = if (index > 0) {
+                        val prev = items[index - 1]
+                        oldVisuals[prev]?.plus(prev.height)
+                    } else {
+                        null
+                    }
+                    val nextTop = if (index + 1 < count) oldVisuals[items[index + 1]] else null
+                    val raw = StandbyAodPolicy.computeInsertedStartVisualY(
+                        itemHeight = item.height,
+                        startColumnY = startColumnY,
+                        itemTop = item.top,
+                        prevBottomVisual = prevBottom,
+                        nextTopVisual = nextTop,
+                    )
+                    if (prevBottom != null) maxOf(prevBottom, raw) else raw
+                }
+            } else {
+                startColumnY + item.top + item.translationY
+            }
+        }
+        val activeInserts = insertedSpecs
+            ?.filterKeys { view -> items.any { it === view } }
+            .orEmpty()
+        val moves = abs(startColumnY - targetY) >= 0.5f ||
+            (0 until count).any { abs(startVisual[it] - endVisual[it]) >= 0.5f }
+        if (!animate || !root.isShown || (!moves && activeInserts.isEmpty())) {
             scrollAnimator?.cancel()
             scrollAnimator = null
+            resetItemTranslations()
             setLyricsTranslationY(targetY)
+            activeInserts.forEach { (view, spec) ->
+                (view as? StandbyLyricItemView)?.setVisualAlpha(spec.targetAlpha) ?: run {
+                    view.alpha = spec.targetAlpha
+                }
+                view.scaleX = spec.targetScale
+                view.scaleY = spec.targetScale
+            }
             return
         }
-        val startY = lyricsColumn.translationY
-        if (abs(startY - targetY) < 0.5f) {
-            setLyricsTranslationY(targetY)
-            return
+        val activeRef = activeIndex.coerceIn(0, count - 1)
+        val insertedAtTopPushingDown = activeIndex == 0 &&
+            count > 1 &&
+            activeInserts.containsKey(items[0]) &&
+            endVisual[1] > startVisual[1] + 0.5f
+        val scrollingDown = if (insertedAtTopPushingDown) {
+            false
+        } else {
+            StandbyAodPolicy.isScrollingDown(startVisual[activeRef], endVisual[activeRef])
         }
-        scrollAnimator?.cancel()
-        scrollAnimator = ValueAnimator.ofFloat(startY, targetY).apply {
-            duration = StandbyAodPolicy.SCROLL_DURATION_MS
-            interpolator = SCROLL_INTERPOLATOR
-            addUpdateListener { animation ->
-                if (!released && lifetime.allowsUpdates) {
-                    setLyricsTranslationY(animation.animatedValue as Float)
+        val orders = IntArray(count) { idx ->
+            if (insertedAtTopPushingDown) {
+                // 前奏插在顶部：先让首句无延迟向下让出空间，后续行依次错峰跟进。
+                if (idx == 0) 0 else (idx - 1).coerceAtMost(StandbyAodPolicy.WAVE_WINDOW_AFTER)
+            } else {
+                StandbyAodPolicy.waveStaggerOrder(idx, activeIndex, scrollingDown)
+            }
+        }
+        // 仅记录错峰序号非 0 或存在 FLIP/打断残差的活动行下标，屏幕外行每帧零触碰。
+        val activeWaveIndicesList = ArrayList<Int>(count)
+        for (index in 0 until count) {
+            val hasResidual = abs(startVisual[index] - (startColumnY + items[index].top)) >= 0.01f
+            if (orders[index] != 0 || hasResidual) {
+                activeWaveIndicesList.add(index)
+            } else if (items[index].translationY != 0f) {
+                items[index].translationY = 0f
+            }
+        }
+        val activeWaveIndices = activeWaveIndicesList.toIntArray()
+        val waveTotal = if (moves) StandbyAodPolicy.waveTotalDurationMs(orders.maxOrNull() ?: 0) else 0L
+        val insertTotal = if (activeInserts.isNotEmpty()) StandbyAodPolicy.INSERT_TOTAL_DURATION_MS else 0L
+        val total = maxOf(waveTotal, insertTotal)
+
+        fun applyFrame(elapsed: Float) {
+            if (moves) {
+                val columnY = StandbyAodPolicy.waveInterpolate(startColumnY, targetY, elapsed, order = 0)
+                setLyricsTranslationY(columnY)
+                for (index in activeWaveIndices) {
+                    val item = items[index]
+                    val visual = StandbyAodPolicy.waveInterpolate(
+                        startVisual[index],
+                        endVisual[index],
+                        elapsed,
+                        orders[index],
+                    )
+                    item.translationY = visual - columnY - item.top
                 }
             }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationStart(animation: Animator) {
-                    if (!released && lifetime.allowsUpdates && root.isShown) {
-                        drawWakeLock.acquire(NotificationMediaAodLyricHooker.DRAW_WAKE_LOCK_TIMEOUT_MS)
-                    }
+            activeInserts.forEach { (view, spec) ->
+                val a = StandbyAodPolicy.insertAlpha(elapsed, spec.targetAlpha)
+                (view as? StandbyLyricItemView)?.setVisualAlpha(a) ?: run {
+                    view.alpha = a
                 }
-
-                override fun onAnimationEnd(animation: Animator) {
-                    if (scrollAnimator === animation) {
-                        scrollAnimator = null
-                    }
-                }
-            })
-            start()
+                val s = StandbyAodPolicy.insertScale(elapsed, spec.targetScale)
+                view.scaleX = s
+                view.scaleY = s
+            }
         }
+
+        scrollAnimator?.cancel()
+        scrollAnimator = null
+        applyFrame(0f)
+        val blurRows = blurController.activeAnimationCount
+        val animatedRows = activeWaveIndices.size + activeInserts.size
+        var frames = 0
+        val startUptimeMs = SystemClock.uptimeMillis()
+        var lastFrameUptimeMs = startUptimeMs
+        var maxGapMs = 0L
+        val animator = ValueAnimator.ofFloat(0f, total.toFloat())
+        animator.duration = total
+        animator.interpolator = LinearInterpolator()
+        animator.addUpdateListener { animation ->
+            if (!released && lifetime.allowsUpdates) {
+                if (BuildConfig.DEBUG) {
+                    val now = SystemClock.uptimeMillis()
+                    frames++
+                    if (lastFrameUptimeMs > 0L) {
+                        val gap = now - lastFrameUptimeMs
+                        if (gap > maxGapMs) maxGapMs = gap
+                    }
+                    lastFrameUptimeMs = now
+                }
+                applyFrame(animation.animatedValue as Float)
+            }
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var canceled = false
+
+            override fun onAnimationStart(animation: Animator) {
+                if (!released && !isExiting && lifetime.allowsUpdates && root.isShown) {
+                    acquireDrawWakeLock()
+                }
+            }
+
+            override fun onAnimationCancel(animation: Animator) {
+                canceled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                if (scrollAnimator === animation) {
+                    scrollAnimator = null
+                }
+                if (BuildConfig.DEBUG) {
+                    val elapsed = (SystemClock.uptimeMillis() - startUptimeMs).coerceAtLeast(0L)
+                    HookLogger.i(
+                        "StandbyScrollPerf",
+                        "canceled=$canceled frames=$frames elapsedMs=$elapsed maxGapMs=$maxGapMs " +
+                            "animatedRows=$animatedRows blurRows=$blurRows",
+                    )
+                }
+                if (!canceled && !released && lifetime.allowsUpdates) {
+                    resetItemTranslations()
+                    setLyricsTranslationY(targetY)
+                    activeInserts.forEach { (view, spec) ->
+                        (view as? StandbyLyricItemView)?.setVisualAlpha(spec.targetAlpha) ?: run {
+                            view.alpha = spec.targetAlpha
+                        }
+                        view.scaleX = spec.targetScale
+                        view.scaleY = spec.targetScale
+                    }
+                }
+            }
+        })
+        scrollAnimator = animator
+        animator.start()
     }
 
     private fun syncKeepAlive(playing: Boolean, needsStaticFrame: Boolean) {
         mainHandler.removeCallbacks(keepAliveRunnable)
-        if (released || !lifetime.allowsUpdates || !root.isShown) {
+        if (released || isExiting || !lifetime.allowsUpdates || !root.isShown) {
             releaseWakeLockIfHeld()
             return
         }
         if (playing) {
-            drawWakeLock.acquire(NotificationMediaAodLyricHooker.DRAW_WAKE_LOCK_TIMEOUT_MS)
+            acquireDrawWakeLock()
             mainHandler.postDelayed(keepAliveRunnable, KEEP_ALIVE_INTERVAL_MS)
-        } else if (needsStaticFrame) {
-            drawWakeLock.acquire(NotificationMediaAodLyricHooker.DRAW_WAKE_LOCK_TIMEOUT_MS)
+        } else if (needsStaticFrame ||
+            enterAnimator != null ||
+            scrollAnimator != null ||
+            coverFadeAnimator != null ||
+            exitingInterludeGhosts.isNotEmpty()
+        ) {
+            acquireDrawWakeLock()
         } else {
             releaseWakeLockIfHeld()
         }
     }
 
     private fun releaseWakeLockIfHeld() {
+        lastWakeLockAcquireMs = 0L
         runCatching {
             if (drawWakeLock.isHeld) drawWakeLock.release()
         }
@@ -614,10 +2143,67 @@ internal class StandbyOverlay(
 
     companion object {
         private const val KEEP_ALIVE_INTERVAL_MS = 500L
+        private const val WAKE_LOCK_REACQUIRE_MIN_INTERVAL_MS = 150L
+        private const val MIN_REVERSAL_DURATION_MS = 120L
+        private const val ENTER_PREDRAW_FALLBACK_MS = 120L
+        private const val LOW_RES_UPGRADE_THRESHOLD_PX = 512
         private const val HEADER_TOP_ALIGNED_TAG = "standby_title_top_aligned"
         private const val TITLE_CAP_SAMPLE = "H国"
+
+        private inline fun logInterludeDiag(message: () -> String) {
+            if (BuildConfig.DEBUG) HookLogger.i("StandbyOverlay", "[StandbyInterludeDiag] ${message()}")
+        }
         private val SCROLL_INTERPOLATOR = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+        private val ENTER_MORPH_INTERPOLATOR = PathInterpolator(0.38f, 0f, 0.20f, 1f)
+        private val EXIT_MORPH_INTERPOLATOR = PathInterpolator(0.32f, 0.0f, 0.42f, 1.0f)
     }
+}
+
+/** 1 槽位最近曲目缓存：缓存当前曲目的缩放封面副本与已准备好的流光纹理，`releaseAll()` 时清理。 */
+internal object StandbyArtworkCache {
+    internal class Hit(val cover: Bitmap, val flow: MediaFlowArtwork)
+
+    private class Entry(val token: String, val cover: Bitmap, val flow: MediaFlowArtwork)
+
+    private var entry: Entry? = null
+
+    @Synchronized
+    fun put(token: String, cover: Bitmap, flow: MediaFlowArtwork): Boolean {
+        if (cover.isRecycled || cover.width <= 0 || cover.height <= 0) return false
+        val existing = entry
+        if (existing != null && existing.token == token && !existing.cover.isRecycled) {
+            val existingMin = minOf(existing.cover.width, existing.cover.height)
+            val existingArea = existing.cover.width.toLong() * existing.cover.height.toLong()
+            val newMin = minOf(cover.width, cover.height)
+            val newArea = cover.width.toLong() * cover.height.toLong()
+            if (newMin < existingMin || (newMin == existingMin && newArea <= existingArea)) {
+                if (cover !== existing.cover) cover.recycle()
+                return false
+            }
+        }
+        existing?.cover?.let { if (it !== cover && !it.isRecycled) it.recycle() }
+        entry = Entry(token, cover, flow)
+        return true
+    }
+
+    /** 命中时返回封面独立副本（调用方拥有并负责回收）。 */
+    @Synchronized
+    fun obtain(token: String): Hit? {
+        val current = entry ?: return null
+        if (current.token != token || current.cover.isRecycled) return null
+        val copy = runCatching { current.cover.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+            ?: return null
+        return Hit(copy, current.flow)
+    }
+
+    @Synchronized
+    fun clear() {
+        entry?.cover?.let { if (!it.isRecycled) it.recycle() }
+        entry = null
+    }
+
+    @Synchronized
+    fun hasEntry(): Boolean = entry != null
 }
 
 internal interface StandbyHyperOsBlurBackend {
@@ -632,6 +2218,8 @@ internal class ReflectionStandbyHyperOsBlurBackend : StandbyHyperOsBlurBackend {
     )
 
     private val methodCache = ConcurrentHashMap<Class<*>, Methods>()
+    private val configuredTypeViews = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
+    private val emptyParams = ArrayList<Any>(0)
 
     private fun resolveMethods(view: View): Methods = methodCache.getOrPut(view.javaClass) {
         fun findPublicMethod(name: String, vararg parameterTypes: Class<*>): Method? =
@@ -657,8 +2245,11 @@ internal class ReflectionStandbyHyperOsBlurBackend : StandbyHyperOsBlurBackend {
         val methods = resolveMethods(view)
         val setSelfBlur = methods.setSelfBlur ?: return false
         return runCatching {
-            methods.setSelfBlurType?.invoke(view, StandbyAodPolicy.HYPER_OS_SELF_BLUR_TYPE)
-            setSelfBlur.invoke(view, radiusPx.coerceAtLeast(0), ArrayList<Any>())
+            if (configuredTypeViews.add(view)) {
+                methods.setSelfBlurType?.invoke(view, StandbyAodPolicy.HYPER_OS_SELF_BLUR_TYPE)
+            }
+            if (emptyParams.isNotEmpty()) emptyParams.clear()
+            setSelfBlur.invoke(view, radiusPx.coerceAtLeast(0), emptyParams)
             true
         }.getOrDefault(false)
     }
@@ -667,7 +2258,8 @@ internal class ReflectionStandbyHyperOsBlurBackend : StandbyHyperOsBlurBackend {
         val methods = resolveMethods(view)
         val setSelfBlur = methods.setSelfBlur ?: return
         runCatching {
-            setSelfBlur.invoke(view, 0, ArrayList<Any>())
+            if (emptyParams.isNotEmpty()) emptyParams.clear()
+            setSelfBlur.invoke(view, 0, emptyParams)
         }
     }
 }
@@ -680,11 +2272,32 @@ internal class StandbyBlurController(
         var mode: Int? = null,
         var currentRadius: Float = 0f,
         var targetRadius: Float = 0f,
-        var animator: ValueAnimator? = null,
+        var animStartRadius: Float = 0f,
+        var animTargetRadius: Float = 0f,
+        var animStartTimeMs: Long = 0L,
+        var animating: Boolean = false,
         var hyperOsBlurred: Boolean = false,
+        var appliedNativeHalfPx: Int = -1,
+        var appliedAdvancedPx: Int = -1,
+        var effectsCleared: Boolean = false,
+    )
+
+    private class ActiveBlurEntry(
+        val viewRef: WeakReference<View>,
+        val state: ItemState,
     )
 
     private val states = IdentityHashMap<View, ItemState>()
+    private val activeAnimations = IdentityHashMap<View, ActiveBlurEntry>()
+    private var sharedAnimator: ValueAnimator? = null
+    private var sharedWakeLockCallback: (() -> Unit)? = null
+    private val interpolator = AccelerateDecelerateInterpolator()
+
+    internal val activeAnimationCount: Int get() = activeAnimations.size
+    internal var animatorCreationsForTest: Int = 0
+        private set
+    internal val hasActiveSharedAnimatorForTest: Boolean
+        get() = sharedAnimator?.isRunning == true
 
     fun apply(
         view: View,
@@ -701,7 +2314,7 @@ internal class StandbyBlurController(
         }
         val state = states.getOrPut(view) { ItemState() }
         if (state.mode != null && state.mode != normalizedMode) {
-            cancelAnimator(state)
+            cancelItemAnimation(view, state)
             clearEffects(view, state)
             state.currentRadius = 0f
             state.targetRadius = 0f
@@ -709,58 +2322,34 @@ internal class StandbyBlurController(
         state.mode = normalizedMode
         val boundedTarget = targetRadiusPx.coerceAtLeast(0).toFloat()
         if (!animate || !isShown) {
-            cancelAnimator(state)
+            cancelItemAnimation(view, state)
             state.currentRadius = boundedTarget
             state.targetRadius = boundedTarget
             applyRadius(view, state, normalizedMode, boundedTarget)
             return
         }
-        if (state.animator != null && state.targetRadius == boundedTarget) {
+        if (state.animating && state.targetRadius == boundedTarget) {
             return
         }
-        cancelAnimator(state)
         val startRadius = state.currentRadius.coerceAtLeast(0f)
         state.targetRadius = boundedTarget
         if (startRadius == boundedTarget) {
+            cancelItemAnimation(view, state)
             applyRadius(view, state, normalizedMode, boundedTarget)
             return
         }
-        val viewRef = WeakReference(view)
-        val animator = ValueAnimator.ofFloat(startRadius, boundedTarget).apply {
-            duration = StandbyAodPolicy.BLUR_ANIMATION_DURATION_MS
-            addUpdateListener { animation ->
-                if (state.animator !== animation) return@addUpdateListener
-                val targetView = viewRef.get() ?: return@addUpdateListener
-                val animatedRadius = animation.animatedValue as? Float ?: return@addUpdateListener
-                state.currentRadius = animatedRadius
-                applyRadius(targetView, state, normalizedMode, animatedRadius)
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationStart(animation: Animator) {
-                    if (state.animator === animation) {
-                        onAnimationStartWakeLock()
-                    }
-                }
-
-                override fun onAnimationEnd(animation: Animator) {
-                    if (state.animator !== animation) return
-                    state.animator = null
-                    state.currentRadius = boundedTarget
-                    state.targetRadius = boundedTarget
-                    viewRef.get()?.let { targetView ->
-                        applyRadius(targetView, state, normalizedMode, boundedTarget)
-                    }
-                }
-            })
-        }
-        state.animator = animator
-        animator.start()
+        state.animStartRadius = startRadius
+        state.animTargetRadius = boundedTarget
+        state.animStartTimeMs = SystemClock.uptimeMillis()
+        state.animating = true
+        activeAnimations[view] = ActiveBlurEntry(WeakReference(view), state)
+        ensureSharedAnimator(onAnimationStartWakeLock)
     }
 
     fun clear(view: View) {
         val state = states.remove(view)
         if (state != null) {
-            cancelAnimator(state)
+            cancelItemAnimation(view, state)
             state.mode = null
             state.currentRadius = 0f
             state.targetRadius = 0f
@@ -770,7 +2359,15 @@ internal class StandbyBlurController(
         }
     }
 
+    /** 取消所有进行中的模糊过渡动画（保留当前半径），用于退场期间停止动画循环。 */
+    fun cancelAnimators() {
+        activeAnimations.values.forEach { it.state.animating = false }
+        activeAnimations.clear()
+        stopSharedAnimator()
+    }
+
     fun clearAll(views: Iterable<View>) {
+        cancelAnimators()
         views.forEach(::clear)
         if (states.isNotEmpty()) {
             states.keys.toList().forEach(::clear)
@@ -778,16 +2375,83 @@ internal class StandbyBlurController(
         }
     }
 
-    private fun cancelAnimator(state: ItemState) {
-        val animator = state.animator ?: return
-        state.animator = null
+    private fun cancelItemAnimation(view: View, state: ItemState) {
+        state.animating = false
+        if (activeAnimations.remove(view) != null && activeAnimations.isEmpty()) {
+            stopSharedAnimator()
+        }
+    }
+
+    private fun ensureSharedAnimator(onAnimationStartWakeLock: () -> Unit) {
+        sharedWakeLockCallback = onAnimationStartWakeLock
+        if (sharedAnimator != null) return
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1000L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener { animation ->
+                if (sharedAnimator !== animation) return@addUpdateListener
+                stepSharedAnimations()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationStart(animation: Animator) {
+                    if (sharedAnimator === animation) {
+                        sharedWakeLockCallback?.invoke()
+                    }
+                }
+            })
+        }
+        animatorCreationsForTest++
+        sharedAnimator = animator
+        animator.start()
+    }
+
+    private fun stepSharedAnimations() {
+        val now = SystemClock.uptimeMillis()
+        val duration = StandbyAodPolicy.BLUR_ANIMATION_DURATION_MS.coerceAtLeast(1L).toFloat()
+        val iterator = activeAnimations.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next().value
+            val targetView = entry.viewRef.get()
+            val state = entry.state
+            val mode = state.mode
+            if (targetView == null || !state.animating || mode == null) {
+                state.animating = false
+                iterator.remove()
+                continue
+            }
+            val elapsed = (now - state.animStartTimeMs).coerceAtLeast(0L)
+            val rawFraction = (elapsed / duration).coerceIn(0f, 1f)
+            val radius = if (rawFraction >= 1f) {
+                state.animTargetRadius
+            } else {
+                val eased = interpolator.getInterpolation(rawFraction)
+                state.animStartRadius + (state.animTargetRadius - state.animStartRadius) * eased
+            }
+            state.currentRadius = radius
+            applyRadius(targetView, state, mode, radius)
+            if (rawFraction >= 1f) {
+                state.animating = false
+                state.currentRadius = state.animTargetRadius
+                state.targetRadius = state.animTargetRadius
+                iterator.remove()
+            }
+        }
+        if (activeAnimations.isEmpty()) {
+            stopSharedAnimator()
+        }
+    }
+
+    private fun stopSharedAnimator() {
+        val animator = sharedAnimator ?: return
+        sharedAnimator = null
         animator.cancel()
     }
 
     private fun applyRadius(view: View, state: ItemState, mode: Int, radiusPx: Float) {
         val bounded = radiusPx.coerceAtLeast(0f)
         if (bounded <= 0f) {
-            clearEffects(view, state)
+            if (!state.effectsCleared) clearEffects(view, state)
             return
         }
         when (mode) {
@@ -795,33 +2459,54 @@ internal class StandbyBlurController(
                 if (state.hyperOsBlurred) {
                     backend.clear(view)
                     state.hyperOsBlurred = false
+                    state.appliedAdvancedPx = -1
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    if (bounded <= 0.1f) {
-                        runCatching { view.setRenderEffect(null) }
-                        nativeBlurObserver?.invoke(view, null)
-                    } else {
+                if (bounded <= 0.1f) {
+                    if (!state.effectsCleared) clearEffects(view, state)
+                } else {
+                    val halfPxUnits = (bounded * 2f).roundToInt().coerceAtLeast(1)
+                    if (state.appliedNativeHalfPx == halfPxUnits && !state.effectsCleared) {
+                        return
+                    }
+                    val quantized = halfPxUnits * 0.5f
+                    state.appliedNativeHalfPx = halfPxUnits
+                    state.effectsCleared = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         runCatching {
                             view.setRenderEffect(
-                                RenderEffect.createBlurEffect(bounded, bounded, Shader.TileMode.DECAL)
+                                RenderEffect.createBlurEffect(quantized, quantized, Shader.TileMode.DECAL)
                             )
                         }
-                        nativeBlurObserver?.invoke(view, bounded)
                     }
+                    nativeBlurObserver?.invoke(view, quantized)
                 }
             }
             AppleLyricsBlurPolicy.ADVANCED_MATERIAL -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    runCatching { view.setRenderEffect(null) }
+                val roundedPx = bounded.roundToInt()
+                if (roundedPx <= 0) {
+                    if (!state.effectsCleared) clearEffects(view, state)
+                    return
                 }
-                val applied = backend.apply(view, bounded.roundToInt())
+                if (state.hyperOsBlurred && state.appliedAdvancedPx == roundedPx) {
+                    return
+                }
+                if (state.appliedNativeHalfPx >= 0) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        runCatching { view.setRenderEffect(null) }
+                    }
+                    nativeBlurObserver?.invoke(view, null)
+                    state.appliedNativeHalfPx = -1
+                }
+                val applied = backend.apply(view, roundedPx)
                 if (applied) {
                     state.hyperOsBlurred = true
+                    state.appliedAdvancedPx = roundedPx
+                    state.effectsCleared = false
                 } else {
                     clearEffects(view, state)
                 }
             }
-            else -> clearEffects(view, state)
+            else -> if (!state.effectsCleared) clearEffects(view, state)
         }
     }
 
@@ -834,26 +2519,237 @@ internal class StandbyBlurController(
             backend.clear(view)
             state.hyperOsBlurred = false
         }
+        state.appliedNativeHalfPx = -1
+        state.appliedAdvancedPx = -1
+        state.effectsCleared = true
     }
 }
 
-internal class StandbyRootView(context: Context) : FrameLayout(context) {
+internal class StandbyMorphFrame(context: Context) : FrameLayout(context) {
     val landscapeCanvas = FrameLayout(context).apply {
         clipChildren = true
         clipToPadding = true
     }
+
+    private var clipRect: StandbyRect? = null
+    private var clipCornerRadiusPx: Float = 0f
+
+    internal val currentClipRectForTest: StandbyRect? get() = clipRect
+    internal val currentCornerRadiusPxForTest: Float get() = clipCornerRadiusPx
+
+    init {
+        clipChildren = false
+        clipToPadding = false
+        isClickable = false
+        isFocusable = false
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val rect = clipRect
+                if (rect != null && rect.isValid) {
+                    val l = rect.left.roundToInt().coerceIn(0, view.width)
+                    val t = rect.top.roundToInt().coerceIn(0, view.height)
+                    val r = rect.right.roundToInt().coerceIn(l + 1, maxOf(l + 1, view.width))
+                    val b = rect.bottom.roundToInt().coerceIn(t + 1, maxOf(t + 1, view.height))
+                    outline.setRoundRect(l, t, r, b, clipCornerRadiusPx.coerceAtLeast(0f))
+                } else {
+                    outline.setRect(0, 0, view.width, view.height)
+                }
+            }
+        }
+        addView(landscapeCanvas, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun updateMorphClip(rect: StandbyRect?, cornerRadiusPx: Float) {
+        val normalizedRadius = cornerRadiusPx.coerceAtLeast(0f)
+        val shouldClip = rect != null && rect.isValid
+        if (clipRect == rect && clipCornerRadiusPx == normalizedRadius && clipToOutline == shouldClip) {
+            return
+        }
+        clipRect = if (shouldClip) rect else null
+        clipCornerRadiusPx = if (shouldClip) normalizedRadius else 0f
+        clipToOutline = shouldClip
+        invalidateOutline()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
+        landscapeCanvas.measure(
+            MeasureSpec.makeMeasureSpec(geometry.canvasWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(geometry.canvasHeight, MeasureSpec.EXACTLY),
+        )
+        setMeasuredDimension(width, height)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val width = (right - left).coerceAtLeast(1)
+        val height = (bottom - top).coerceAtLeast(1)
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
+        val childLeft = (width - geometry.canvasWidth) / 2
+        val childTop = (height - geometry.canvasHeight) / 2
+        landscapeCanvas.layout(
+            childLeft,
+            childTop,
+            childLeft + geometry.canvasWidth,
+            childTop + geometry.canvasHeight,
+        )
+        landscapeCanvas.pivotX = geometry.pivotX
+        landscapeCanvas.pivotY = geometry.pivotY
+        landscapeCanvas.rotation = geometry.rotationDegrees
+        pivotX = width / 2f
+        pivotY = height / 2f
+        if (clipToOutline) invalidateOutline()
+    }
+}
+
+internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
+    private var cutoutInsets = StandbyLandscapeCutoutInsets(0, 0, 0, 0)
+    private var coverCard: View? = null
+    private var density: Float = context.resources.displayMetrics.density
+    private var lastMetrics: StandbyLayoutMetrics? = null
+
+    init {
+        clipChildren = false
+        clipToPadding = false
+        isClickable = false
+        isFocusable = false
+    }
+
+    fun attachCoverCard(card: View, density: Float) {
+        this.density = density
+        if (coverCard !== card) {
+            coverCard?.let(::removeView)
+            coverCard = card
+            addView(card, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    fun updateCutoutInsets(insets: StandbyLandscapeCutoutInsets) {
+        if (cutoutInsets == insets) return
+        cutoutInsets = insets
+        requestLayout()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
+        val card = coverCard
+        if (card != null) {
+            val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+                canvasWidth = width.toFloat(),
+                canvasHeight = height.toFloat(),
+                cutoutLeft = cutoutInsets.left.toFloat(),
+                cutoutRight = cutoutInsets.right.toFloat(),
+                density = density,
+            )
+            lastMetrics = metrics
+            val coverSidePx = metrics.coverSide.roundToInt().coerceAtLeast(1)
+            card.measure(
+                MeasureSpec.makeMeasureSpec(coverSidePx, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(coverSidePx, MeasureSpec.EXACTLY),
+            )
+        }
+        setMeasuredDimension(width, height)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val card = coverCard ?: return
+        val width = (r - l).coerceAtLeast(1)
+        val height = (b - t).coerceAtLeast(1)
+        val metrics = lastMetrics ?: StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = width.toFloat(),
+            canvasHeight = height.toFloat(),
+            cutoutLeft = cutoutInsets.left.toFloat(),
+            cutoutRight = cutoutInsets.right.toFloat(),
+            density = density,
+        )
+        val coverLeft = metrics.coverLeft.roundToInt()
+        val coverTop = metrics.coverTop.roundToInt()
+        val coverSidePx = metrics.coverSide.roundToInt().coerceAtLeast(1)
+        card.layout(coverLeft, coverTop, coverLeft + coverSidePx, coverTop + coverSidePx)
+    }
+}
+
+/**
+ * 独立顶层无裁剪 Hero Cover 图层：位于 `morphFrame` 之上，不受 `morphFrame.alpha` 与
+ * `morphFrame.clipToOutline` 约束，内部通过与 `landscapeCanvas` 完全同源的几何与挖孔度量定位封面。
+ */
+internal class StandbyHeroCoverLayer(context: Context) : FrameLayout(context) {
+    val heroCanvas = StandbyHeroCanvas(context)
+
+    init {
+        clipChildren = false
+        clipToPadding = false
+        isClickable = false
+        isFocusable = false
+        addView(heroCanvas, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun attachCoverCard(card: View, density: Float) {
+        heroCanvas.attachCoverCard(card, density)
+    }
+
+    fun updateCutoutInsets(insets: StandbyLandscapeCutoutInsets) {
+        heroCanvas.updateCutoutInsets(insets)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
+        heroCanvas.measure(
+            MeasureSpec.makeMeasureSpec(geometry.canvasWidth, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(geometry.canvasHeight, MeasureSpec.EXACTLY),
+        )
+        setMeasuredDimension(width, height)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val width = (right - left).coerceAtLeast(1)
+        val height = (bottom - top).coerceAtLeast(1)
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
+        val childLeft = (width - geometry.canvasWidth) / 2
+        val childTop = (height - geometry.canvasHeight) / 2
+        heroCanvas.layout(
+            childLeft,
+            childTop,
+            childLeft + geometry.canvasWidth,
+            childTop + geometry.canvasHeight,
+        )
+        heroCanvas.pivotX = geometry.pivotX
+        heroCanvas.pivotY = geometry.pivotY
+        heroCanvas.rotation = geometry.rotationDegrees
+        pivotX = width / 2f
+        pivotY = height / 2f
+    }
+}
+
+internal class StandbyRootView(context: Context) : FrameLayout(context) {
+    val backdropScrim = View(context).apply {
+        setBackgroundColor(Color.BLACK)
+        isClickable = false
+        isFocusable = false
+    }
+    val morphFrame = StandbyMorphFrame(context)
+    val heroCoverLayer = StandbyHeroCoverLayer(context)
+    val landscapeCanvas: FrameLayout get() = morphFrame.landscapeCanvas
     var landscapeCutoutInsets = StandbyLandscapeCutoutInsets(0, 0, 0, 0)
+        private set
+    var screenCornerRadiusPx: Float? = null
         private set
     var onLandscapeCutoutInsetsChanged: ((StandbyLandscapeCutoutInsets) -> Unit)? = null
 
     init {
-        setBackgroundColor(Color.BLACK)
+        setBackgroundColor(Color.TRANSPARENT)
         clipChildren = false
         clipToPadding = false
         isClickable = false
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        addView(landscapeCanvas, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(backdropScrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(morphFrame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(heroCoverLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     override fun onAttachedToWindow() {
@@ -919,7 +2815,21 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         )
         if (resolved != landscapeCutoutInsets) {
             landscapeCutoutInsets = resolved
+            heroCoverLayer.updateCutoutInsets(resolved)
             onLandscapeCutoutInsetsChanged?.invoke(resolved)
+        }
+        var maxCornerPx = 0
+        for (pos in intArrayOf(
+            RoundedCorner.POSITION_TOP_LEFT,
+            RoundedCorner.POSITION_TOP_RIGHT,
+            RoundedCorner.POSITION_BOTTOM_LEFT,
+            RoundedCorner.POSITION_BOTTOM_RIGHT,
+        )) {
+            val radius = insets.getRoundedCorner(pos)?.radius ?: 0
+            if (radius > maxCornerPx) maxCornerPx = radius
+        }
+        if (maxCornerPx > 0) {
+            screenCornerRadiusPx = maxCornerPx.toFloat()
         }
     }
 
@@ -956,37 +2866,34 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
     companion object {
         private const val SYSTEMUI_PACKAGE = "com.android.systemui"
     }
+}
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
-        val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
-        landscapeCanvas.measure(
-            MeasureSpec.makeMeasureSpec(geometry.canvasWidth, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(geometry.canvasHeight, MeasureSpec.EXACTLY),
-        )
-        setMeasuredDimension(width, height)
-    }
+/** 提前移除前奏/间奏时的纯三点幽灵视图：只按冻结帧绘制圆点，不依赖文本排版、绝不闪现 `"•••"` 字面文本。 */
+internal class StandbyExitingInterludeView(
+    context: Context,
+    private val frame: InterludeDotsFrame,
+    private val dotTextSize: Float,
+    private val dotColor: Int,
+    private val dotsStartX: Float,
+    private val dotsCenterY: Float,
+) : View(context) {
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val width = (right - left).coerceAtLeast(1)
-        val height = (bottom - top).coerceAtLeast(1)
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
-        val childLeft = (width - geometry.canvasWidth) / 2
-        val childTop = (height - geometry.canvasHeight) / 2
-        landscapeCanvas.layout(
-            childLeft,
-            childTop,
-            childLeft + geometry.canvasWidth,
-            childTop + geometry.canvasHeight,
-        )
-        landscapeCanvas.pivotX = geometry.pivotX
-        landscapeCanvas.pivotY = geometry.pivotY
-        landscapeCanvas.rotation = geometry.rotationDegrees
+    override fun onDraw(canvas: Canvas) {
+        if (frame.groupAlpha <= 0 || frame.groupScale <= 0.001f) return
+        dotPaint.color = dotColor
+        dotPaint.shader = null
+        drawInterludeDots(canvas, dotPaint, frame, dotTextSize, dotsStartX, dotsCenterY)
     }
 }
 
 internal class StandbyLyricsViewport(context: Context) : FrameLayout(context) {
+    val exitingLayer = FrameLayout(context).apply {
+        clipChildren = false
+        clipToPadding = false
+        isClickable = false
+        isFocusable = false
+    }
     private val fadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
     }
@@ -1000,6 +2907,7 @@ internal class StandbyLyricsViewport(context: Context) : FrameLayout(context) {
     init {
         clipChildren = false
         clipToPadding = false
+        addView(exitingLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     fun updateTopFadeForTranslation(translationY: Float) {
@@ -1022,11 +2930,13 @@ internal class StandbyLyricsViewport(context: Context) : FrameLayout(context) {
         parentWidthMeasureSpec: Int,
         parentHeightMeasureSpec: Int,
     ) {
-        if (child is StandbyLyricsColumn) {
-            val viewportH = MeasureSpec.getSize(parentHeightMeasureSpec).coerceAtLeast(0)
-            child.viewportTrailingPaddingPx =
-                (viewportH * (1f - StandbyAodPolicy.GOLDEN_READING_Y_FRACTION)).roundToInt().coerceAtLeast(0)
+        if (child !is StandbyLyricsColumn) {
+            super.measureChild(child, parentWidthMeasureSpec, parentHeightMeasureSpec)
+            return
         }
+        val viewportH = MeasureSpec.getSize(parentHeightMeasureSpec).coerceAtLeast(0)
+        child.viewportTrailingPaddingPx =
+            (viewportH * (1f - StandbyAodPolicy.GOLDEN_READING_Y_FRACTION)).roundToInt().coerceAtLeast(0)
         val lp = child.layoutParams
         val childWidthMeasureSpec = getChildMeasureSpec(
             parentWidthMeasureSpec,
@@ -1044,12 +2954,20 @@ internal class StandbyLyricsViewport(context: Context) : FrameLayout(context) {
         parentHeightMeasureSpec: Int,
         heightUsed: Int,
     ) {
-        if (child is StandbyLyricsColumn) {
-            val viewportH = (MeasureSpec.getSize(parentHeightMeasureSpec) - paddingTop - paddingBottom)
-                .coerceAtLeast(0)
-            child.viewportTrailingPaddingPx =
-                (viewportH * (1f - StandbyAodPolicy.GOLDEN_READING_Y_FRACTION)).roundToInt().coerceAtLeast(0)
+        if (child !is StandbyLyricsColumn) {
+            super.measureChildWithMargins(
+                child,
+                parentWidthMeasureSpec,
+                widthUsed,
+                parentHeightMeasureSpec,
+                heightUsed,
+            )
+            return
         }
+        val viewportH = (MeasureSpec.getSize(parentHeightMeasureSpec) - paddingTop - paddingBottom)
+            .coerceAtLeast(0)
+        child.viewportTrailingPaddingPx =
+            (viewportH * (1f - StandbyAodPolicy.GOLDEN_READING_Y_FRACTION)).roundToInt().coerceAtLeast(0)
         val lp = child.layoutParams as MarginLayoutParams
         val childWidthMeasureSpec = getChildMeasureSpec(
             parentWidthMeasureSpec,
@@ -1126,7 +3044,6 @@ internal class StandbyLyricsColumn(
 
 private class StandbyContentRow(
     context: Context,
-    private val coverCard: FrameLayout,
     private val rightPanel: LinearLayout,
     private val density: Float,
 ) : ViewGroup(context) {
@@ -1136,7 +3053,6 @@ private class StandbyContentRow(
     init {
         clipChildren = false
         clipToPadding = false
-        addView(coverCard, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(rightPanel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
 
@@ -1157,11 +3073,6 @@ private class StandbyContentRow(
             density = density,
         )
         lastMetrics = metrics
-        val coverSidePx = metrics.coverSide.roundToInt().coerceAtLeast(1)
-        coverCard.measure(
-            MeasureSpec.makeMeasureSpec(coverSidePx, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(coverSidePx, MeasureSpec.EXACTLY),
-        )
         val rightLeft = metrics.rightPanelLeft.roundToInt()
         val rightTop = metrics.rightPanelTop.roundToInt()
         val rightRight = metrics.rightPanelRight.roundToInt().coerceAtLeast(rightLeft + 1)
@@ -1183,11 +3094,6 @@ private class StandbyContentRow(
             cutoutRight = cutoutInsets.right.toFloat(),
             density = density,
         )
-        val coverLeft = metrics.coverLeft.roundToInt()
-        val coverTop = metrics.coverTop.roundToInt()
-        val coverSidePx = metrics.coverSide.roundToInt().coerceAtLeast(1)
-        coverCard.layout(coverLeft, coverTop, coverLeft + coverSidePx, coverTop + coverSidePx)
-
         val rightLeft = metrics.rightPanelLeft.roundToInt()
         val rightTop = metrics.rightPanelTop.roundToInt()
         val rightRight = metrics.rightPanelRight.roundToInt().coerceAtLeast(rightLeft + 1)
@@ -1201,14 +3107,47 @@ private class StandbyLyricItemView(
     private val density: Float,
 ) : LinearLayout(context) {
 
-    val main = AodWordSyncTextView(context).apply { includeFontPadding = false }
-    val translation = TextView(context).apply { includeFontPadding = false }
-    val backing = AodWordSyncTextView(context).apply { includeFontPadding = false }
-    val backingTranslation = TextView(context).apply { includeFontPadding = false }
-    val overlappingMain = AodWordSyncTextView(context).apply { includeFontPadding = false }
-    val overlappingTranslation = TextView(context).apply { includeFontPadding = false }
-    val overlappingBacking = AodWordSyncTextView(context).apply { includeFontPadding = false }
-    val overlappingBackingTranslation = TextView(context).apply { includeFontPadding = false }
+    var animatingVisual: Boolean = false
+
+    fun cancelVisualAnimation() {
+        if (animatingVisual) {
+            animatingVisual = false
+            animate().setUpdateListener(null).cancel()
+        }
+    }
+
+    /** 设置行容器透明度并同步翻译/发音子行的补偿透明度，保证最终渲染透明度稳定为未唱亮度。 */
+    fun setVisualAlpha(newAlpha: Float) {
+        alpha = newAlpha
+        syncSecondaryRowAlpha(newAlpha)
+    }
+
+    fun syncSecondaryRowAlpha(itemAlpha: Float = alpha) {
+        val childAlpha = StandbyAodPolicy.translationChildAlpha(itemAlpha)
+        translation?.alpha = childAlpha
+        overlappingTranslation?.alpha = childAlpha
+        backingTranslation?.alpha = childAlpha
+        overlappingBackingTranslation?.alpha = childAlpha
+    }
+
+    val main = AodWordSyncTextView(context).apply {
+        includeFontPadding = false
+        smoothInterludeCollapse = true
+    }
+    private var translation: TextView? = null
+    private var backing: AodWordSyncTextView? = null
+    private var backingTranslation: TextView? = null
+    private var overlappingMain: AodWordSyncTextView? = null
+    private var overlappingTranslation: TextView? = null
+    private var overlappingBacking: AodWordSyncTextView? = null
+    private var overlappingBackingTranslation: TextView? = null
+
+    /** 缩放锚点所在的对齐边：LEFT → pivotX=0，RIGHT → width，CENTER → width/2；间奏行取三点视觉中心。 */
+    var scaleAnchorAlignment: AodLyricAlignment = AodLyricAlignment.LEFT
+        private set
+
+    var isInterludeRow: Boolean = false
+        private set
 
     init {
         orientation = VERTICAL
@@ -1217,22 +3156,32 @@ private class StandbyLyricItemView(
         val bleedX = (StandbyAodPolicy.LYRIC_BLUR_BLEED_X_DP * density).roundToInt()
         val bleedY = (StandbyAodPolicy.LYRIC_BLUR_BLEED_Y_DP * density).roundToInt()
         setPadding(bleedX, bleedY, bleedX, bleedY)
-        listOf(
-            main,
-            translation,
-            backing,
-            backingTranslation,
-            overlappingMain,
-            overlappingTranslation,
-            overlappingBacking,
-            overlappingBackingTranslation,
-        ).forEach { view ->
-            view.visibility = GONE
-            addView(
-                view,
-                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
-            )
+    }
+
+    private fun createPlainTextView(): TextView = TextView(context).apply { includeFontPadding = false }
+
+    private fun createWordSyncTextView(): AodWordSyncTextView =
+        AodWordSyncTextView(context).apply { includeFontPadding = false }
+
+    private fun bindLazyRow(
+        current: TextView?,
+        create: () -> TextView,
+        assign: (TextView) -> Unit,
+        text: String,
+        alignment: AodLyricAlignment,
+        sizeSp: Float,
+        typeface: Typeface,
+        color: Int,
+    ) {
+        if (text.isBlank()) {
+            if (current != null) {
+                current.visibility = GONE
+                if (current.text.isNotEmpty()) current.text = ""
+            }
+            return
         }
+        val view = current ?: create().also(assign)
+        setOptionalRow(view, text, alignment, sizeSp, typeface, color)
     }
 
     @SuppressLint("RtlHardcoded")
@@ -1242,104 +3191,167 @@ private class StandbyLyricItemView(
         mainSizeSp: Float,
         backingSizeSp: Float,
         translationSizeSp: Float,
+        backingTranslationSizeSp: Float,
         mainTypeface: Typeface,
         secondaryTypeface: Typeface,
     ) {
         val content = prepared.content
+        isInterludeRow = prepared.isInterlude
+        main.interludePlaceholderMode = prepared.isInterlude
+        scaleAnchorAlignment = if (prepared.isNextSongPreview) content.nextAlignment else content.mainAlignment
+        updateScalePivot()
         setOptionalRow(main, content.main, content.mainAlignment, mainSizeSp, mainTypeface, 0xFFFFFFFF.toInt())
-        setOptionalRow(
-            translation,
-            content.translation,
-            content.mainAlignment,
-            translationSizeSp,
-            secondaryTypeface,
-            0xCCFFFFFF.toInt(),
+        val translationText = if (prepared.isNextSongPreview) content.next else content.translation
+        val translationAlignment = if (prepared.isNextSongPreview) content.nextAlignment else content.mainAlignment
+        bindLazyRow(
+            current = translation,
+            create = ::createPlainTextView,
+            assign = { translation = it },
+            text = translationText,
+            alignment = translationAlignment,
+            sizeSp = translationSizeSp,
+            typeface = secondaryTypeface,
+            color = 0xFFFFFFFF.toInt(),
         )
-        setOptionalRow(
-            backing,
-            content.backing,
-            content.backingAlignment,
-            backingSizeSp,
-            mainTypeface,
-            0xE6FFFFFF.toInt(),
+        bindLazyRow(
+            current = backing,
+            create = ::createWordSyncTextView,
+            assign = { backing = it as AodWordSyncTextView },
+            text = content.backing,
+            alignment = content.backingAlignment,
+            sizeSp = backingSizeSp,
+            typeface = mainTypeface,
+            color = StandbyAodPolicy.BACKING_TEXT_COLOR_ARGB,
         )
-        setOptionalRow(
-            backingTranslation,
-            content.backingTranslation,
-            content.backingAlignment,
-            translationSizeSp,
-            secondaryTypeface,
-            0xCCFFFFFF.toInt(),
+        bindLazyRow(
+            current = backingTranslation,
+            create = ::createPlainTextView,
+            assign = { backingTranslation = it },
+            text = content.backingTranslation,
+            alignment = content.backingAlignment,
+            sizeSp = backingTranslationSizeSp,
+            typeface = secondaryTypeface,
+            color = StandbyAodPolicy.BACKING_TEXT_COLOR_ARGB,
         )
-        setOptionalRow(
-            overlappingMain,
-            content.overlappingMain,
-            content.overlappingAlignment,
-            mainSizeSp,
-            mainTypeface,
-            0xFFFFFFFF.toInt(),
+        bindLazyRow(
+            current = overlappingMain,
+            create = ::createWordSyncTextView,
+            assign = { overlappingMain = it as AodWordSyncTextView },
+            text = content.overlappingMain,
+            alignment = content.overlappingAlignment,
+            sizeSp = mainSizeSp,
+            typeface = mainTypeface,
+            color = 0xFFFFFFFF.toInt(),
         )
-        setOptionalRow(
-            overlappingTranslation,
-            content.overlappingTranslation,
-            content.overlappingAlignment,
-            translationSizeSp,
-            secondaryTypeface,
-            0xCCFFFFFF.toInt(),
+        bindLazyRow(
+            current = overlappingTranslation,
+            create = ::createPlainTextView,
+            assign = { overlappingTranslation = it },
+            text = content.overlappingTranslation,
+            alignment = content.overlappingAlignment,
+            sizeSp = translationSizeSp,
+            typeface = secondaryTypeface,
+            color = 0xFFFFFFFF.toInt(),
         )
-        setOptionalRow(
-            overlappingBacking,
-            content.overlappingBacking,
-            content.overlappingBackingAlignment,
-            backingSizeSp,
-            mainTypeface,
-            0xE6FFFFFF.toInt(),
+        bindLazyRow(
+            current = overlappingBacking,
+            create = ::createWordSyncTextView,
+            assign = { overlappingBacking = it as AodWordSyncTextView },
+            text = content.overlappingBacking,
+            alignment = content.overlappingBackingAlignment,
+            sizeSp = backingSizeSp,
+            typeface = mainTypeface,
+            color = StandbyAodPolicy.BACKING_TEXT_COLOR_ARGB,
         )
-        setOptionalRow(
-            overlappingBackingTranslation,
-            content.overlappingBackingTranslation,
-            content.overlappingBackingAlignment,
-            translationSizeSp,
-            secondaryTypeface,
-            0xCCFFFFFF.toInt(),
+        bindLazyRow(
+            current = overlappingBackingTranslation,
+            create = ::createPlainTextView,
+            assign = { overlappingBackingTranslation = it },
+            text = content.overlappingBackingTranslation,
+            alignment = content.overlappingBackingAlignment,
+            sizeSp = backingTranslationSizeSp,
+            typeface = secondaryTypeface,
+            color = StandbyAodPolicy.BACKING_TEXT_COLOR_ARGB,
         )
-        if (prepared.isNextSongPreview) {
-            setOptionalRow(
-                translation,
-                content.next,
-                content.nextAlignment,
-                translationSizeSp,
-                secondaryTypeface,
-                0xCCFFFFFF.toInt(),
-            )
-        }
+        syncSecondaryRowAlpha(alpha)
 
-        val orderedRows = AodMediaLyricPolicy.orderedLyricRows(swapTranslation)
-            .mapNotNull(::viewForRow)
-        val currentOrder = (0 until childCount).map(::getChildAt)
-        if (currentOrder != orderedRows) {
-            removeAllViews()
-            orderedRows.forEach { addView(it) }
+        val desiredViews = ArrayList<TextView>(4)
+        AodMediaLyricPolicy.orderedLyricRows(swapTranslation).forEach { row ->
+            val view = viewForRow(row)
+            if (view != null && view.visibility == VISIBLE) {
+                desiredViews += view
+            }
         }
         val lineGap = (StandbyAodPolicy.LYRIC_INNER_LINE_GAP_DP * density).roundToInt()
         val groupGap = (StandbyAodPolicy.LYRIC_GROUP_GAP_DP * density).roundToInt()
-        val firstVisible = orderedRows.firstOrNull { it.visibility == VISIBLE }
-        val firstBacking = orderedRows
-            .filter { it === backing || it === backingTranslation }
-            .firstOrNull { it.visibility == VISIBLE }
-        val primaryVisible = listOf(main, translation).count { it.visibility == VISIBLE }
-        orderedRows.forEach { view ->
-            val lp = view.layoutParams as? LayoutParams ?: return@forEach
-            val margin = when {
-                view === firstVisible -> 0
-                view === firstBacking && primaryVisible > 1 -> groupGap
-                else -> lineGap
+        val firstVisible = desiredViews.firstOrNull()
+        val firstBacking = desiredViews.firstOrNull { it === backing || it === backingTranslation }
+        val primaryVisible = (if (main.visibility == VISIBLE) 1 else 0) +
+            (if (translation?.visibility == VISIBLE) 1 else 0)
+        val needsSync = childCount != desiredViews.size ||
+            (0 until childCount).any { getChildAt(it) !== desiredViews[it] }
+        if (needsSync) {
+            if (childCount > 0) removeAllViews()
+            desiredViews.forEach { view ->
+                val lp = (view.layoutParams as? LayoutParams)
+                    ?: LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                lp.topMargin = when {
+                    view === firstVisible -> 0
+                    view === firstBacking && primaryVisible > 1 -> groupGap
+                    else -> lineGap
+                }
+                addView(view, lp)
             }
-            if (lp.topMargin != margin) {
-                lp.topMargin = margin
-                view.layoutParams = lp
+        } else {
+            desiredViews.forEach { view ->
+                val lp = view.layoutParams as? LayoutParams ?: return@forEach
+                val margin = when {
+                    view === firstVisible -> 0
+                    view === firstBacking && primaryVisible > 1 -> groupGap
+                    else -> lineGap
+                }
+                if (lp.topMargin != margin) {
+                    lp.topMargin = margin
+                    view.layoutParams = lp
+                }
             }
         }
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        updateScalePivot()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        updateScalePivot()
+    }
+
+    private fun updateScalePivot() {
+        pivotX = if (isInterludeRow) {
+            (main.left + main.resolveInterludeDotsCenterX()).coerceIn(0f, width.toFloat().coerceAtLeast(0f))
+        } else {
+            StandbyAodPolicy.scalePivotX(scaleAnchorAlignment, width)
+        }
+        pivotY = if (isInterludeRow && main.height > 0) {
+            main.top + main.extendedPaddingTop + (main.layout?.height?.div(2f) ?: (main.height / 2f))
+        } else {
+            height / 2f
+        }
+    }
+
+    /** 冻结间奏三点用于退场/提前移除（绝不回落为字面文本 `"•••"`），返回冻结时的三点帧。 */
+    fun freezeForExit(): InterludeDotsFrame? {
+        val frame = main.freezeInterludeForExit()
+        backing?.let { it.bindWordSync("standby_backing", it.text.toString(), null, null, false) {} }
+        overlappingMain?.let {
+            it.bindWordSync("standby_overlapping_main", it.text.toString(), null, null, false) {}
+        }
+        overlappingBacking?.let {
+            it.bindWordSync("standby_overlapping_backing", it.text.toString(), null, null, false) {}
+        }
+        return frame
     }
 
     fun bindWordSync(
@@ -1356,21 +3368,21 @@ private class StandbyLyricItemView(
             playing = playing,
             keepAlive = keepAlive,
         )
-        backing.bindWordSync(
+        backing?.bindWordSync(
             row = "standby_backing",
             text = content.backing,
             words = words.backing,
             playing = playing,
             keepAlive = keepAlive,
         )
-        overlappingMain.bindWordSync(
+        overlappingMain?.bindWordSync(
             row = "standby_overlapping_main",
             text = content.overlappingMain,
             words = words.overlappingMain,
             playing = playing,
             keepAlive = keepAlive,
         )
-        overlappingBacking.bindWordSync(
+        overlappingBacking?.bindWordSync(
             row = "standby_overlapping_backing",
             text = content.overlappingBacking,
             words = words.overlappingBacking,
@@ -1381,21 +3393,13 @@ private class StandbyLyricItemView(
 
     fun unbindWordSync() {
         main.bindWordSync("standby_main", main.text.toString(), null, null, false) {}
-        backing.bindWordSync("standby_backing", backing.text.toString(), null, null, false) {}
-        overlappingMain.bindWordSync(
-            "standby_overlapping_main",
-            overlappingMain.text.toString(),
-            null,
-            null,
-            false,
-        ) {}
-        overlappingBacking.bindWordSync(
-            "standby_overlapping_backing",
-            overlappingBacking.text.toString(),
-            null,
-            null,
-            false,
-        ) {}
+        backing?.let { it.bindWordSync("standby_backing", it.text.toString(), null, null, false) {} }
+        overlappingMain?.let {
+            it.bindWordSync("standby_overlapping_main", it.text.toString(), null, null, false) {}
+        }
+        overlappingBacking?.let {
+            it.bindWordSync("standby_overlapping_backing", it.text.toString(), null, null, false) {}
+        }
     }
 
     private fun viewForRow(row: AodLyricRow): TextView? = when (row) {
@@ -1463,40 +3467,129 @@ private object StandbyArtworkLoader {
     }
 }
 
-private const val MAX_COVER_BITMAP_SIDE = 512
+internal const val MAX_COVER_BITMAP_SIDE = 1024
+
+internal enum class StandbyCoverCandidateSource(val priority: Int, val label: String) {
+    MEDIA_METADATA(3, "mediaMetadata"),
+    ARTWORK_ICON(2, "artworkIcon"),
+    FALLBACK_SNAPSHOT(1, "fallbackSnapshot"),
+}
+
+internal data class StandbyCoverCandidate(
+    val source: StandbyCoverCandidateSource,
+    val bitmap: Bitmap,
+)
+
+internal data class StandbyLoadedCover(
+    val bitmap: Bitmap,
+    val source: String,
+)
+
+internal fun selectBestStandbyCoverCandidate(
+    candidates: List<StandbyCoverCandidate>,
+): StandbyCoverCandidate? {
+    return candidates
+        .asSequence()
+        .filter { !it.bitmap.isRecycled && it.bitmap.width > 0 && it.bitmap.height > 0 }
+        .maxWithOrNull(
+            compareBy<StandbyCoverCandidate>(
+                { minOf(it.bitmap.width, it.bitmap.height) },
+                { it.bitmap.width.toLong() * it.bitmap.height.toLong() },
+                { it.source.priority },
+            ),
+        )
+}
+
+internal fun selectStandbyCoverBitmap(
+    mediaArt: Bitmap?,
+    iconBitmap: Bitmap?,
+    fallbackSnapshot: Bitmap?,
+): StandbyLoadedCover? {
+    val candidates = ArrayList<StandbyCoverCandidate>(3)
+    if (mediaArt != null && !mediaArt.isRecycled && mediaArt.width > 0 && mediaArt.height > 0) {
+        candidates += StandbyCoverCandidate(StandbyCoverCandidateSource.MEDIA_METADATA, mediaArt)
+    }
+    if (iconBitmap != null && !iconBitmap.isRecycled && iconBitmap.width > 0 && iconBitmap.height > 0) {
+        candidates += StandbyCoverCandidate(StandbyCoverCandidateSource.ARTWORK_ICON, iconBitmap)
+    }
+    if (fallbackSnapshot != null && !fallbackSnapshot.isRecycled && fallbackSnapshot.width > 0 && fallbackSnapshot.height > 0) {
+        candidates += StandbyCoverCandidate(StandbyCoverCandidateSource.FALLBACK_SNAPSHOT, fallbackSnapshot)
+    }
+
+    var result: StandbyLoadedCover? = null
+    while (candidates.isNotEmpty()) {
+        val chosen = selectBestStandbyCoverCandidate(candidates) ?: break
+        candidates.remove(chosen)
+        val ownedBitmap = when (chosen.source) {
+            StandbyCoverCandidateSource.MEDIA_METADATA -> scaleBitmapCopy(chosen.bitmap)
+            StandbyCoverCandidateSource.ARTWORK_ICON,
+            StandbyCoverCandidateSource.FALLBACK_SNAPSHOT -> chosen.bitmap
+        }
+        if (ownedBitmap != null && !ownedBitmap.isRecycled) {
+            result = StandbyLoadedCover(ownedBitmap, chosen.source.label)
+            break
+        }
+    }
+
+    val chosenBitmap = result?.bitmap
+    if (iconBitmap != null && iconBitmap !== chosenBitmap && !iconBitmap.isRecycled) {
+        iconBitmap.recycle()
+    }
+    if (fallbackSnapshot != null && fallbackSnapshot !== chosenBitmap && !fallbackSnapshot.isRecycled) {
+        fallbackSnapshot.recycle()
+    }
+    return result
+}
 
 private fun loadCoverBitmap(
     context: Context,
+    title: String,
     artworkIcon: Icon?,
     packageName: String?,
     fallbackSnapshot: Bitmap?,
-): Bitmap? {
+): StandbyLoadedCover? {
+    val mediaArt = if (!packageName.isNullOrBlank()) {
+        runCatching {
+            val mediaInfo = MediaMetadataHelper.getMediaInfo(context, packageName, HookLogger)
+            val infoTitle = mediaInfo.title
+            val titleMatches = title.isBlank() || infoTitle.isBlank() ||
+                MediaMetadataHelper.artworkTitlesMatch(infoTitle, title)
+            if (titleMatches) mediaInfo.albumArt else null
+        }.getOrNull()
+    } else {
+        null
+    }
     val iconBitmap = runCatching {
         artworkIcon?.loadDrawable(context)?.let(::drawableToScaledBitmap)
     }.getOrNull()
-    if (iconBitmap != null) {
-        if (fallbackSnapshot != null && !fallbackSnapshot.isRecycled) fallbackSnapshot.recycle()
-        return iconBitmap
-    }
-    if (!packageName.isNullOrBlank()) {
-        val mediaArt = runCatching {
-            MediaMetadataHelper.getMediaInfo(context, packageName, HookLogger).albumArt
-        }.getOrNull()
-        if (mediaArt != null && !mediaArt.isRecycled) {
-            val copied = scaleBitmapCopy(mediaArt)
-            if (copied != null) {
-                if (fallbackSnapshot != null && !fallbackSnapshot.isRecycled) fallbackSnapshot.recycle()
-                return copied
-            }
+
+    val selected = selectStandbyCoverBitmap(
+        mediaArt = mediaArt,
+        iconBitmap = iconBitmap,
+        fallbackSnapshot = fallbackSnapshot,
+    )
+    if (selected != null) {
+        if (BuildConfig.DEBUG) {
+            HookLogger.i(
+                "StandbyArtwork",
+                "source=${selected.source} size=${selected.bitmap.width}x${selected.bitmap.height} pkg=${packageName.orEmpty()}",
+            )
         }
-    }
-    if (fallbackSnapshot != null && !fallbackSnapshot.isRecycled) {
-        return fallbackSnapshot
+        return selected
     }
     if (!packageName.isNullOrBlank()) {
-        return runCatching {
+        val appIcon = runCatching {
             context.packageManager.getApplicationIcon(packageName).let(::drawableToScaledBitmap)
         }.getOrNull()
+        if (appIcon != null) {
+            if (BuildConfig.DEBUG) {
+                HookLogger.i(
+                    "StandbyArtwork",
+                    "source=appIcon size=${appIcon.width}x${appIcon.height} pkg=$packageName",
+                )
+            }
+            return StandbyLoadedCover(appIcon, "appIcon")
+        }
     }
     return null
 }
@@ -1525,7 +3618,7 @@ private fun drawableToScaledBitmap(drawable: Drawable): Bitmap? {
     }
 }
 
-private fun scaleBitmapCopy(source: Bitmap): Bitmap? {
+internal fun scaleBitmapCopy(source: Bitmap): Bitmap? {
     if (source.isRecycled || source.width <= 0 || source.height <= 0) return null
     val maxSide = maxOf(source.width, source.height)
     if (maxSide <= MAX_COVER_BITMAP_SIDE) {
@@ -1552,7 +3645,7 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         id = View.generateViewId()
         tag = STANDBY_OVERLAY_TAG
     }
-    val flowBackground = MediaFlowBackgroundView(context, appleMusicStyle = true)
+    val flowBackground = MediaFlowBackgroundView(context, appleMusicStyle = true, targetFps = 60)
     root.landscapeCanvas.addView(
         flowBackground,
         FrameLayout.LayoutParams(
@@ -1564,16 +3657,21 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
     val coverImageView = ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
     }
+    val coverUnderlayView = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
+    }
     val coverCard = FrameLayout(context).apply {
         setBackgroundColor(0xFF1C1C1E.toInt())
         clipToOutline = true
         elevation = StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP * density
-        outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                val radius = minOf(view.width, view.height) * StandbyAodPolicy.COVER_CORNER_FRACTION
-                outline.setRoundRect(0, 0, view.width, view.height, radius)
-            }
-        }
+        outlineProvider = StandbyCoverOutlineProvider()
+        addView(
+            coverUnderlayView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
         addView(
             coverImageView,
             FrameLayout.LayoutParams(
@@ -1649,7 +3747,10 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         )
     }
 
-    val contentRow = StandbyContentRow(context, coverCard, rightPanel, density)
+    root.heroCoverLayer.attachCoverCard(coverCard, density)
+    root.heroCoverLayer.updateCutoutInsets(root.landscapeCutoutInsets)
+
+    val contentRow = StandbyContentRow(context, rightPanel, density)
     contentRow.updateCutoutInsets(root.landscapeCutoutInsets)
     root.onLandscapeCutoutInsetsChanged = contentRow::updateCutoutInsets
     root.landscapeCanvas.addView(
@@ -1686,7 +3787,10 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         root = root,
         hostContainer = hostContainer,
         flowBackground = flowBackground,
+        coverCard = coverCard,
+        coverUnderlayView = coverUnderlayView,
         coverImageView = coverImageView,
+        rightPanel = rightPanel,
         titleView = titleView,
         artistView = artistView,
         lyricsViewport = lyricsViewport,
@@ -1858,4 +3962,37 @@ internal fun NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
     }
 
     return result to mappedCurrentIndex
+}
+
+internal fun formatStandbyAnchorDebug(anchor: StandbyTransitionAnchor?): String {
+    if (!BuildConfig.DEBUG) return ""
+    if (anchor == null) return "cardRect=null albumRect=null syntheticAlbum=false"
+    val c = anchor.cardRect
+    val rawAlbum = anchor.albumRect?.takeIf { it.isValid }
+    val effectiveAlbum = StandbyAodPolicy.resolveAnchoredAlbumRect(anchor)
+    return buildString {
+        append("cardRect=[")
+        append(c.left.roundToInt()).append(',').append(c.top.roundToInt()).append(',')
+        append(c.right.roundToInt()).append(',').append(c.bottom.roundToInt())
+        append("](").append(c.width.roundToInt()).append('x').append(c.height.roundToInt()).append(')')
+        append(" albumRect=[")
+        append(effectiveAlbum.left.roundToInt()).append(',').append(effectiveAlbum.top.roundToInt()).append(',')
+        append(effectiveAlbum.right.roundToInt()).append(',').append(effectiveAlbum.bottom.roundToInt())
+        append("](").append(effectiveAlbum.width.roundToInt()).append('x').append(effectiveAlbum.height.roundToInt()).append(')')
+        append(" syntheticAlbum=").append(rawAlbum == null)
+        anchor.albumScaleX?.let { append(" albumScaleX=").append(it) }
+        anchor.albumRotationY?.let { append(" albumRotY=").append(it) }
+    }
+}
+
+internal class StandbyCoverOutlineProvider : ViewOutlineProvider() {
+    var cornerRadiusPx: Float? = null
+
+    override fun getOutline(view: View, outline: Outline) {
+        val fallback = minOf(view.width, view.height) * StandbyAodPolicy.COVER_CORNER_FRACTION
+        val radius = cornerRadiusPx?.takeIf { it >= 0f }
+            ?.coerceAtMost(minOf(view.width, view.height) / 2f)
+            ?: fallback
+        outline.setRoundRect(0, 0, view.width, view.height, radius)
+    }
 }

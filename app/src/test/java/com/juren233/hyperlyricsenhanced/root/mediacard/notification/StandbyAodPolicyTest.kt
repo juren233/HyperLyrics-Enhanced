@@ -6,6 +6,7 @@ import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.ui.component.preference.formatLyricsBlurRangeText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -83,13 +84,26 @@ class StandbyAodPolicyTest {
 
         assertEquals(1.0f, v0.alpha, 0.001f)
         assertEquals(0, v0.blurRadiusPx)
-        assertEquals(0.55f, v1.alpha, 0.001f)
-        assertEquals(0.38f, v2.alpha, 0.001f)
-        assertEquals(0.24f, v3.alpha, 0.001f)
+        assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, v1.alpha, 0.001f)
+        assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, v2.alpha, 0.001f)
+        assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, v3.alpha, 0.001f)
         assertEquals(v3.alpha, v5.alpha, 0.001f)
         assertTrue(v1.alpha < v0.alpha && v1.blurRadiusPx > v0.blurRadiusPx)
-        assertTrue(v2.alpha < v1.alpha && v2.blurRadiusPx >= v1.blurRadiusPx)
-        assertTrue(v3.alpha < v2.alpha && v3.blurRadiusPx >= v2.blurRadiusPx)
+        assertTrue(v2.blurRadiusPx >= v1.blurRadiusPx)
+        assertTrue(v3.blurRadiusPx >= v2.blurRadiusPx)
+        assertEquals(0x66FFFFFF, StandbyAodPolicy.TRANSLATION_TEXT_COLOR_ARGB)
+        assertEquals(
+            AodWordSyncTextView.withDimAlpha(StandbyAodPolicy.BACKING_TEXT_COLOR_ARGB),
+            StandbyAodPolicy.BACKING_TRANSLATION_COLOR_ARGB,
+        )
+        assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, StandbyAodPolicy.translationChildAlpha(1.0f), 0.001f)
+        assertEquals(1.0f, StandbyAodPolicy.translationChildAlpha(AodWordSyncTextView.DIM_ALPHA_FACTOR), 0.001f)
+        assertEquals(
+            AodWordSyncTextView.DIM_ALPHA_FACTOR,
+            0.7f * StandbyAodPolicy.translationChildAlpha(0.7f),
+            0.001f,
+        )
+        assertEquals(1.0f, StandbyAodPolicy.translationChildAlpha(0f), 0.001f)
         assertEquals(
             AppleLyricsBlurPolicy.blurRadiusPx(
                 mode = AppleLyricsBlurPolicy.NATIVE,
@@ -331,20 +345,32 @@ class StandbyAodPolicyTest {
     }
 
     @Test
-    fun `scroll translation focuses active line at golden upper third without overscrolling top`() {
+    fun `scroll translation anchors active item top at golden reading line without clipping tall entries`() {
         // 首行在顶部附近，不应向下拉出空白。
         assertEquals(
             0f,
             StandbyAodPolicy.computeScrollTranslationY(itemTop = 20, itemHeight = 80, viewportHeight = 600),
             0.001f,
         )
-        // 后续行位于视口下方，应滚动到约 30% 处（180px）。
-        val translation = StandbyAodPolicy.computeScrollTranslationY(
+        // 后续行位于视口下方，应以当前句首行顶边对齐到 20%（120px）：120 - 460 = -340px。
+        val shortLineTranslation = StandbyAodPolicy.computeScrollTranslationY(
             itemTop = 460,
             itemHeight = 80,
             viewportHeight = 600,
         )
-        assertEquals(-320f, translation, 0.001f)
+        assertEquals(-340f, shortLineTranslation, 0.001f)
+        // 多行含伴唱/重叠的高条目（如 6 行 460px）必须仍以第一行顶边为基准，绝不能把首行顶进顶部渐隐区。
+        val tallEntryTranslation = StandbyAodPolicy.computeScrollTranslationY(
+            itemTop = 460,
+            itemHeight = 460,
+            viewportHeight = 600,
+        )
+        assertEquals(shortLineTranslation, tallEntryTranslation, 0.001f)
+        val landedTop = 460f + tallEntryTranslation
+        assertTrue(
+            "多行高条目顶边应稳落在顶部渐隐区（10%）下方: landedTop=$landedTop",
+            landedTop > 600f * StandbyAodPolicy.LYRIC_TOP_FADE_FRACTION,
+        )
     }
 
     @Test
@@ -384,6 +410,893 @@ class StandbyAodPolicyTest {
                 packageMatches = true,
                 pauseStyle = RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS,
             )
+        )
+    }
+
+    @Test
+    fun `standby is never shown or re-raised once the screen is interactive`() {
+        // 亮屏窗口期：ACTION_SCREEN_ON 后 interactive=true 但 onFullAodStateChanged(false) 尚未回调。
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = true,
+                playing = true,
+                hasContent = true,
+                packageMatches = true,
+                interactive = true,
+            )
+        )
+        // 默认参数保持兼容：未传 interactive 时按原规则放行。
+        assertTrue(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = true,
+                playing = true,
+                hasContent = true,
+                packageMatches = true,
+            )
+        )
+        assertTrue(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = true,
+                playing = true,
+                hasContent = true,
+                packageMatches = true,
+                interactive = false,
+            )
+        )
+    }
+
+    @Test
+    fun `wave constants and scale ratios come from the single policy source`() {
+        assertEquals(34L, StandbyAodPolicy.WAVE_STAGGER_STEP_MS)
+        assertEquals(210L, StandbyAodPolicy.WAVE_MAX_STAGGER_MS)
+        assertEquals(500L, StandbyAodPolicy.WAVE_ROW_DURATION_MS)
+        assertEquals(1.0f, StandbyAodPolicy.NON_CURRENT_LINE_SCALE, 0.0001f)
+        assertEquals(1.0f, StandbyAodPolicy.scaleForDistance(1), 0.0001f)
+        assertEquals(1.0f, StandbyAodPolicy.scaleForDistance(5), 0.0001f)
+        assertEquals(1.0f, StandbyAodPolicy.scaleForDistance(0), 0.0001f)
+    }
+
+    @Test
+    fun `scale pivot follows the alignment edge`() {
+        assertEquals(0f, StandbyAodPolicy.scalePivotX(AodLyricAlignment.LEFT, 800), 0.001f)
+        assertEquals(800f, StandbyAodPolicy.scalePivotX(AodLyricAlignment.RIGHT, 800), 0.001f)
+        assertEquals(400f, StandbyAodPolicy.scalePivotX(AodLyricAlignment.CENTER, 800), 0.001f)
+    }
+
+    @Test
+    fun `wave stagger leads with earlier rows when scrolling down and reverses when scrolling up`() {
+        // 向下滚动：上一句先行（order 0），其后各行依次靠后。
+        assertEquals(0, StandbyAodPolicy.waveStaggerOrder(index = 9, activeIndex = 10, scrollingDown = true))
+        assertEquals(1, StandbyAodPolicy.waveStaggerOrder(index = 10, activeIndex = 10, scrollingDown = true))
+        assertEquals(3, StandbyAodPolicy.waveStaggerOrder(index = 12, activeIndex = 10, scrollingDown = true))
+        assertEquals(0, StandbyAodPolicy.waveStaggerOrder(index = 6, activeIndex = 10, scrollingDown = true))
+        // 向上回滚：下一句先行，其前各行依次靠后。
+        assertEquals(0, StandbyAodPolicy.waveStaggerOrder(index = 11, activeIndex = 10, scrollingDown = false))
+        assertEquals(1, StandbyAodPolicy.waveStaggerOrder(index = 10, activeIndex = 10, scrollingDown = false))
+        assertEquals(3, StandbyAodPolicy.waveStaggerOrder(index = 8, activeIndex = 10, scrollingDown = false))
+        // 可见窗口之外的行不参与错峰。
+        assertEquals(0, StandbyAodPolicy.waveStaggerOrder(index = 30, activeIndex = 10, scrollingDown = true))
+        assertEquals(0, StandbyAodPolicy.waveStaggerOrder(index = 0, activeIndex = 10, scrollingDown = false))
+    }
+
+    @Test
+    fun `wave delay is stepped and capped and total duration covers the longest delay`() {
+        assertEquals(0L, StandbyAodPolicy.waveDelayMs(0))
+        assertEquals(34L, StandbyAodPolicy.waveDelayMs(1))
+        assertEquals(170L, StandbyAodPolicy.waveDelayMs(5))
+        assertEquals(204L, StandbyAodPolicy.waveDelayMs(6))
+        assertEquals(210L, StandbyAodPolicy.waveDelayMs(7))
+        assertEquals(210L, StandbyAodPolicy.waveDelayMs(40))
+        assertEquals(500L, StandbyAodPolicy.waveTotalDurationMs(0))
+        assertEquals(710L, StandbyAodPolicy.waveTotalDurationMs(99))
+    }
+
+    @Test
+    fun `wave progress is staggered monotonic and reaches the target for every row`() {
+        // 后续行在先行行已启动时仍停留在起点。
+        val leading = StandbyAodPolicy.waveInterpolate(0f, 100f, elapsedMs = 34f, order = 0)
+        val following = StandbyAodPolicy.waveInterpolate(0f, 100f, elapsedMs = 34f, order = 3)
+        assertTrue(leading > 0f)
+        assertEquals(0f, following, 0.0001f)
+        var previous = 0f
+        for (ms in 0..710 step 10) {
+            val value = StandbyAodPolicy.waveInterpolate(0f, 100f, ms.toFloat(), order = 4)
+            assertTrue("缓动应单调不减: ms=$ms", value >= previous - 0.0001f)
+            previous = value
+        }
+        assertEquals(100f, previous, 0.0001f)
+        assertEquals(0f, StandbyAodPolicy.easeOut(0f), 0.0001f)
+        assertEquals(1f, StandbyAodPolicy.easeOut(1f), 0.0001f)
+        // ease-out：前半程完成度大于一半。
+        assertTrue(StandbyAodPolicy.easeOut(0.5f) > 0.5f)
+    }
+
+    @Test
+    fun `scrolling direction follows the active line visual movement`() {
+        assertTrue(StandbyAodPolicy.isScrollingDown(startVisualY = 300f, endVisualY = 100f))
+        assertFalse(StandbyAodPolicy.isScrollingDown(startVisualY = 100f, endVisualY = 300f))
+    }
+
+    @Test
+    fun `dynamic line diff only accepts interlude and next song preview edits`() {
+        data class Line(val text: String, val dynamic: Boolean = false)
+        val a = Line("A")
+        val b = Line("B")
+        val c = Line("C")
+        val interlude = Line("•••", dynamic = true)
+        val preview = Line("下一首", dynamic = true)
+
+        // 前奏出现在 index 0。
+        val insert = StandbyAodPolicy.diffDynamicLines(listOf(a, b, c), listOf(interlude, a, b, c)) { it.dynamic }!!
+        assertEquals(listOf(0 to 1, 1 to 2, 2 to 3), insert.kept)
+        assertEquals(listOf(0), insert.insertedNew)
+        assertTrue(insert.removedOld.isEmpty())
+
+        // 前奏在 index 0 消失。
+        val remove = StandbyAodPolicy.diffDynamicLines(listOf(interlude, a, b, c), listOf(a, b, c)) { it.dynamic }!!
+        assertEquals(listOf(0), remove.removedOld)
+        assertEquals(listOf(1 to 0, 2 to 1, 3 to 2), remove.kept)
+        assertTrue(remove.insertedNew.isEmpty())
+
+        // 曲末下一首预告出现 / 消失。
+        val previewIn = StandbyAodPolicy.diffDynamicLines(listOf(a, b), listOf(a, b, preview)) { it.dynamic }!!
+        assertEquals(listOf(2), previewIn.insertedNew)
+        val previewOut = StandbyAodPolicy.diffDynamicLines(listOf(a, b, preview), listOf(a, b)) { it.dynamic }!!
+        assertEquals(listOf(2), previewOut.removedOld)
+
+        // 间奏插在中间。
+        val middle = StandbyAodPolicy.diffDynamicLines(listOf(a, b, c), listOf(a, b, interlude, c)) { it.dynamic }!!
+        assertEquals(listOf(2), middle.insertedNew)
+
+        // 基础歌词行集合变化 → 需要整体重建。
+        assertNull(StandbyAodPolicy.diffDynamicLines(listOf(a, b), listOf(a, c)) { it.dynamic })
+        assertNull(StandbyAodPolicy.diffDynamicLines(listOf(a, b), listOf(a, b, c)) { it.dynamic })
+        assertNull(StandbyAodPolicy.diffDynamicLines(listOf(a, b, c), listOf(a, b)) { it.dynamic })
+    }
+
+    @Test
+    fun `enter animation starts above the flow hidden probe threshold and morphs cleanly from card or fallback`() {
+        assertTrue(
+            "起始 alpha 必须 > 0.01 才不会触发 MediaFlowBackgroundView 的 250ms 隐藏探测降频",
+            StandbyAodPolicy.ENTER_ROOT_START_ALPHA > 0.01f,
+        )
+        assertEquals(0.02f, StandbyAodPolicy.ENTER_ROOT_START_ALPHA, 0.0001f)
+        assertEquals(780L, StandbyAodPolicy.ENTER_MORPH_DURATION_MS)
+        assertEquals(640L, StandbyAodPolicy.EXIT_MORPH_DURATION_MS)
+
+        // 桌面兜底模式（无锁屏卡片锚点）：全程 morphSurfaceAlpha > 0.01，缩放与圆角平滑归位。
+        val fallbackStart = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = 1200,
+            containerHeight = 2670,
+            density = 3f,
+            anchor = null,
+            coverRectInCanvas = StandbyRect(140f, 140f, 1060f, 1060f),
+        )
+        assertEquals(0f, fallbackStart.backdropAlpha, 0.0001f)
+        assertEquals(StandbyAodPolicy.ENTER_ROOT_START_ALPHA, fallbackStart.morphSurfaceAlpha, 0.0001f)
+        assertEquals(StandbyAodPolicy.FALLBACK_SURFACE_START_SCALE, fallbackStart.morphSurfaceScale, 0.0001f)
+        assertEquals(StandbyAodPolicy.ENTER_COVER_FALLBACK_ROTATION_DEG, fallbackStart.coverTransform.rotationDegrees, 0.001f)
+        assertEquals(0f, fallbackStart.panelAlpha, 0.0001f)
+
+        for (step in 0..20) {
+            val p = step / 20f
+            val s = StandbyAodPolicy.evaluateMorphState(
+                progress = p,
+                entering = true,
+                containerWidth = 1200,
+                containerHeight = 2670,
+                density = 3f,
+                anchor = null,
+                coverRectInCanvas = StandbyRect(140f, 140f, 1060f, 1060f),
+            )
+            assertTrue("入场全程流光层 alpha 不得 <= 0.01: p=$p alpha=${s.morphSurfaceAlpha}", s.morphSurfaceAlpha > 0.01f)
+        }
+
+        val fallbackEnd = StandbyAodPolicy.evaluateMorphState(
+            progress = 1f,
+            entering = true,
+            containerWidth = 1200,
+            containerHeight = 2670,
+            density = 3f,
+            anchor = null,
+            coverRectInCanvas = StandbyRect(140f, 140f, 1060f, 1060f),
+        )
+        assertEquals(1f, fallbackEnd.backdropAlpha, 0.0001f)
+        assertEquals(1f, fallbackEnd.morphSurfaceAlpha, 0.0001f)
+        assertEquals(1f, fallbackEnd.morphSurfaceScale, 0.0001f)
+        assertNull(fallbackEnd.morphClipRect)
+        assertEquals(0f, fallbackEnd.coverTransform.rotationDegrees, 0.0001f)
+        assertEquals(1f, fallbackEnd.panelAlpha, 0.0001f)
+    }
+
+    @Test
+    fun `container to canvas inverse mapping and anchored lockscreen card morph align pixel-exact`() {
+        val w = 1200
+        val h = 2670
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(w, h)
+        // 往返坐标变换精确可逆。
+        val samples = listOf(StandbyPoint(188f, 1060f), StandbyPoint(600f, 1335f), StandbyPoint(1050f, 2200f))
+        samples.forEach { pt ->
+            val local = StandbyAodPolicy.mapContainerPointToCanvas(geometry, pt.x, pt.y)
+            val back = StandbyAodPolicy.mapCanvasPointToContainer(geometry, local.x, local.y)
+            assertEquals(pt.x, back.x, 0.01f)
+            assertEquals(pt.y, back.y, 0.01f)
+        }
+
+        val cardRect = StandbyRect(48f, 920f, 1152f, 1420f)
+        val albumRect = StandbyRect(96f, 968f, 280f, 1152f)
+        val coverRectInCanvas = StandbyRect(140f, 140f, 1060f, 1060f)
+        val anchor = StandbyTransitionAnchor(
+            cardRect = cardRect,
+            albumRect = albumRect,
+            cardCornerRadiusPx = 84f,
+        )
+
+        val start = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        assertEquals(cardRect, start.morphClipRect)
+        assertEquals(84f, start.morphCornerRadiusPx, 0.01f)
+        assertEquals(-90f, start.coverTransform.rotationDegrees, 0.001f)
+        assertEquals(albumRect.width / coverRectInCanvas.width, start.coverTransform.scaleX, 0.001f)
+        // 封面起始中心经 +90° 画布旋转回竖屏容器后，必须像素级重合于锁屏 albumRect 中心。
+        val mappedStartCenter = StandbyAodPolicy.mapCanvasPointToContainer(
+            geometry,
+            coverRectInCanvas.centerX + start.coverTransform.translationX,
+            coverRectInCanvas.centerY + start.coverTransform.translationY,
+        )
+        assertEquals(albumRect.centerX, mappedStartCenter.x, 0.5f)
+        assertEquals(albumRect.centerY, mappedStartCenter.y, 0.5f)
+
+        // 全程每一采样点：封面中心位于展开裁剪框内，且进/退场在中途同一 progress 下几何与背景完全连续。
+        for (step in 0..20) {
+            val p = step / 20f
+            val enterState = StandbyAodPolicy.evaluateMorphState(
+                progress = p,
+                entering = true,
+                containerWidth = w,
+                containerHeight = h,
+                density = 3f,
+                anchor = anchor,
+                coverRectInCanvas = coverRectInCanvas,
+            )
+            val exitState = StandbyAodPolicy.evaluateMorphState(
+                progress = p,
+                entering = false,
+                containerWidth = w,
+                containerHeight = h,
+                density = 3f,
+                anchor = anchor,
+                coverRectInCanvas = coverRectInCanvas,
+            )
+            assertEquals(enterState.backdropAlpha, exitState.backdropAlpha, 0.0001f)
+            assertEquals(enterState.morphClipRect, exitState.morphClipRect)
+            assertEquals(enterState.morphCornerRadiusPx, exitState.morphCornerRadiusPx, 0.0001f)
+            assertEquals(enterState.coverTransform, exitState.coverTransform)
+            assertEquals(enterState.backgroundTransform, exitState.backgroundTransform)
+            if (p <= 0.52f) {
+                assertEquals("退场在 p<=0.52 歌词区必须已完成淡出", 0f, exitState.panelAlpha, 0.0001f)
+            }
+            val clip = enterState.morphClipRect
+            if (clip != null) {
+                val center = StandbyAodPolicy.mapCanvasPointToContainer(
+                    geometry,
+                    coverRectInCanvas.centerX + enterState.coverTransform.translationX,
+                    coverRectInCanvas.centerY + enterState.coverTransform.translationY,
+                )
+                assertTrue("封面中心 X(${center.x}) 应落在裁剪框 [${clip.left}, ${clip.right}] 内", center.x in clip.left..clip.right)
+                assertTrue("封面中心 Y(${center.y}) 应落在裁剪框 [${clip.top}, ${clip.bottom}] 内", center.y in clip.top..clip.bottom)
+            }
+        }
+        // 1:1 裁剪扩张与退场不透明度策略：p=0.5 时裁剪框严格位于卡片与全屏中点，
+        // 且退场前 75%（p=1.0→0.25）保持完全不透明以便肉眼清晰看到缩回卡片，末 25% 再柔和融回。
+        val midEnter = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.5f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        val midExit = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.5f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        val quarterExit = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.25f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        val nearEndExit = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.06f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        val fadeMidExit = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.03f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        val endExit = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        assertEquals((cardRect.left + 0f) / 2f, requireNotNull(midEnter.morphClipRect).left, 0.01f)
+        assertEquals((cardRect.right + w.toFloat()) / 2f, requireNotNull(midEnter.morphClipRect).right, 0.01f)
+        assertEquals(1f, midEnter.morphSurfaceAlpha, 0.0001f)
+        assertEquals(1f, midExit.morphSurfaceAlpha, 0.0001f)
+        assertEquals(1f, quarterExit.morphSurfaceAlpha, 0.0001f)
+        assertEquals("退场 p=0.06 背景框仍保持实心缩回", 1f, nearEndExit.morphSurfaceAlpha, 0.0001f)
+        assertEquals("退场 p=0.03 进入末段 6% 平滑融隐", 0.5f, fadeMidExit.morphSurfaceAlpha, 0.0001f)
+        assertEquals(0f, endExit.morphSurfaceAlpha, 0.0001f)
+        assertTrue("退场 p=0.5 歌词已提前几乎淡出", midExit.panelAlpha < 0.01f)
+    }
+
+    @Test
+    fun `exit animation parameters and progress are crisp ease-out`() {
+        assertEquals(640L, StandbyAodPolicy.EXIT_DURATION_MS)
+        assertEquals(0.92f, StandbyAodPolicy.EXIT_CONTENT_SCALE, 0.0001f)
+        assertEquals(0f, StandbyAodPolicy.exitProgress(0f), 0.0001f)
+        assertEquals(1f, StandbyAodPolicy.exitProgress(StandbyAodPolicy.EXIT_DURATION_MS.toFloat()), 0.0001f)
+        assertTrue(StandbyAodPolicy.exitProgress(StandbyAodPolicy.EXIT_DURATION_MS / 2f) > 0.5f)
+    }
+
+    @Test
+    fun `smooth interlude collapse and insert bloom curves avoid abrupt cuts`() {
+        // 插入动效：前 70ms 等待空隙展开，之后柔缓绽放（不会在 80ms 内硬冲 65%）。
+        assertEquals(0f, StandbyAodPolicy.INSERT_START_ALPHA, 0.0001f)
+        assertEquals(0.25f, StandbyAodPolicy.INSERT_START_SCALE, 0.0001f)
+        assertEquals(0f, StandbyAodPolicy.insertAlpha(elapsedMs = 60f, targetAlpha = 1f), 0.0001f)
+        assertTrue(
+            "80ms 时应刚起步，不得突兀冲高",
+            StandbyAodPolicy.insertAlpha(elapsedMs = 80f, targetAlpha = 1f) < 0.05f,
+        )
+        assertEquals(
+            1f,
+            StandbyAodPolicy.insertAlpha(elapsedMs = StandbyAodPolicy.INSERT_TOTAL_DURATION_MS.toFloat(), targetAlpha = 1f),
+            0.0001f,
+        )
+        assertEquals(
+            1f,
+            StandbyAodPolicy.insertScale(elapsedMs = StandbyAodPolicy.INSERT_TOTAL_DURATION_MS.toFloat(), targetScale = 1f),
+            0.0001f,
+        )
+
+        // 曲中间奏插入坐标落在上下句空隙中点。
+        val gapStart = StandbyAodPolicy.computeInsertedStartVisualY(
+            itemHeight = 100,
+            startColumnY = -200f,
+            itemTop = 500,
+            prevBottomVisual = 200f,
+            nextTopVisual = 266f,
+        )
+        assertEquals(183f, gapStart, 0.5f)
+
+        // Standby 间奏尾段 420ms 平滑收束：从峰值 1.35x / 255 单调归零到 0x / 0。
+        val beginMs = 0L
+        val endMs = 10_000L
+        val collapseStartMs = endMs - StandbyAodPolicy.INTERLUDE_SMOOTH_COLLAPSE_MS
+        val atPeak = StandbyAodPolicy.resolveSmoothInterludeDotsFrame(collapseStartMs, beginMs, endMs)
+        val atMid = StandbyAodPolicy.resolveSmoothInterludeDotsFrame(collapseStartMs + StandbyAodPolicy.INTERLUDE_SMOOTH_COLLAPSE_MS / 2, beginMs, endMs)
+        val atEnd = StandbyAodPolicy.resolveSmoothInterludeDotsFrame(endMs, beginMs, endMs)
+        assertEquals(255, atPeak.groupAlpha)
+        assertEquals(StandbyAodPolicy.INTERLUDE_SMOOTH_PEAK_SCALE, atPeak.groupScale, 0.01f)
+        assertTrue("中点应平滑降至约 50%: alpha=${atMid.groupAlpha}", atMid.groupAlpha in 115..140)
+        assertTrue("中点缩放应平滑降至约一半: scale=${atMid.groupScale}", atMid.groupScale in 0.55f..0.80f)
+        assertEquals(0, atEnd.groupAlpha)
+        assertEquals(0f, atEnd.groupScale, 0.001f)
+        assertTrue(StandbyAodPolicy.ARTWORK_CROSSFADE_MS in 360L..400L)
+    }
+
+    @Test
+    fun `anchored hero cover starts at full opacity synthesizes album rect when hidden and preserves exit clarity`() {
+        val w = 1200
+        val h = 2670
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(w, h)
+        val cardRect = StandbyRect(46f, 920f, 1154f, 1502f) // 1108 x 582 实机尺寸
+        val coverRectInCanvas = StandbyRect(140f, 140f, 1060f, 1060f)
+
+        // 1. albumRect == null（隐藏封面模式）时合成卡片左侧默认封面矩形，中心严格落于卡片内。
+        val hiddenAlbumAnchor = StandbyTransitionAnchor(
+            cardRect = cardRect,
+            albumRect = null,
+            cardCornerRadiusPx = 84f,
+        )
+        val syntheticAlbum = StandbyAodPolicy.resolveAnchoredAlbumRect(hiddenAlbumAnchor)
+        assertTrue(syntheticAlbum.isValid)
+        assertEquals(syntheticAlbum.width, syntheticAlbum.height, 0.01f)
+        assertTrue(syntheticAlbum.left >= cardRect.left)
+        assertTrue(syntheticAlbum.right <= cardRect.right)
+        assertEquals(cardRect.centerY, syntheticAlbum.centerY, 0.01f)
+
+        val enterStart = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = hiddenAlbumAnchor,
+            coverRectInCanvas = coverRectInCanvas,
+            coverHasArtwork = true,
+        )
+        assertEquals("有图且有卡片锚点时入场帧 0 封面必须以 1.0f 直接起飞", 1f, enterStart.coverAlpha, 0.0001f)
+        assertEquals(-90f, enterStart.coverTransform.rotationDegrees, 0.001f)
+        val startCenter = StandbyAodPolicy.mapCanvasPointToContainer(
+            geometry,
+            coverRectInCanvas.centerX + enterStart.coverTransform.translationX,
+            coverRectInCanvas.centerY + enterStart.coverTransform.translationY,
+        )
+        assertEquals(syntheticAlbum.centerX, startCenter.x, 0.5f)
+        assertEquals(syntheticAlbum.centerY, startCenter.y, 0.5f)
+
+        // 2. 合成兜底（albumRect == null）退场阶段：p: 1.0 -> 0.12 保持 coverAlpha=1.0 清晰缩回，末 12% 柔和融隐。
+        val exitAtQuarter = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.25f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = hiddenAlbumAnchor,
+            coverRectInCanvas = coverRectInCanvas,
+            coverHasArtwork = true,
+        )
+        val exitAtThreshold = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.12f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = hiddenAlbumAnchor,
+            coverRectInCanvas = coverRectInCanvas,
+            coverHasArtwork = true,
+        )
+        val exitMidBlend = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.06f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = hiddenAlbumAnchor,
+            coverRectInCanvas = coverRectInCanvas,
+            coverHasArtwork = true,
+        )
+        val exitEnd = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = hiddenAlbumAnchor,
+            coverRectInCanvas = coverRectInCanvas,
+            coverHasArtwork = true,
+        )
+        assertEquals(1f, exitAtQuarter.coverAlpha, 0.0001f)
+        assertEquals(1f, exitAtThreshold.coverAlpha, 0.0001f)
+        assertEquals(0.5f, exitMidBlend.coverAlpha, 0.01f)
+        assertEquals(0f, exitEnd.coverAlpha, 0.0001f)
+    }
+
+    @Test
+    fun `anchored cover corner radius interpolates from album thumbnail corner to standby corner`() {
+        val w = 1200
+        val h = 2670
+        val cardRect = StandbyRect(46f, 920f, 1154f, 1502f)
+        val albumRect = StandbyRect(96f, 1347f, 259f, 1510f) // 163x163 实机尺寸
+        val coverRectInCanvas = StandbyRect(140f, 140f, 1060f, 1060f) // 920x920
+        val anchor = StandbyTransitionAnchor(
+            cardRect = cardRect,
+            albumRect = albumRect,
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 30f,
+        )
+        val startState = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        val midState = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.5f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        val endState = StandbyAodPolicy.evaluateMorphState(
+            progress = 1f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        val expectedStartScreenCorner = requireNotNull(startState.coverCornerRadiusPx) * startState.coverTransform.scaleX
+        assertEquals(30f, expectedStartScreenCorner, 0.25f)
+        val expectedEndCorner = 920f * StandbyAodPolicy.COVER_CORNER_FRACTION
+        assertEquals(expectedEndCorner, requireNotNull(endState.coverCornerRadiusPx), 0.25f)
+        assertEquals(
+            (requireNotNull(startState.coverCornerRadiusPx) + expectedEndCorner) / 2f,
+            requireNotNull(midState.coverCornerRadiusPx),
+            0.25f,
+        )
+        // 无真实 albumRect 时直接使用目标圆角
+        val syntheticOnly = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor.copy(albumRect = null),
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        assertEquals(expectedEndCorner, requireNotNull(syntheticOnly.coverCornerRadiusPx), 0.25f)
+    }
+
+    @Test
+    fun `background transform maps card 1-to-1 at p0 returns identity at p1 and morph corner lerps to screen corner`() {
+        val w = 1200
+        val h = 2670
+        val density = 3f
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(w, h)
+        val cardRect = StandbyRect(46f, 920f, 1154f, 1502f) // 1108x582
+        val anchor = StandbyTransitionAnchor(
+            cardRect = cardRect,
+            albumRect = StandbyRect(96f, 1347f, 259f, 1510f),
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 30f,
+        )
+        val coverRect = StandbyRect(140f, 140f, 1060f, 1060f)
+        val screenCornerPx = 132f // 44dp @ 3x
+
+        val start = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = density,
+            anchor = anchor,
+            coverRectInCanvas = coverRect,
+            screenCornerRadiusPx = screenCornerPx,
+        )
+        assertEquals(84f, start.morphCornerRadiusPx, 0.01f)
+        // 旋转 90° 画布下，backgroundTransform.scaleX 对应竖屏高度比，scaleY 对应竖屏宽度比
+        assertEquals(cardRect.height / geometry.canvasWidth.toFloat(), start.backgroundTransform.scaleX, 0.001f)
+        assertEquals(cardRect.width / geometry.canvasHeight.toFloat(), start.backgroundTransform.scaleY, 0.001f)
+        val mappedBgCenter = StandbyAodPolicy.mapCanvasPointToContainer(
+            geometry,
+            geometry.canvasWidth / 2f + start.backgroundTransform.translationX,
+            geometry.canvasHeight / 2f + start.backgroundTransform.translationY,
+        )
+        assertEquals(cardRect.centerX, mappedBgCenter.x, 0.5f)
+        assertEquals(cardRect.centerY, mappedBgCenter.y, 0.5f)
+
+        val mid = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.5f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = density,
+            anchor = anchor,
+            coverRectInCanvas = coverRect,
+            screenCornerRadiusPx = screenCornerPx,
+        )
+        assertEquals((84f + 132f) / 2f, mid.morphCornerRadiusPx, 0.1f)
+
+        val end = StandbyAodPolicy.evaluateMorphState(
+            progress = 1f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = density,
+            anchor = anchor,
+            coverRectInCanvas = coverRect,
+            screenCornerRadiusPx = screenCornerPx,
+        )
+        assertEquals(StandbyBackgroundMorphTransform.IDENTITY, end.backgroundTransform)
+        assertEquals(screenCornerPx, end.morphCornerRadiusPx, 0.01f)
+        assertNull(end.morphClipRect)
+
+        // screenCornerRadiusPx 未提供时回落到 DEFAULT_SCREEN_CORNER_RADIUS_DP * density
+        val defaultEnd = StandbyAodPolicy.evaluateMorphState(
+            progress = 1f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = density,
+            anchor = anchor,
+            coverRectInCanvas = coverRect,
+        )
+        assertEquals(StandbyAodPolicy.DEFAULT_SCREEN_CORNER_RADIUS_DP * density, defaultEnd.morphCornerRadiusPx, 0.01f)
+    }
+
+    @Test
+    fun `backing and backing translation sizes preserve Apple Music ~70 percent hierarchy`() {
+        val defaultMain = StandbyAodPolicy.standbyMainTextSizeSp(18)
+        val defaultBacking = StandbyAodPolicy.standbyBackingTextSizeSp(cardBackingSp = 17, cardMainSp = 18)
+        val defaultBackingTranslation = StandbyAodPolicy.standbyBackingTranslationTextSizeSp(
+            cardTranslationSp = 15,
+            cardMainSp = 18,
+            cardBackingSp = 17,
+        )
+        assertEquals(23.4f, defaultMain, 0.05f)
+        assertEquals(16.49f, defaultBacking, 0.05f)
+        assertTrue(
+            "默认伴唱字号应落在主句 ~70% 区间: ratio=${defaultBacking / defaultMain}",
+            (defaultBacking / defaultMain) in 0.68f..0.72f,
+        )
+        assertTrue(defaultBackingTranslation <= defaultBacking * StandbyAodPolicy.MAX_BACKING_TRANSLATION_TO_BACKING_RATIO + 0.01f)
+        assertEquals(14.84f, defaultBackingTranslation, 0.05f)
+
+        // 即使伴唱字号被用户调得很大，也不得突破主句 MAX_BACKING_TO_MAIN_RATIO (0.72)
+        val cappedBacking = StandbyAodPolicy.standbyBackingTextSizeSp(cardBackingSp = 24, cardMainSp = 18)
+        assertTrue(cappedBacking <= defaultMain * StandbyAodPolicy.MAX_BACKING_TO_MAIN_RATIO + 0.001f)
+        // 用户调大主句与伴唱字号时仍单调上升
+        val largerBacking = StandbyAodPolicy.standbyBackingTextSizeSp(cardBackingSp = 22, cardMainSp = 24)
+        assertTrue(largerBacking > defaultBacking)
+    }
+
+    @Test
+    fun `resolveExitLiveAnchor filters squished full aod blends mid flight and locks final frame`() {
+        val enterAnchor = StandbyTransitionAnchor(
+            cardRect = StandbyRect(46f, 921f, 1154f, 1503f), // 1108x582
+            albumRect = StandbyRect(96f, 967f, 259f, 1130f),
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 24f,
+        )
+        val squishedAod = StandbyTransitionAnchor(
+            cardRect = StandbyRect(46f, 1000f, 1154f, 1429f), // 429px (< 0.88 * 582)
+            albumRect = StandbyRect(96f, 1020f, 259f, 1183f),
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 24f,
+        )
+        val shiftedLive = StandbyTransitionAnchor(
+            cardRect = StandbyRect(46f, 1041f, 1154f, 1623f), // +120px
+            albumRect = StandbyRect(96f, 1087f, 259f, 1250f), // +120px
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 32f,
+        )
+
+        // 1. Full AOD 压缩高度 (< 0.88x) 必须被忽略
+        val ignored = StandbyAodPolicy.resolveExitLiveAnchor(
+            currentAnchor = enterAnchor,
+            liveAnchor = squishedAod,
+            referenceCardHeightPx = 582f,
+            dtMs = 16f,
+            progress = 0.8f,
+        )
+        assertEquals(enterAnchor, ignored)
+
+        // 2. p > 0.20 指数平滑追随 120px 偏移：单帧只迈出一部分，不硬跳
+        val midBlended = StandbyAodPolicy.resolveExitLiveAnchor(
+            currentAnchor = enterAnchor,
+            liveAnchor = shiftedLive,
+            referenceCardHeightPx = 582f,
+            dtMs = 16f,
+            progress = 0.6f,
+        )
+        assertTrue(
+            "p=0.6 应平滑追随而非单帧硬跳: albumTop=${midBlended.albumRect!!.top}",
+            midBlended.albumRect.top > 967f && midBlended.albumRect.top < 1087f,
+        )
+        assertTrue(
+            "albumCornerRadiusPx 应同步平滑过渡: corner=${midBlended.albumCornerRadiusPx}",
+            midBlended.albumCornerRadiusPx > 24f && midBlended.albumCornerRadiusPx < 32f,
+        )
+
+        // 3. p <= 0.04 末段精确锁死真实锚点（0px 误差）
+        val snapped = StandbyAodPolicy.resolveExitLiveAnchor(
+            currentAnchor = midBlended,
+            liveAnchor = shiftedLive,
+            referenceCardHeightPx = 582f,
+            dtMs = 16f,
+            progress = 0.04f,
+        )
+        assertEquals(shiftedLive, snapped)
+    }
+
+    @Test
+    fun `real album exit keeps cover opaque until final frame and converges elevation to zero`() {
+        val w = 1200
+        val h = 2670
+        val anchor = StandbyTransitionAnchor(
+            cardRect = StandbyRect(46f, 920f, 1154f, 1502f),
+            albumRect = StandbyRect(96f, 967f, 259f, 1130f),
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 30f,
+        )
+        val coverRect = StandbyRect(140f, 140f, 1060f, 1060f)
+
+        val exitMid = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.5f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRect,
+            coverHasArtwork = true,
+        )
+        val exitAlmostEnd = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.005f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRect,
+            coverHasArtwork = true,
+        )
+        val exitZero = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRect,
+            coverHasArtwork = true,
+        )
+        assertEquals(1f, exitMid.coverAlpha, 0.0001f)
+        assertEquals("真实 albumRect 退场末帧前封面必须保持实心 1.0f", 1f, exitAlmostEnd.coverAlpha, 0.0001f)
+        assertEquals(0f, exitZero.coverAlpha, 0.0001f)
+        assertEquals(0.5f, exitMid.coverElevationFraction, 0.0001f)
+        assertEquals(0.005f, exitAlmostEnd.coverElevationFraction, 0.0001f)
+        assertEquals(0f, exitZero.coverElevationFraction, 0.0001f)
+    }
+
+    @Test
+    fun `resolveExitLiveAnchor and evaluateMorphState align morphClipRect and backgroundTransform from shrunk card to expanded lockscreen card`() {
+        val w = 1200
+        val h = 2670
+        val density = 3f
+        val shrunkAnchor = StandbyTransitionAnchor(
+            cardRect = StandbyRect(74f, 1188f, 1126f, 1734f), // 1053x546 (0.95x Full AOD)
+            albumRect = StandbyRect(121f, 1231f, 276f, 1386f), // 155x155
+            cardCornerRadiusPx = 78f,
+            albumCornerRadiusPx = 28f,
+        )
+        val squishedAod = StandbyTransitionAnchor(
+            cardRect = StandbyRect(46f, 1020f, 1154f, 1449f), // 429px (< 0.88 * 575)
+            albumRect = StandbyRect(96f, 1050f, 259f, 1213f),
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 30f,
+        )
+        val expandedLockCard = StandbyTransitionAnchor(
+            cardRect = StandbyRect(46f, 897f, 1154f, 1472f), // 1108x575
+            albumRect = StandbyRect(96f, 940f, 259f, 1103f), // 163x163
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 32f,
+        )
+        val referenceHeight = expandedLockCard.cardRect.height // 575f
+        // Full AOD 429px 必须被抗压缩基准过滤掉
+        val stillShrunk = StandbyAodPolicy.resolveExitLiveAnchor(
+            currentAnchor = shrunkAnchor,
+            liveAnchor = squishedAod,
+            referenceCardHeightPx = referenceHeight,
+            dtMs = 16f,
+            progress = 0.85f,
+        )
+        assertEquals(shrunkAnchor, stillShrunk)
+
+        // 卡片展开后平滑追随，末帧锁死 expandedLockCard
+        val midBlended = StandbyAodPolicy.resolveExitLiveAnchor(
+            currentAnchor = stillShrunk,
+            liveAnchor = expandedLockCard,
+            referenceCardHeightPx = referenceHeight,
+            dtMs = 16f,
+            progress = 0.50f,
+        )
+        assertTrue(midBlended.cardRect.top < shrunkAnchor.cardRect.top && midBlended.cardRect.top > expandedLockCard.cardRect.top)
+        assertTrue(midBlended.cardRect.width > shrunkAnchor.cardRect.width && midBlended.cardRect.width < expandedLockCard.cardRect.width)
+
+        val finalAnchor = StandbyAodPolicy.resolveExitLiveAnchor(
+            currentAnchor = midBlended,
+            liveAnchor = expandedLockCard,
+            referenceCardHeightPx = referenceHeight,
+            dtMs = 16f,
+            progress = 0f,
+        )
+        assertEquals(expandedLockCard, finalAnchor)
+
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(w, h)
+        val coverRect = StandbyRect(140f, 140f, 1060f, 1060f)
+        val finalState = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = density,
+            anchor = finalAnchor,
+            coverRectInCanvas = coverRect,
+            coverHasArtwork = true,
+            screenCornerRadiusPx = 126f,
+        )
+        val clip = requireNotNull(finalState.morphClipRect)
+        assertEquals(expandedLockCard.cardRect.left, clip.left, 0.5f)
+        assertEquals(expandedLockCard.cardRect.top, clip.top, 0.5f)
+        assertEquals(expandedLockCard.cardRect.right, clip.right, 0.5f)
+        assertEquals(expandedLockCard.cardRect.bottom, clip.bottom, 0.5f)
+        assertEquals(expandedLockCard.cardCornerRadiusPx, finalState.morphCornerRadiusPx, 0.5f)
+
+        val expectedLocalCenter = StandbyAodPolicy.mapContainerPointToCanvas(
+            geometry = geometry,
+            containerX = expandedLockCard.cardRect.centerX,
+            containerY = expandedLockCard.cardRect.centerY,
+        )
+        assertEquals(expectedLocalCenter.x - geometry.canvasWidth / 2f, finalState.backgroundTransform.translationX, 0.5f)
+        assertEquals(expectedLocalCenter.y - geometry.canvasHeight / 2f, finalState.backgroundTransform.translationY, 0.5f)
+        assertEquals(expandedLockCard.cardRect.height, finalState.backgroundTransform.scaleX * geometry.canvasWidth, 0.5f)
+        assertEquals(expandedLockCard.cardRect.width, finalState.backgroundTransform.scaleY * geometry.canvasHeight, 0.5f)
+    }
+
+    @Test
+    fun `direct biometric unlock mode and exit animation gate match HyperOS behavior`() {
+        for (mode in intArrayOf(1, 2, 5, 6)) {
+            assertTrue("mode=$mode 应判定为直进解锁", StandbyAodPolicy.isDirectBiometricUnlockMode(mode))
+        }
+        for (mode in intArrayOf(-1, 0, 3, 4, 7, 8)) {
+            assertFalse("mode=$mode 不应判定为直进解锁", StandbyAodPolicy.isDirectBiometricUnlockMode(mode))
+        }
+
+        assertTrue(
+            "普通亮屏回锁屏界面（非直进且锁屏锁定）必须播放退场动画",
+            StandbyAodPolicy.shouldAnimateStandbyExit(directUnlockActive = false, keyguardLocked = true),
+        )
+        assertTrue(
+            "非直进且无法读取 Keyguard 状态时兜底保留退场动画",
+            StandbyAodPolicy.shouldAnimateStandbyExit(directUnlockActive = false, keyguardLocked = null),
+        )
+        assertFalse(
+            "触发直进解锁信号即使 keyguard 尚未刷新为 false 也必须屏蔽退场动画",
+            StandbyAodPolicy.shouldAnimateStandbyExit(directUnlockActive = true, keyguardLocked = true),
+        )
+        assertFalse(
+            "触发直进解锁且已解锁必须屏蔽退场动画",
+            StandbyAodPolicy.shouldAnimateStandbyExit(directUnlockActive = true, keyguardLocked = false),
+        )
+        assertFalse(
+            "锁屏已解除（isKeyguardLocked=false）必须屏蔽退场动画",
+            StandbyAodPolicy.shouldAnimateStandbyExit(directUnlockActive = false, keyguardLocked = false),
         )
     }
 }

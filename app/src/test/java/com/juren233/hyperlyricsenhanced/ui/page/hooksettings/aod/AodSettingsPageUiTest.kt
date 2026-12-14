@@ -403,7 +403,7 @@ class AodSettingsPageUiTest {
         assertEquals(0, count("模糊值自定义"))
         assertEquals(0, count("歌词模糊动画"))
 
-        // 再切回 Standby 验证弹窗与状态持久化；切「歌词」标签页验证显示下一句歌词隐藏。
+        // 再切回 Standby 验证弹窗与状态持久化；切「歌词」标签页验证显示下一句歌词与非对唱居中隐藏。
         compose.onNodeWithText("全屏Standby").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("歌词").performClick()
@@ -411,6 +411,22 @@ class AodSettingsPageUiTest {
         assertEquals(0, count("显示下一句歌词"))
         assertEquals(1, count("翻译/发音显示"))
         assertEquals(1, count("纯音乐隐藏占位歌词"))
+        // 开启对唱歌词后，Standby 仅保留「合唱歌词居中显示」，隐藏不生效的「非对唱歌曲恢复居中」。
+        val centerNonDuetText = RuntimeEnvironment.getApplication().getString(R.string.title_aod_center_non_duet_song)
+        val centerGroupText = RuntimeEnvironment.getApplication().getString(R.string.title_center_group_vocals)
+        compose.onNodeWithText("对唱歌词").performClick()
+        compose.waitForIdle()
+        assertEquals(0, count(centerNonDuetText))
+        assertEquals(1, count(centerGroupText))
+        // 切回歌词卡片样式后，「非对唱歌曲恢复居中」恢复显示。
+        compose.onNodeWithText("动态效果").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("歌词卡片").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("歌词").performClick()
+        compose.waitForIdle()
+        assertEquals(1, count(centerNonDuetText))
+        assertEquals(1, count(centerGroupText))
     }
 
     @Test

@@ -14,6 +14,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Matrix
 import android.media.session.MediaController
 import android.media.session.PlaybackState
 import android.os.Handler
@@ -57,6 +58,7 @@ import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @SuppressLint("UseKtx")
@@ -285,7 +287,7 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
     )
     NotificationMediaAodLyricHooker.applyLyricRowOrder(overlay, textStyle.swapTranslation)
     NotificationMediaAodLyricHooker.updateLockScreenLineSpacing(overlay)
-    overlay.main.setTextColor(api.getTitleText(holder).currentTextColor)
+    applyLockScreenAodRowColors(overlay, api.getTitleText(holder).currentTextColor)
     val simplifyWords = NotificationMediaAodLyricHooker.isSimplifyTraditionalLyricsActive(
         lyricPackage?.takeIf { it.isNotBlank() } ?: mediaPackage
     )
@@ -299,21 +301,6 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
             context = player.context,
         ),
         playing = state.playing && state.aodActive,
-    )
-    overlay.backing.setTextColor(api.getTitleText(holder).currentTextColor)
-    overlay.overlappingMain.setTextColor(api.getTitleText(holder).currentTextColor)
-    overlay.overlappingBacking.setTextColor(api.getTitleText(holder).currentTextColor)
-    val translationColor = api.getArtistText(holder).currentTextColor
-    overlay.translation.setTextColor(translationColor)
-    overlay.backingTranslation.setTextColor(translationColor)
-    overlay.overlappingTranslation.setTextColor(translationColor)
-    overlay.overlappingBackingTranslation.setTextColor(translationColor)
-    overlay.next.setTextColor(
-        if (textStyle.nextLyricStyle == RootConstants.AOD_NEXT_LYRIC_STYLE_BACKING) {
-            api.getTitleText(holder).currentTextColor
-        } else {
-            translationColor
-        }
     )
     overlay.fullAodActive = state.fullAod
     if (overlay.root.visibility == View.GONE) {
@@ -402,7 +389,8 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         ?: api.getArtistText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
         ?: LyriconDataBridge.currentSong?.artist?.trim().orEmpty()
     val artworkIcon = api.artworkIcon(mediaData)
-    val albumDrawable = (api.getAlbumView(holder) as? ImageView)?.drawable
+    val albumDrawable = api.getAlbumImageView(holder)?.drawable
+        ?: (api.getAlbumView(holder) as? ImageView)?.drawable
     val hasContent = preparedLines.isNotEmpty() ||
         title.isNotBlank() ||
         artworkIcon != null ||
@@ -415,6 +403,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         hasContent = hasContent,
         packageMatches = packageMatches,
         pauseStyle = textStyle.pauseStyle,
+        interactive = interactive,
     )
 
     val decisionReason = if (show) {
@@ -422,6 +411,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     } else {
         when {
             !enabled -> "feature_disabled"
+            interactive -> "screen_interactive"
             !state.fullAod -> "waiting_full_aod"
             !state.playing &&
                 textStyle.pauseStyle != RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS ->
@@ -457,7 +447,28 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     updatePositionPolling()
 
     if (!show) {
-        NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
+        val animateExit = shouldAnimateStandbyExit(player.context)
+        val exitRoot = if (animateExit) {
+            (player.rootView as? ViewGroup)?.takeIf { it !== player }
+        } else {
+            null
+        }
+        val exitAnchor = exitRoot?.let { rootContainer ->
+            captureStandbyTransitionAnchor(
+                rootContainer = rootContainer,
+                api = api,
+                holder = holder,
+                player = player,
+                fromDesktop = false,
+            )
+        }
+        NotificationMediaAodLyricHooker.dismissStandbyOverlay(
+            state = state,
+            animate = animateExit,
+            anchor = exitAnchor,
+            nativeAlbumView = if (animateExit) resolveNativeAlbumView(api, holder) else null,
+            liveAnchorProvider = exitRoot?.let { createStandbyLiveAnchorProvider(it, api, holder, player) },
+        )
         DisplayDiagnosticLogger.log(
             channel = "AOD_LOCK",
             result = "hidden",
@@ -487,9 +498,25 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     if (existing != null && existing.hostContainer !== rootContainer) {
         NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
     }
-    val standby = state.standbyOverlay ?: createStandbyOverlay(rootContainer, player.context).also {
+    val reusedStandby = state.standbyOverlay
+    val nativeAlbumView = resolveNativeAlbumView(api, holder)
+    val liveAnchorProvider = createStandbyLiveAnchorProvider(rootContainer, api, holder, player)
+    val needsEnterAnchor = reusedStandby == null || reusedStandby.isExiting
+    val enterAnchor = if (needsEnterAnchor) {
+        captureStandbyTransitionAnchor(
+            rootContainer = rootContainer,
+            api = api,
+            holder = holder,
+            player = player,
+            fromDesktop = state.enteringFromDesktop,
+        )
+    } else {
+        null
+    }
+    val standby = reusedStandby ?: createStandbyOverlay(rootContainer, player.context).also {
         state.standbyOverlay = it
     }
+    val frameRefresh = { requestAodFrameRefresh(controller.javaClass.classLoader) }
     val simplifyTraditional = NotificationMediaAodLyricHooker.isSimplifyTraditionalLyricsActive(
         activePlayerPackage
     )
@@ -501,6 +528,22 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         )
     } == true
 
+    // 退场中途反向接续时必须先解除 isExiting，bind 才能写入新状态；
+    // 首次新建则先 bind（同步就绪封面与流光），再启动从锁屏卡片变形展开的入场动画。
+    if (reusedStandby != null && reusedStandby.isExiting) {
+        reusedStandby.cancelExitAndAnimateEnter(
+            anchor = enterAnchor,
+            nativeAlbumView = nativeAlbumView,
+            liveAnchorProvider = liveAnchorProvider,
+            fromDesktop = state.enteringFromDesktop,
+            requestFrameRefresh = frameRefresh,
+        )
+    } else if (reusedStandby != null) {
+        reusedStandby.updateLiveAnchorContext(
+            nativeAlbumView = nativeAlbumView,
+            liveAnchorProvider = liveAnchorProvider,
+        )
+    }
     standby.bind(
         title = title,
         artist = artist,
@@ -518,14 +561,262 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         mainTypeface = api.getTitleText(holder).typeface,
         secondaryTypeface = api.getArtistText(holder).typeface,
     )
+    if (reusedStandby == null && state.aodActive) {
+        standby.animateEnter(
+            anchor = enterAnchor,
+            nativeAlbumView = nativeAlbumView,
+            liveAnchorProvider = liveAnchorProvider,
+            fromDesktop = state.enteringFromDesktop,
+            requestFrameRefresh = frameRefresh,
+        )
+    }
     standby.root.bringToFront()
+    val debugAnchorExtra = if (BuildConfig.DEBUG) {
+        val anchorSnapshot = enterAnchor ?: standby.transitionAnchorSnapshot
+        ", ${formatStandbyAnchorDebug(anchorSnapshot)}"
+    } else {
+        ""
+    }
     DisplayDiagnosticLogger.log(
         channel = "AOD_LOCK",
         result = "shown",
         reason = "standby_visible",
-        extra = "interactive=$interactive, fullAod=${state.fullAod}, lines=${preparedLines.size}, activeIndex=$activeIndex",
+        extra = "interactive=$interactive, fullAod=${state.fullAod}, fromDesktop=${state.enteringFromDesktop}, anchored=${enterAnchor != null}, lines=${preparedLines.size}, activeIndex=$activeIndex$debugAnchorExtra",
         dedupeKey = diagnosticKey,
     )
     NotificationMediaAodLyricHooker.requestAodFrameRefresh(controller.javaClass.classLoader)
 }
+
+internal fun resolveNativeAlbumView(api: NativeApi, holder: Any): View? =
+    api.getAlbumView(holder) ?: api.getAlbumImageView(holder)
+
+internal fun createStandbyLiveAnchorProvider(
+    rootContainer: ViewGroup,
+    api: NativeApi,
+    holder: Any,
+    player: ViewGroup,
+): () -> StandbyTransitionAnchor? {
+    val rootRef = WeakReference(rootContainer)
+    val holderRef = WeakReference(holder)
+    val playerRef = WeakReference(player)
+    return {
+        val currentRoot = rootRef.get()
+        val currentHolder = holderRef.get()
+        val currentPlayer = playerRef.get()
+        if (currentRoot != null && currentHolder != null && currentPlayer != null &&
+            currentRoot.isAttachedToWindow && currentPlayer.isAttachedToWindow
+        ) {
+            captureStandbyTransitionAnchor(
+                rootContainer = currentRoot,
+                api = api,
+                holder = currentHolder,
+                player = currentPlayer,
+                fromDesktop = false,
+            )
+        } else {
+            null
+        }
+    }
+}
+
+internal fun captureStandbyTransitionAnchor(
+    rootContainer: ViewGroup,
+    api: NativeApi,
+    holder: Any,
+    player: ViewGroup,
+    fromDesktop: Boolean,
+): StandbyTransitionAnchor? {
+    if (fromDesktop) return null
+    val cardView = api.getMediaBackground(holder)?.takeIf { it.isShown && it.width > 0 && it.height > 0 }
+        ?: player.takeIf { it.isShown && it.width > 0 && it.height > 0 }
+        ?: return null
+    val cardRect = viewRectInContainer(cardView, rootContainer) ?: return null
+    if (cardRect.right <= 0f || cardRect.bottom <= 0f ||
+        cardRect.left >= rootContainer.width || cardRect.top >= rootContainer.height
+    ) {
+        return null
+    }
+    val albumCandidates = listOfNotNull(
+        api.getAlbumImageView(holder),
+        api.getAlbumView(holder),
+    ).distinct()
+    var capturedAlbumView: View? = null
+    var albumRect: StandbyRect? = null
+    for (candidate in albumCandidates) {
+        if (!candidate.isShown || candidate.width <= 0 || candidate.height <= 0) continue
+        val rect = viewRectInContainer(candidate, rootContainer)?.takeIf { it.isValid }
+        if (rect != null) {
+            capturedAlbumView = candidate
+            albumRect = rect
+            break
+        }
+    }
+    val cornerRadiusPx = resolveStandbyCardCornerRadiusPx(player.context)
+    val rawAlbumCornerRadiusPx = resolveStandbyAlbumCornerRadiusPx(player.context)
+    val albumCornerRadiusPx = if (albumRect != null) {
+        rawAlbumCornerRadiusPx.coerceIn(0f, minOf(albumRect.width, albumRect.height) / 2f)
+    } else {
+        rawAlbumCornerRadiusPx
+    }
+    return StandbyTransitionAnchor(
+        cardRect = cardRect,
+        albumRect = albumRect,
+        cardCornerRadiusPx = cornerRadiusPx,
+        albumCornerRadiusPx = albumCornerRadiusPx,
+        albumScaleX = capturedAlbumView?.scaleX,
+        albumRotationY = capturedAlbumView?.rotationY,
+    )
+}
+
+internal fun viewRectInContainer(view: View, container: ViewGroup): StandbyRect? {
+    if (view.width <= 0 || view.height <= 0 || container.width <= 0 || container.height <= 0) return null
+    val w = view.width.toFloat()
+    val h = view.height.toFloat()
+    val pts = floatArrayOf(0f, 0f, w, 0f, 0f, h, w, h)
+    var current: View? = view
+    var isDescendant = false
+    var hasNonZeroScaleChain = true
+    var has3dRotation = false
+    while (current != null) {
+        if (current === container) {
+            isDescendant = true
+            break
+        }
+        if (abs(current.scaleX) <= 0.001f || abs(current.scaleY) <= 0.001f) {
+            hasNonZeroScaleChain = false
+        }
+        if (abs(current.rotationX) > 0.01f || abs(current.rotationY) > 0.01f) {
+            has3dRotation = true
+        }
+        val matrix = current.matrix
+        if (!matrix.isIdentity) {
+            matrix.mapPoints(pts)
+        }
+        val parent = current.parent as? View
+        val offsetX = (current.left - (parent?.scrollX ?: 0)).toFloat()
+        val offsetY = (current.top - (parent?.scrollY ?: 0)).toFloat()
+        for (i in pts.indices step 2) {
+            pts[i] += offsetX
+            pts[i + 1] += offsetY
+        }
+        current = parent
+    }
+    if (!isDescendant) return null
+    boundsRectFromPoints(pts)?.takeIf { it.isValid }?.let { return it }
+
+    // 切歌 FlipAnimation 侧立瞬间（rotationY/rotationX 约 90°/270°）投影宽或高可能短暂 < 1px：
+    // 若父链缩放均非零，退回忽略 3D 旋转、按 |scaleX|/|scaleY| + 2D rotation + translation 计算外包矩形。
+    if (!hasNonZeroScaleChain || !has3dRotation) return null
+    val fallbackMatrix = Matrix()
+    val fallbackPts = floatArrayOf(0f, 0f, w, 0f, 0f, h, w, h)
+    var node: View? = view
+    while (node != null && node !== container) {
+        val sx = abs(node.scaleX)
+        val sy = abs(node.scaleY)
+        val rot = node.rotation
+        val tx = node.translationX
+        val ty = node.translationY
+        if (sx != 1f || sy != 1f || rot != 0f || tx != 0f || ty != 0f) {
+            val pivotX = node.pivotX
+            val pivotY = node.pivotY
+            fallbackMatrix.reset()
+            fallbackMatrix.postTranslate(-pivotX, -pivotY)
+            fallbackMatrix.postScale(sx, sy)
+            if (rot != 0f) fallbackMatrix.postRotate(rot)
+            fallbackMatrix.postTranslate(pivotX + tx, pivotY + ty)
+            fallbackMatrix.mapPoints(fallbackPts)
+        }
+        val parent = node.parent as? View
+        val offsetX = (node.left - (parent?.scrollX ?: 0)).toFloat()
+        val offsetY = (node.top - (parent?.scrollY ?: 0)).toFloat()
+        for (i in fallbackPts.indices step 2) {
+            fallbackPts[i] += offsetX
+            fallbackPts[i + 1] += offsetY
+        }
+        node = parent
+    }
+    return boundsRectFromPoints(fallbackPts)?.takeIf { it.isValid }
+}
+
+private fun boundsRectFromPoints(pts: FloatArray): StandbyRect? {
+    var minX = pts[0]
+    var maxX = pts[0]
+    var minY = pts[1]
+    var maxY = pts[1]
+    for (i in 2 until pts.size step 2) {
+        val x = pts[i]
+        val y = pts[i + 1]
+        if (!x.isFinite() || !y.isFinite()) return null
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+    }
+    return StandbyRect(minX, minY, maxX, maxY)
+}
+
+@SuppressLint("DiscouragedApi")
+private fun resolveSystemUiDimenPx(
+    context: Context,
+    names: Array<String>,
+    fallbackDp: Float,
+): Float {
+    val resources = context.resources
+    for (name in names) {
+        val id = runCatching {
+            resources.getIdentifier(name, "dimen", context.packageName)
+                .takeIf { it > 0 }
+                ?: resources.getIdentifier(name, "dimen", "com.android.systemui")
+        }.getOrDefault(0)
+        if (id > 0) {
+            val dimen = runCatching { resources.getDimension(id) }.getOrDefault(0f)
+            if (dimen > 0f) return dimen
+        }
+    }
+    return fallbackDp * resources.displayMetrics.density
+}
+
+private fun resolveStandbyCardCornerRadiusPx(context: Context): Float =
+    resolveSystemUiDimenPx(
+        context = context,
+        names = arrayOf("notification_item_bg_radius"),
+        fallbackDp = StandbyAodPolicy.DEFAULT_CARD_CORNER_RADIUS_DP,
+    )
+
+private fun resolveStandbyAlbumCornerRadiusPx(context: Context): Float =
+    resolveSystemUiDimenPx(
+        context = context,
+        names = arrayOf("media_album_radius", "notification_media_album_radius"),
+        fallbackDp = StandbyAodPolicy.DEFAULT_ALBUM_CORNER_RADIUS_DP,
+    )
+
+@SuppressLint("DiscouragedApi")
+internal fun resolveStandbyExpandedCardHeightPx(context: Context): Float {
+    val resources = context.resources
+    val id = runCatching {
+        resources.getIdentifier("qs_media_session_height_expanded", "dimen", context.packageName)
+            .takeIf { it > 0 }
+            ?: resources.getIdentifier("qs_media_session_height_expanded", "dimen", "com.android.systemui")
+    }.getOrDefault(0)
+    if (id <= 0) return 0f
+    return runCatching { resources.getDimension(id) }.getOrDefault(0f).coerceAtLeast(0f)
+}
+
+/**
+ * 锁屏 AOD 媒体卡片歌词配色：当前句原文（含伴唱/重叠原文）沿用卡片主标题色，
+ * 翻译/发音与下一句歌词统一采用与当前句尚未演唱部分一致的透明度（[AodWordSyncTextView.DIM_ALPHA_FACTOR]）。
+ */
+internal fun applyLockScreenAodRowColors(overlay: LyricOverlay, titleColor: Int) {
+    val unsungColor = AodWordSyncTextView.withDimAlpha(titleColor)
+    overlay.main.setTextColor(titleColor)
+    overlay.backing.setTextColor(titleColor)
+    overlay.overlappingMain.setTextColor(titleColor)
+    overlay.overlappingBacking.setTextColor(titleColor)
+    overlay.translation.setTextColor(unsungColor)
+    overlay.backingTranslation.setTextColor(unsungColor)
+    overlay.overlappingTranslation.setTextColor(unsungColor)
+    overlay.overlappingBackingTranslation.setTextColor(unsungColor)
+    overlay.next.setTextColor(unsungColor)
+}
+
 

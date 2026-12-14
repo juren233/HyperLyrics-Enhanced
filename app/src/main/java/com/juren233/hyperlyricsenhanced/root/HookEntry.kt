@@ -641,7 +641,10 @@ class HookEntry : XposedModule() {
             optionalRuntime("pure_music_gate", { IslandPureMusicGate.stop() }) {
                 IslandPureMusicGate.start { prefs }
             }
-            MediaMetadataHelper.setArtworkResolvedListener(BaseIslandRenderer::refreshActiveIsland)
+            MediaMetadataHelper.setArtworkResolvedListener {
+                BaseIslandRenderer.refreshActiveIsland()
+                NotificationMediaAodLyricHooker.refresh()
+            }
             MediaMetadataHelper.setMediaInfoChangedListener { packageName ->
                 if (packageName == LyriconDataBridge.currentLyricPackageName) {
                     BaseIslandRenderer.refreshActiveIsland()

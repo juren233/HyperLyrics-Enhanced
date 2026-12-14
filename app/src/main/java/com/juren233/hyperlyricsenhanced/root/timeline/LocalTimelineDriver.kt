@@ -1047,20 +1047,42 @@ class LocalTimelineDriver(
                 val step = timelinePosition()?.let { advanceDisplay(it) }
                 val position = step?.position
                 commitPendingFallbackSwitch(position)
+                val matchingPending = pendingSameTrackReplace?.takeIf { it.trackKey == appliedTrackKey }
+                val pendingTimedOut = matchingPending != null &&
+                    SystemClock.elapsedRealtime() - matchingPending.queuedAtMs >= SameTrackReplacePolicy.MAX_DEFER_MS
+                val wouldChangeLine = position != null && LyriconDataBridge.wouldPositionChangeDisplayLine(position)
                 val lineBeforeChange = LyriconDataBridge.currentLyricLine
-                step?.let {
-                    if (it.jumped) renderSink.onSeekTo(it.position) else renderSink.onPositionChanged(it.position)
+                if (matchingPending != null && (step?.jumped == true || LyriconDataBridge.currentLyricLine == null || pendingTimedOut || wouldChangeLine)) {
+                    // 优先直接强提交同曲更新（applyContent 内含 replaceSameSongContent + dispatchTimelinePosition），
+                    // 防止先按旧歌词切句起播滚动、数毫秒后再被同曲内容替换打断动画。
+                    val preCommitReason = when {
+                        step?.jumped == true -> "jumped"
+                        wouldChangeLine -> "line_changed"
+                        pendingTimedOut -> "timeout"
+                        else -> "no_line"
+                    }
+                    commitPendingSameTrackReplace(force = true, reason = preCommitReason)
+                    if (step?.jumped == true) {
+                        renderSink.onSeekTo(step.position)
+                    }
+                    if (position != null && (wouldChangeLine || LyriconDataBridge.currentLyricLine !== lineBeforeChange)) {
+                        lastLineChangeAtMs = SystemClock.uptimeMillis()
+                    }
+                } else {
+                    step?.let {
+                        if (it.jumped) renderSink.onSeekTo(it.position) else renderSink.onPositionChanged(it.position)
+                    }
+                    val lineChanged = LyriconDataBridge.currentLyricLine !== lineBeforeChange
+                    if (position != null && lineChanged) {
+                        // 换句时刻：稳定窗内恢复 33ms 快档，喂换句动画与跑马灯闩锁重试。
+                        lastLineChangeAtMs = SystemClock.uptimeMillis()
+                    }
+                    commitPendingSameTrackReplace(
+                        force = lineChanged || step?.jumped == true ||
+                            LyriconDataBridge.currentLyricLine == null,
+                        reason = if (lineChanged) "line_changed" else "no_line",
+                    )
                 }
-                val lineChanged = LyriconDataBridge.currentLyricLine !== lineBeforeChange
-                if (position != null && lineChanged) {
-                    // 换句时刻：稳定窗内恢复 33ms 快档，喂换句动画与跑马灯闩锁重试。
-                    lastLineChangeAtMs = SystemClock.uptimeMillis()
-                }
-                commitPendingSameTrackReplace(
-                    force = lineChanged || step?.jumped == true ||
-                        LyriconDataBridge.currentLyricLine == null,
-                    reason = if (lineChanged) "line_changed" else "no_line",
-                )
                 delay(nextPositionIntervalMs(position))
             }
         }

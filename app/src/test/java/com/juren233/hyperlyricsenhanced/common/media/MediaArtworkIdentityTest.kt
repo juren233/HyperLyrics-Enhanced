@@ -208,4 +208,45 @@ class MediaArtworkIdentityTest {
             )
         )
     }
+
+    @Test
+    fun `mzstatic artwork uri upgrades below 1024 and leaves non-mzstatic or high-res untouched`() {
+        assertEquals(
+            "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/aa/bb/cc/1200x1200bb.jpg",
+            MediaMetadataHelper.upgradeArtworkUriForHighRes(
+                "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/aa/bb/cc/512x512bb.jpg"
+            ),
+        )
+        assertEquals(
+            "https://is2-ssl.mzstatic.com/image/thumb/Music/1200x1200bb.webp?w=1#frag",
+            MediaMetadataHelper.upgradeArtworkUriForHighRes(
+                "  https://is2-ssl.mzstatic.com/image/thumb/Music/600x600bb.webp?w=1#frag "
+            ),
+        )
+        assertNull(
+            MediaMetadataHelper.upgradeArtworkUriForHighRes(
+                "https://is1-ssl.mzstatic.com/image/thumb/Music/1024x1024bb.jpg"
+            )
+        )
+        assertNull(
+            MediaMetadataHelper.upgradeArtworkUriForHighRes(
+                "https://is1-ssl.mzstatic.com/image/thumb/Music/1200x1200bb.jpg"
+            )
+        )
+        assertNull(
+            MediaMetadataHelper.upgradeArtworkUriForHighRes(
+                "https://evil-mzstatic.com/image/thumb/Music/512x512bb.jpg"
+            )
+        )
+        assertNull(
+            MediaMetadataHelper.upgradeArtworkUriForHighRes(
+                "https://example.com/512x512bb.jpg"
+            )
+        )
+        assertNull(
+            MediaMetadataHelper.upgradeArtworkUriForHighRes(
+                "content://media/external/audio/albumart/512x512bb.jpg"
+            )
+        )
+    }
 }

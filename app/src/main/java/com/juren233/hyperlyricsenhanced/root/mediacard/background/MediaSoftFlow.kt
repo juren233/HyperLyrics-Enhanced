@@ -490,19 +490,34 @@ internal class MediaFlowTimeline {
     private var accumulatedSeconds = 0f
     private var startedAtNanos = 0L
     private var playing = false
+    private var frozen = false
 
     fun setPlaying(playing: Boolean) {
         if (this.playing == playing) return
         val now = SystemClock.elapsedRealtimeNanos()
-        if (this.playing) {
+        if (this.playing && !frozen && startedAtNanos != 0L) {
             accumulatedSeconds += (now - startedAtNanos) / 1_000_000_000f
         }
         this.playing = playing
-        startedAtNanos = if (playing) now else 0L
+        startedAtNanos = if (playing && !frozen) now else 0L
+    }
+
+    fun setFrozen(frozen: Boolean) {
+        if (this.frozen == frozen) return
+        val now = SystemClock.elapsedRealtimeNanos()
+        if (this.frozen) {
+            startedAtNanos = if (playing) now else 0L
+        } else {
+            if (playing && startedAtNanos != 0L) {
+                accumulatedSeconds += (now - startedAtNanos) / 1_000_000_000f
+            }
+            startedAtNanos = 0L
+        }
+        this.frozen = frozen
     }
 
     fun currentTimeSeconds(): Float {
-        if (!playing) return accumulatedSeconds
+        if (!playing || frozen || startedAtNanos == 0L) return accumulatedSeconds
         return accumulatedSeconds +
             (SystemClock.elapsedRealtimeNanos() - startedAtNanos) / 1_000_000_000f
     }
@@ -511,19 +526,52 @@ internal class MediaFlowTimeline {
 internal class MediaFlowBackgroundView(
     context: Context,
     private val timeline: MediaFlowTimeline = MediaFlowTimeline(),
-    appleMusicStyle: Boolean = false
+    appleMusicStyle: Boolean = false,
+    targetFps: Int = DEFAULT_TARGET_FPS,
 ) : View(context), Choreographer.FrameCallback {
-    private val appleRenderer = if (appleMusicStyle) AppleLyricsFlowRenderer(context, DEFAULT_ARTWORK) else null
-    private val runtimeShader = RuntimeShader(FLOW_SHADER)
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = runtimeShader }
-    private var fromTexture = createTexture(DEFAULT_ARTWORK)
+    private val minFrameIntervalNanos: Long = when {
+        targetFps >= 60 -> FRAME_INTERVAL_60FPS_NANOS
+        targetFps >= 30 -> FRAME_INTERVAL_30FPS_NANOS
+        else -> (1_000_000_000L / targetFps.coerceAtLeast(1)) - 1_600_000L
+    }.coerceAtLeast(0L)
+
+    internal var doFrameInvalidatesForTest: Int = 0
+        private set
+    internal var onFrameReadyInvalidatesForTest: Int = 0
+        private set
+
+    private val appleRenderer: AppleLyricsFlowRenderer? =
+        if (appleMusicStyle) {
+            AppleLyricsFlowRenderer(context, DEFAULT_ARTWORK) {
+                if (!released && (!isFlowFrozen || hasPendingAppleSwap())) {
+                    onFrameReadyInvalidatesForTest++
+                    invalidate()
+                }
+            }
+        } else {
+            null
+        }
+
+    internal val appleRendererForTest: AppleLyricsFlowRenderer? get() = appleRenderer
+
+    private fun hasPendingAppleSwap(): Boolean = appleRenderer?.hasPendingSwap == true
+    private val runtimeShader = if (appleMusicStyle) null else RuntimeShader(FLOW_SHADER)
+    private val paint = if (appleMusicStyle) null else Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = runtimeShader }
+    private var fromTexture = if (appleMusicStyle) null else createTexture(DEFAULT_ARTWORK)
     private var targetTexture = fromTexture
     private val crossfade = MediaArtworkCrossfade<MediaFlowArtwork>()
     private var artworkFraction = 1f
     private var diagnosticFirstDraw = false
     private var animationTime = 0f
     private var frameScheduled = false
+    private var lastFrameNanos = 0L
     private var playing = false
+    private var morphFrozen = false
+    private var scrollFrozen = false
+    internal val isMorphFrozenForTest: Boolean get() = morphFrozen
+    internal val isScrollFrozenForTest: Boolean get() = scrollFrozen
+    internal val isFrozenForTest: Boolean get() = isFlowFrozen
+    private val isFlowFrozen: Boolean get() = morphFrozen || scrollFrozen
     private var tone = MediaFlowTone.DARK
     private var transitionViewport: Rect? = null
     private val visibleRect = Rect()
@@ -535,6 +583,38 @@ internal class MediaFlowBackgroundView(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         setWillNotDraw(false)
         updateShaderArtwork()
+    }
+
+    /** 进退息屏变形窗口内暂时冻结流光重绘循环与 CPU 高斯模糊，结束后立即无缝恢复流动。 */
+    fun setMorphFrozen(frozen: Boolean) {
+        if (released || morphFrozen == frozen) return
+        morphFrozen = frozen
+        updateFrozenState()
+    }
+
+    /** 歌词波浪滚动窗口内独立冻结流光更新，不覆盖进退变形冻结状态。 */
+    fun setScrollFrozen(frozen: Boolean) {
+        if (released || scrollFrozen == frozen) return
+        scrollFrozen = frozen
+        updateFrozenState()
+    }
+
+    private fun updateFrozenState() {
+        val frozen = isFlowFrozen
+        timeline.setFrozen(frozen)
+        appleRenderer?.frozen = frozen
+        if (frozen) {
+            if (frameScheduled) {
+                Choreographer.getInstance().removeFrameCallback(this)
+                frameScheduled = false
+            }
+            lastFrameNanos = 0L
+        } else {
+            lastFrameNanos = 0L
+            animationTime = timeline.currentTimeSeconds()
+            if (shouldScheduleFrames()) scheduleFrame()
+            invalidate()
+        }
     }
 
     fun update(
@@ -565,17 +645,21 @@ internal class MediaFlowBackgroundView(
 
     private fun updateArtwork(artwork: MediaFlowArtwork) {
         appleRenderer?.updateArtwork(artwork, crossfade.active)
-        val nextTexture = createTexture(artwork)
-        if (!crossfade.active) {
-            fromTexture = nextTexture
-            targetTexture = nextTexture
-            artworkFraction = 1f
+        if (runtimeShader != null) {
+            val nextTexture = createTexture(artwork)
+            if (!crossfade.active) {
+                fromTexture = nextTexture
+                targetTexture = nextTexture
+                artworkFraction = 1f
+            } else {
+                fromTexture = targetTexture
+                targetTexture = nextTexture
+                artworkFraction = 0f
+            }
+            updateShaderArtwork()
         } else {
-            fromTexture = targetTexture
-            targetTexture = nextTexture
-            artworkFraction = 0f
+            artworkFraction = if (crossfade.active) 0f else 1f
         }
-        updateShaderArtwork()
         if (BuildConfig.DEBUG) {
             diagnosticFirstDraw = true
             HookLogger.i("MediaFlowCrossfade", "event=artwork_commit view=${System.identityHashCode(this)} " +
@@ -607,16 +691,39 @@ internal class MediaFlowBackgroundView(
         frameScheduled = false
         if (!shouldScheduleFrames()) return
         val visible = isEffectivelyVisible()
-        if (!visible) crossfade.suspendDrawing()
-        if (visible) {
-            animationTime = timeline.currentTimeSeconds()
+        if (!visible) {
+            crossfade.suspendDrawing()
+            lastFrameNanos = 0L
+            Choreographer.getInstance().postFrameCallbackDelayed(this, HIDDEN_PROBE_INTERVAL_MS)
+            frameScheduled = true
+            return
+        }
+        if (lastFrameNanos != 0L && frameTimeNanos >= lastFrameNanos &&
+            frameTimeNanos - lastFrameNanos < minFrameIntervalNanos
+        ) {
+            Choreographer.getInstance().postFrameCallback(this)
+            frameScheduled = true
+            return
+        }
+        lastFrameNanos = frameTimeNanos
+        animationTime = timeline.currentTimeSeconds()
+        val renderer = appleRenderer
+        if (renderer != null && renderer.hasReadyFrontFrame(width, height)) {
+            artworkFraction = crossfade.draw(SystemClock.uptimeMillis())
+            val queued = renderer.requestAsyncFrame(width, height, animationTime, transitionFraction(), tone)
+            if (!queued && renderer.hasPendingSwap) {
+                doFrameInvalidatesForTest++
+                invalidate()
+            }
+            finishTransitionIfNeeded()
+        } else {
+            doFrameInvalidatesForTest++
             invalidate()
         }
-        Choreographer.getInstance().postFrameCallbackDelayed(
-            this,
-            if (visible) FRAME_INTERVAL_MS else HIDDEN_PROBE_INTERVAL_MS
-        )
-        frameScheduled = true
+        if (shouldScheduleFrames()) {
+            Choreographer.getInstance().postFrameCallback(this)
+            frameScheduled = true
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -648,18 +755,20 @@ internal class MediaFlowBackgroundView(
             finishTransitionIfNeeded()
             return
         }
+        val shader = runtimeShader ?: return
+        val shaderPaint = paint ?: return
         val appearance = MediaSoftArtworkFactory.appearance(tone)
-        runtimeShader.setFloatUniform(
+        shader.setFloatUniform(
             "uResolution",
             shaderWidth.toFloat(),
             shaderHeight.toFloat()
         )
-        runtimeShader.setFloatUniform("uTextureSize", MediaFlowArtwork.TEXTURE_SIZE.toFloat())
-        runtimeShader.setFloatUniform("uTime", animationTime)
-        runtimeShader.setFloatUniform("uTransition", transitionFraction())
-        runtimeShader.setFloatUniform("uSurfaceBlend", appearance.surfaceBlend)
-        runtimeShader.setFloatUniform("uSaturation", FLOW_SATURATION)
-        runtimeShader.setFloatUniform(
+        shader.setFloatUniform("uTextureSize", MediaFlowArtwork.TEXTURE_SIZE.toFloat())
+        shader.setFloatUniform("uTime", animationTime)
+        shader.setFloatUniform("uTransition", transitionFraction())
+        shader.setFloatUniform("uSurfaceBlend", appearance.surfaceBlend)
+        shader.setFloatUniform("uSaturation", FLOW_SATURATION)
+        shader.setFloatUniform(
             "uSurface",
             Color.red(appearance.surface) / 255f,
             Color.green(appearance.surface) / 255f,
@@ -667,13 +776,13 @@ internal class MediaFlowBackgroundView(
             1f
         )
         if (viewport == null) {
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), shaderPaint)
         } else {
             val extensionHeight = (height - viewport.top).coerceAtLeast(shaderHeight)
             val checkpoint = canvas.save()
             canvas.translate(viewport.left.toFloat(), viewport.top.toFloat())
             canvas.clipRect(0f, 0f, shaderWidth.toFloat(), extensionHeight.toFloat())
-            canvas.drawRect(0f, 0f, shaderWidth.toFloat(), extensionHeight.toFloat(), paint)
+            canvas.drawRect(0f, 0f, shaderWidth.toFloat(), extensionHeight.toFloat(), shaderPaint)
             canvas.restoreToCount(checkpoint)
         }
         finishTransitionIfNeeded()
@@ -688,8 +797,11 @@ internal class MediaFlowBackgroundView(
     }
 
     private fun updateShaderArtwork() {
-        runtimeShader.setInputShader("uArtworkFrom", fromTexture)
-        runtimeShader.setInputShader("uArtworkTo", targetTexture)
+        val shader = runtimeShader ?: return
+        val from = fromTexture ?: return
+        val to = targetTexture ?: return
+        shader.setInputShader("uArtworkFrom", from)
+        shader.setInputShader("uArtworkTo", to)
     }
 
     private fun transitionFraction(): Float = artworkFraction
@@ -710,7 +822,7 @@ internal class MediaFlowBackgroundView(
     }
 
     private fun shouldScheduleFrames(): Boolean =
-        !released && (playing || crossfade.active) && isAttachedToWindow && windowVisibility == VISIBLE
+        !released && !isFlowFrozen && (playing || crossfade.active) && isAttachedToWindow && windowVisibility == VISIBLE
 
     private fun isEffectivelyVisible(): Boolean {
         if (!isShown || !getGlobalVisibleRect(visibleRect) || visibleRect.isEmpty) return false
@@ -732,6 +844,7 @@ internal class MediaFlowBackgroundView(
         crossfade.suspendDrawing()
         if (frameScheduled) Choreographer.getInstance().removeFrameCallback(this)
         frameScheduled = false
+        lastFrameNanos = 0L
     }
 
     fun release() {
@@ -739,11 +852,13 @@ internal class MediaFlowBackgroundView(
         released = true
         stopFrames()
         appleRenderer?.release()
-        paint.shader = null
+        paint?.shader = null
     }
 
     companion object {
-        private const val FRAME_INTERVAL_MS = 42L
+        private const val DEFAULT_TARGET_FPS = 30
+        private const val FRAME_INTERVAL_60FPS_NANOS = 15_000_000L
+        private const val FRAME_INTERVAL_30FPS_NANOS = 31_000_000L
         private const val HIDDEN_PROBE_INTERVAL_MS = 250L
         private const val FLOW_SATURATION = 2.5f
         private val DEFAULT_ARTWORK = createDefaultArtwork()

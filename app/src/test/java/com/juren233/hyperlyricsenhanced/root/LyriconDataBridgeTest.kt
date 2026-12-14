@@ -966,6 +966,157 @@ class LyriconDataBridgeTest {
         assertEquals(-1, cleared.currentIndex)
     }
 
+    @Test
+    fun `songVersion tracks song switches and clears without bumping on same-song replace or translation`() {
+        val songA = Song(
+            id = "song-a",
+            name = "Steady",
+            artist = "Artist",
+            lyrics = listOf(
+                RichLyricLine(begin = 1_000, end = 4_000, text = "Line 1"),
+                RichLyricLine(begin = 4_000, end = 8_000, text = "Line 2"),
+            ),
+        )
+        LyriconDataBridge.updateSong(songA)
+        val initialVersion = LyriconDataBridge.versionCounter.get()
+        val initialSongVersion = LyriconDataBridge.songVersionCounter.get()
+        assertEquals(initialSongVersion, LyriconDataBridge.timelineSnapshot().songVersion)
+
+        // 同曲内容更新：versionCounter 递增（供 AI 翻译取消过期任务），但 songVersionCounter 保持不变。
+        val sameSongExpanded = songA.copy(
+            lyrics = listOf(
+                RichLyricLine(begin = 1_000, end = 4_000, text = "Line 1"),
+                RichLyricLine(begin = 4_000, end = 6_000, text = "Line 2a"),
+                RichLyricLine(begin = 6_000, end = 8_000, text = "Line 2b"),
+            ),
+        )
+        assertTrue(LyriconDataBridge.replaceSameSongContent(sameSongExpanded))
+        assertTrue(LyriconDataBridge.versionCounter.get() > initialVersion)
+        assertEquals(initialSongVersion, LyriconDataBridge.songVersionCounter.get())
+        assertEquals(initialSongVersion, LyriconDataBridge.timelineSnapshot().songVersion)
+
+        // applyTranslation 同样保持 songVersionCounter 不变。
+        LyriconDataBridge.applyTranslation(
+            sameSongExpanded.copy(
+                lyrics = sameSongExpanded.lyrics!!.map {
+                    it.copy(translation = "中文")
+                }
+            )
+        )
+        assertEquals(initialSongVersion, LyriconDataBridge.songVersionCounter.get())
+
+        // 真实换歌和 clearState 必须递增 songVersionCounter。
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "song-b",
+                name = "Next Song",
+                artist = "Artist",
+                lyrics = listOf(RichLyricLine(begin = 1_000, end = 5_000, text = "Hello")),
+            )
+        )
+        val songBVersion = LyriconDataBridge.songVersionCounter.get()
+        assertTrue(songBVersion > initialSongVersion)
+        assertEquals(songBVersion, LyriconDataBridge.timelineSnapshot().songVersion)
+
+        LyriconDataBridge.clearState()
+        assertTrue(LyriconDataBridge.songVersionCounter.get() > songBVersion)
+    }
+
+    @Test
+    fun `stale or expired updateLyricLine callbacks preserve active interlude state`() {
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "interlude-callback-guard",
+                name = "Interlude",
+                artist = "Artist",
+                lyrics = listOf(
+                    RichLyricLine(begin = 1_000, end = 3_000, text = "First line"),
+                    RichLyricLine(begin = 14_000, end = 18_000, text = "Second line"),
+                ),
+            )
+        )
+        LyriconDataBridge.updatePosition(2_000L)
+        assertEquals("First line", LyriconDataBridge.currentLyric)
+
+        // 进入长间奏（3s..14s）。
+        LyriconDataBridge.updatePosition(8_000L)
+        assertEquals(InterludeTracker.Type.INTERLUDE, LyriconDataBridge.currentInterludeType)
+        assertEquals("•••", LyriconDataBridge.currentLyric)
+
+        // 收到已过期行回调（preparedLine != null && currentPosition >= preparedLine.end）：必须丢弃且不得破坏当前活跃间奏。
+        LyriconDataBridge.updateLyricLine(RichLyricLine(begin = 1_000, end = 3_000, text = "First line"))
+        assertEquals(InterludeTracker.Type.INTERLUDE, LyriconDataBridge.currentInterludeType)
+        assertEquals("•••", LyriconDataBridge.currentLyric)
+
+        // 前奏活跃时收到过期旧句：同样不得破坏前奏。
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "intro-callback-guard",
+                name = "Intro",
+                artist = "Artist",
+                lyrics = listOf(
+                    RichLyricLine(begin = 10_000, end = 12_000, text = "Late start"),
+                    RichLyricLine(begin = 12_000, end = 16_000, text = "Line 2"),
+                ),
+            )
+        )
+        LyriconDataBridge.updatePosition(5_000L)
+        assertEquals(InterludeTracker.Type.INTRO, LyriconDataBridge.currentInterludeType)
+        LyriconDataBridge.updatePosition(13_000L)
+        // 进入 Line 2 后再推进至更后面，旧回调应被 stale_callback_line 拦截。
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "stale-guard",
+                name = "Stale",
+                artist = "Artist",
+                lyrics = listOf(
+                    RichLyricLine(begin = 1_000, end = 3_000, text = "L1"),
+                    RichLyricLine(begin = 14_000, end = 16_000, text = "L2"),
+                ),
+            )
+        )
+        LyriconDataBridge.updatePosition(8_000L)
+        assertEquals(InterludeTracker.Type.INTERLUDE, LyriconDataBridge.currentInterludeType)
+        LyriconDataBridge.updateLyricLine(RichLyricLine(begin = 500, end = 900, text = "Before L1"))
+        assertEquals(InterludeTracker.Type.INTERLUDE, LyriconDataBridge.currentInterludeType)
+        assertEquals("•••", LyriconDataBridge.currentLyric)
+    }
+
+    @Test
+    fun `timelineSnapshot preserves full baseLines when active line is a blank spacer and wouldPositionChangeDisplayLine stays read only`() {
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "blank-spacer-snapshot",
+                name = "Spacer",
+                artist = "Artist",
+                lyrics = listOf(
+                    RichLyricLine(begin = 1_000, end = 3_000, text = "Real 1"),
+                    RichLyricLine(begin = 3_000, end = 5_000, text = ""),
+                    RichLyricLine(begin = 5_000, end = 8_000, text = "Real 2"),
+                ),
+            )
+        )
+        LyriconDataBridge.updatePosition(1_500L)
+        val snapAtFirst = LyriconDataBridge.timelineSnapshot()
+        assertEquals(listOf("Real 1", "Real 2"), snapAtFirst.lines.map { it.text })
+        assertEquals(0, snapAtFirst.currentIndex)
+
+        // 只读预判：3_500ms 命中空白间隔行不会塌缩，2_000ms 不切句，5_500ms 切到 Real 2。
+        val versionBefore = LyriconDataBridge.versionCounter.get()
+        val lineBefore = LyriconDataBridge.currentLyricLine
+        assertEquals(false, LyriconDataBridge.wouldPositionChangeDisplayLine(2_000L))
+        assertTrue(LyriconDataBridge.wouldPositionChangeDisplayLine(5_500L))
+        assertEquals(1_500L, LyriconDataBridge.currentPosition)
+        assertEquals(lineBefore, LyriconDataBridge.currentLyricLine)
+        assertEquals(versionBefore, LyriconDataBridge.versionCounter.get())
+
+        // 切到空白间隔行位置（3_500ms）：保持完整 baseLines，不退化成 1 行空白，索引回到最近上一句 Real 1（index = 0）。
+        LyriconDataBridge.updatePosition(3_500L)
+        val snapAtSpacer = LyriconDataBridge.timelineSnapshot()
+        assertEquals(listOf("Real 1", "Real 2"), snapAtSpacer.lines.map { it.text })
+        assertEquals(0, snapAtSpacer.currentIndex)
+    }
+
     private fun useAppleMusic() {
         LyriconDataBridge.updateLyricPackage(
             OfficialProviderCatalog.APPLE_MUSIC_PACKAGE_NAME

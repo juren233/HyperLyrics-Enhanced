@@ -68,6 +68,8 @@ internal fun NotificationMediaAodLyricHooker.createOverlay(
     val artist = api.getArtistText(holder)
     val album = api.getAlbumView(holder) ?: artist
     val context = player.context
+    val titleColor = title.currentTextColor
+    val unsungColor = AodWordSyncTextView.withDimAlpha(titleColor)
 
     val main = AodWordSyncTextView(context).apply {
         gravity = Gravity.CENTER
@@ -77,7 +79,7 @@ internal fun NotificationMediaAodLyricHooker.createOverlay(
             TypedValue.COMPLEX_UNIT_SP,
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_MAIN_TEXT_SIZE.toFloat(),
         )
-        setTextColor(title.currentTextColor)
+        setTextColor(titleColor)
     }
     val translation = TextView(context).apply {
         gravity = Gravity.CENTER
@@ -87,7 +89,7 @@ internal fun NotificationMediaAodLyricHooker.createOverlay(
             TypedValue.COMPLEX_UNIT_SP,
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_TRANSLATION_TEXT_SIZE.toFloat(),
         )
-        setTextColor(artist.currentTextColor)
+        setTextColor(unsungColor)
     }
     val backing = AodWordSyncTextView(context).apply {
         gravity = Gravity.CENTER
@@ -97,7 +99,7 @@ internal fun NotificationMediaAodLyricHooker.createOverlay(
             TypedValue.COMPLEX_UNIT_SP,
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_BACKING_TEXT_SIZE.toFloat(),
         )
-        setTextColor(title.currentTextColor)
+        setTextColor(titleColor)
     }
     val backingTranslation = TextView(context).apply {
         gravity = Gravity.CENTER
@@ -107,7 +109,7 @@ internal fun NotificationMediaAodLyricHooker.createOverlay(
             TypedValue.COMPLEX_UNIT_SP,
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_TRANSLATION_TEXT_SIZE.toFloat(),
         )
-        setTextColor(artist.currentTextColor)
+        setTextColor(unsungColor)
     }
     val overlappingMain = AodWordSyncTextView(context).apply {
         gravity = Gravity.CENTER
@@ -117,7 +119,7 @@ internal fun NotificationMediaAodLyricHooker.createOverlay(
             TypedValue.COMPLEX_UNIT_SP,
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_MAIN_TEXT_SIZE.toFloat(),
         )
-        setTextColor(title.currentTextColor)
+        setTextColor(titleColor)
     }
     val overlappingTranslation = TextView(context).apply {
         gravity = Gravity.CENTER
@@ -127,7 +129,7 @@ internal fun NotificationMediaAodLyricHooker.createOverlay(
             TypedValue.COMPLEX_UNIT_SP,
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_TRANSLATION_TEXT_SIZE.toFloat(),
         )
-        setTextColor(artist.currentTextColor)
+        setTextColor(unsungColor)
     }
     val overlappingBacking = AodWordSyncTextView(context).apply {
         gravity = Gravity.CENTER
@@ -137,7 +139,7 @@ internal fun NotificationMediaAodLyricHooker.createOverlay(
             TypedValue.COMPLEX_UNIT_SP,
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_BACKING_TEXT_SIZE.toFloat(),
         )
-        setTextColor(title.currentTextColor)
+        setTextColor(titleColor)
     }
     val overlappingBackingTranslation = TextView(context).apply {
         gravity = Gravity.CENTER
@@ -147,7 +149,7 @@ internal fun NotificationMediaAodLyricHooker.createOverlay(
             TypedValue.COMPLEX_UNIT_SP,
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_TRANSLATION_TEXT_SIZE.toFloat(),
         )
-        setTextColor(artist.currentTextColor)
+        setTextColor(unsungColor)
     }
     val next = TextView(context).apply {
         gravity = Gravity.CENTER
@@ -157,7 +159,7 @@ internal fun NotificationMediaAodLyricHooker.createOverlay(
             TypedValue.COMPLEX_UNIT_SP,
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_TRANSLATION_TEXT_SIZE.toFloat(),
         )
-        setTextColor(artist.currentTextColor)
+        setTextColor(unsungColor)
     }
     val root = LinearLayout(context).apply {
         id = View.generateViewId()
@@ -316,6 +318,9 @@ internal fun NotificationMediaAodLyricHooker.restoreActions(state: ControllerSta
 }
 
 internal fun NotificationMediaAodLyricHooker.safeApply(controller: Any, state: ControllerState) {
+    safeApplyForTest?.let { interceptor ->
+        if (interceptor(controller, state)) return
+    }
     MediaCardDiagnosticLogger.log(
         stage = "aod_lockscreen_media",
         event = "apply_begin",

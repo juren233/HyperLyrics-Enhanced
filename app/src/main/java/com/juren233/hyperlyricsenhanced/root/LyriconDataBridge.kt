@@ -25,6 +25,9 @@ object LyriconDataBridge : StateResetter {
 
     val versionCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
+    /** 仅真实换歌与状态清空递增；同曲内容刷新与翻译叠加保持不变，避免 Standby 误判为换歌重置。 */
+    val songVersionCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
     @Volatile
     var currentSong: Song? = null
 
@@ -161,6 +164,7 @@ object LyriconDataBridge : StateResetter {
         val currentIndex: Int,
         val isTextMode: Boolean,
         val version: Int,
+        val songVersion: Int = version,
     )
 
     private const val INTERLUDE_INDICATOR_TEXT = "•••"
@@ -199,6 +203,7 @@ object LyriconDataBridge : StateResetter {
         lastPreviewLyricLine = null
 
         versionCounter.incrementAndGet()
+        songVersionCounter.incrementAndGet()
 
         if (song != null) {
             prepareSong(song)
@@ -434,6 +439,46 @@ object LyriconDataBridge : StateResetter {
         else -> a == b
     }
 
+    /** 只读预判 [position] 是否会引起当前显示行/间奏切换，用于时间轴驱动避免先切句后被同曲更新打断。 */
+    internal fun wouldPositionChangeDisplayLine(position: Long): Boolean {
+        if (isTextMode) return false
+        val song = currentSong ?: return false
+        val lyrics = song.lyrics
+        if (lyrics.isNullOrEmpty()) return false
+
+        val foundLine = timingNavigator.lineAtOrPrevious(position)
+        val previousLine = currentLyricLine
+        val previousInterlude = currentInterlude
+        val interlude = interludeTracker.evaluate(
+            position,
+            foundLine,
+            previousInterlude,
+            earlyNextLinePreviewMs,
+        )
+        val previewLine = if (interlude == null) earlyNextLinePreview(foundLine, position) else null
+        val displayLine = if (interlude != null) {
+            if (interlude == previousInterlude) {
+                currentInterludeLine
+            } else {
+                RichLyricLine(
+                    begin = interlude.start,
+                    end = interlude.end - 1L,
+                    duration = interlude.duration,
+                    metadata = lyricMetadataOf(
+                        LyricMetadataKeys.INSTRUMENTAL to "true",
+                        LyricMetadataKeys.INSTRUMENTAL_TYPE to interlude.type.name.lowercase()
+                    ),
+                    text = INTERLUDE_INDICATOR_TEXT,
+                    words = emptyList(),
+                )
+            }
+        } else {
+            previewLine ?: foundLine
+        }
+        val newText = displayLine?.text ?: currentLyric ?: ""
+        return !sameLineContent(displayLine, previousLine) || newText != currentLyric
+    }
+
     private fun applyPosition(position: Long): Boolean {
         currentPosition = position
         if (isTextMode) {
@@ -543,10 +588,6 @@ object LyriconDataBridge : StateResetter {
             event = "lyric_line_update_begin",
             details = "line=${MediaCardDiagnosticLogger.identity(line)},begin=${line.begin},end=${line.end},textLen=${line.text?.length ?: 0}",
         )
-        isTextMode = false
-        currentInterlude = null
-        currentInterludeLine = null
-        currentInterludeType = null
         val preparedLine = findPreparedLine(line)
         val expectedLine = timingNavigator.findPreviousEntry(currentPosition)
         val callbackLine = preparedLine ?: line
@@ -581,6 +622,11 @@ object LyriconDataBridge : StateResetter {
             return
         }
 
+        // 丢弃旧句/过期回调后再重置纯文本态与活跃间奏，防止被拒回调提前破坏正在显示的间奏。
+        isTextMode = false
+        currentInterlude = null
+        currentInterludeLine = null
+        currentInterludeType = null
         currentLyricLine = preparedLine ?: line
         currentUnmergedLyricLine = line
         currentNextLyricLine = preparedLine?.next
@@ -636,6 +682,7 @@ object LyriconDataBridge : StateResetter {
         DisplayDiagnosticLogger.clear("BRIDGE")
 
         versionCounter.incrementAndGet()
+        songVersionCounter.incrementAndGet()
         MediaCardDiagnosticLogger.log(
             stage = "bridge",
             event = "clear_complete",
@@ -752,6 +799,7 @@ object LyriconDataBridge : StateResetter {
      */
     internal fun timelineSnapshot(): LyricTimelineSnapshot {
         val version = versionCounter.get()
+        val songVersion = songVersionCounter.get()
         val textMode = isTextMode
         val baseLines = preparedTimelineLines
         val activeLine = currentLyricLine
@@ -769,6 +817,7 @@ object LyriconDataBridge : StateResetter {
                     currentIndex = 0,
                     isTextMode = textMode,
                     version = version,
+                    songVersion = songVersion,
                 )
             } else {
                 LyricTimelineSnapshot(
@@ -776,6 +825,7 @@ object LyriconDataBridge : StateResetter {
                     currentIndex = -1,
                     isTextMode = textMode,
                     version = version,
+                    songVersion = songVersion,
                 )
             }
         }
@@ -796,6 +846,7 @@ object LyriconDataBridge : StateResetter {
                 currentIndex = insertIndex,
                 isTextMode = false,
                 version = version,
+                songVersion = songVersion,
             )
         }
 
@@ -807,6 +858,20 @@ object LyriconDataBridge : StateResetter {
                 currentIndex = -1,
                 isTextMode = false,
                 version = version,
+                songVersion = songVersion,
+            )
+        }
+
+        if (activeLine.text.isNullOrBlank() && activeLine.secondary.isNullOrBlank()) {
+            val fallbackIndex = baseLines.indexOfLast {
+                it.begin <= activeLine.begin && !(it.text.isNullOrBlank() && it.secondary.isNullOrBlank())
+            }
+            return LyricTimelineSnapshot(
+                lines = baseLines,
+                currentIndex = fallbackIndex,
+                isTextMode = false,
+                version = version,
+                songVersion = songVersion,
             )
         }
 
@@ -821,6 +886,7 @@ object LyriconDataBridge : StateResetter {
                 currentIndex = activeIndex,
                 isTextMode = false,
                 version = version,
+                songVersion = songVersion,
             )
         } else {
             LyricTimelineSnapshot(
@@ -828,6 +894,7 @@ object LyriconDataBridge : StateResetter {
                 currentIndex = 0,
                 isTextMode = false,
                 version = version,
+                songVersion = songVersion,
             )
         }
     }

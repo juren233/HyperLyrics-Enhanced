@@ -76,6 +76,7 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodLyricAlignment
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodLyricRow
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodMediaLyricPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodWordSyncTextView
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAodLyricHooker
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyAodPolicy
 import kotlin.math.roundToInt
@@ -125,7 +126,7 @@ private val AodScreenCorner = 22.dp
 /** 逐字效果的静态一帧：唱到一半，扫光边缘有一小段过渡，未唱部分按 AodWordSyncTextView.DIM_ALPHA_FACTOR 压暗。 */
 private const val WORD_SYNC_PREVIEW_PROGRESS = 0.5f
 private const val WORD_SYNC_PREVIEW_EDGE = 0.1f
-private const val WORD_SYNC_DIM_ALPHA = 0.4f
+private const val WORD_SYNC_DIM_ALPHA = AodWordSyncTextView.DIM_ALPHA_FACTOR
 
 /** 一组歌词行的字体与配色（真机上按 TextView 逐行设置）。 */
 private class AodLyricLook(
@@ -135,6 +136,8 @@ private class AodLyricLook(
     val secondaryColor: Color,
     /** 相邻两行之间的距离；第一行顶上不留。 */
     val lineGap: Dp,
+    /** 「下句歌词样式 = 和声」时的文字颜色；默认沿用 [mainColor]（自定义 AOD 保持原行为）。 */
+    val nextBackingColor: Color = mainColor,
 )
 
 /**
@@ -216,12 +219,14 @@ private val LockSwitchSize = 34.dp
 
 @Composable
 private fun LockScreenAodScreen(state: AodSettingsState, song: PreviewSong) {
+    val unsungColor = LockTitleColor.copy(alpha = LockTitleColor.alpha * WORD_SYNC_DIM_ALPHA)
     val look = AodLyricLook(
         mainFont = TitleFont,
         mainColor = LockTitleColor,
         secondaryFont = ArtistFont,
-        secondaryColor = LockArtistColor,
+        secondaryColor = unsungColor,
         lineGap = NotificationMediaAodLyricHooker.LOCK_SCREEN_AOD_LINE_GAP_DP.dp,
+        nextBackingColor = unsungColor,
     )
     val cover = rememberPreviewCover(song, MediaCardPreviewArt::sampleCover)
     Box(modifier = Modifier.fillMaxWidth().padding(horizontal = LockCardMargin, vertical = 28.dp)) {
@@ -339,7 +344,7 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
         mainFont = TitleFont,
         mainColor = Color.White,
         secondaryFont = ArtistFont,
-        secondaryColor = Color(0xCCFFFFFF),
+        secondaryColor = Color(StandbyAodPolicy.TRANSLATION_TEXT_COLOR_ARGB),
         lineGap = StandbyAodPolicy.LYRIC_INNER_LINE_GAP_DP.dp,
     )
 
@@ -812,9 +817,9 @@ private fun AodLyricRows(state: AodSettingsState, look: AodLyricLook, song: Prev
                     visible = visible[row] == true,
                     bias = nextBias,
                     topGap = topGap,
-                    // 下句歌词样式：「和声」用主句的字体与颜色、和声字号；「翻译」用翻译的字体、颜色与字号。
+                    // 下句歌词样式：「和声」用主句字体与和声字号；「翻译」用翻译字体与字号；颜色由 look 决定。
                     style = if (nextAsBacking) {
-                        TextStyle(color = look.mainColor, fontFamily = look.mainFont, fontSize = state.backingTextSize.sp)
+                        TextStyle(color = look.nextBackingColor, fontFamily = look.mainFont, fontSize = state.backingTextSize.sp)
                     } else {
                         TextStyle(
                             color = look.secondaryColor,

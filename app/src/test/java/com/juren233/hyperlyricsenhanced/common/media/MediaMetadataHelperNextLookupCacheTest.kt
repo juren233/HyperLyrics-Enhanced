@@ -2,6 +2,8 @@
 package com.juren233.hyperlyricsenhanced.common.media
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
@@ -9,8 +11,10 @@ import android.media.session.PlaybackState
 import android.os.Looper
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderNextTrackFrame
+import com.sun.net.httpserver.HttpServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,7 +23,12 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
+import java.net.InetSocketAddress
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37])
@@ -165,5 +174,75 @@ class MediaMetadataHelperNextLookupCacheTest {
         val afterDisconnect = MediaMetadataHelper.getNextMediaLookup(context, playerPkg, trackA)
         assertEquals("controller_missing", afterDisconnect.reason)
         assertEquals(7, MediaMetadataHelper.nextLookupQueriesForTest)
+    }
+
+    @Test
+    fun cachedArtworkUriIsNotRedownloadedAfterMediaInfoCacheExpires() {
+        val sampleBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.MAGENTA)
+        }
+        val pngBytes = ByteArrayOutputStream().use { out ->
+            sampleBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            out.toByteArray()
+        }
+        sampleBitmap.recycle()
+
+        val httpHits = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/cover/512x512bb.png") { exchange ->
+            httpHits.incrementAndGet()
+            exchange.sendResponseHeaders(200, pngBytes.size.toLong())
+            exchange.responseBody.use { it.write(pngBytes) }
+        }
+        server.start()
+        try {
+            val uri = "http://127.0.0.1:${server.address.port}/cover/512x512bb.png"
+            val metadata = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, "uri-cache-song")
+                .putString(MediaMetadata.METADATA_KEY_TITLE, "URI Cache Song")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "Artist")
+                .putString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI, uri)
+                .build()
+            mediaSession.setMetadata(metadata)
+            shadowOf(mediaSession.controller).setMetadata(metadata)
+
+            val resolvedLatch = CountDownLatch(1)
+            MediaMetadataHelper.setArtworkResolvedListener { resolvedLatch.countDown() }
+            MediaMetadataHelper.clearMediaInfoCache()
+            MediaMetadataHelper.getMediaInfo(context, playerPkg)
+
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (resolvedLatch.count > 0 && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+                if (resolvedLatch.count > 0) Thread.sleep(15)
+            }
+            assertEquals("首次加载必须解析完成", 0L, resolvedLatch.count)
+            assertEquals(1, MediaMetadataHelper.artworkUriLoadSchedulesForTest)
+            assertEquals(1, httpHits.get())
+
+            // 模拟 30 秒 MEDIA_INFO_CACHE_TTL_MS 过期后再次查询：同一 URI 已缓存，绝不再调度重复下载。
+            MediaMetadataHelper.clearMediaInfoCache()
+            val secondInfo = MediaMetadataHelper.getMediaInfo(context, playerPkg)
+            assertNotNull(secondInfo.albumArt)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            assertEquals("已缓存 URI 不应重复调度下载", 1, MediaMetadataHelper.artworkUriLoadSchedulesForTest)
+            assertEquals("HTTP 服务端不应收到第 2 次请求", 1, httpHits.get())
+
+            // clearArtworkResolution 清空缓存后再次查询：应当重新调度加载。
+            val secondLatch = CountDownLatch(1)
+            MediaMetadataHelper.clearArtworkResolution()
+            MediaMetadataHelper.setArtworkResolvedListener { secondLatch.countDown() }
+            MediaMetadataHelper.getMediaInfo(context, playerPkg)
+            val secondDeadline = System.currentTimeMillis() + 3_000L
+            while (secondLatch.count > 0 && System.currentTimeMillis() < secondDeadline) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+                if (secondLatch.count > 0) Thread.sleep(15)
+            }
+            assertEquals(0L, secondLatch.count)
+            assertEquals(1, MediaMetadataHelper.artworkUriLoadSchedulesForTest)
+            assertEquals(2, httpHits.get())
+        } finally {
+            server.stop(0)
+        }
     }
 }

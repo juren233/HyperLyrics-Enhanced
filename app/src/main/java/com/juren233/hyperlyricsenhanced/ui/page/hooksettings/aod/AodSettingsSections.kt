@@ -356,11 +356,17 @@ private fun AodDuetCard(state: AodSettingsState) {
         )
         AnimatedVisibility(visible = state.duetLyrics, enter = SectionEnter, exit = SectionExit) {
             Column {
-                SwitchPreference(
-                    title = stringResource(R.string.title_aod_center_non_duet_song),
-                    checked = state.centerNonDuetSong,
-                    onCheckedChange = state::updateCenterNonDuetSong,
-                )
+                AnimatedVisibility(
+                    visible = !state.isStandbyStyle,
+                    enter = SectionEnter,
+                    exit = SectionExit,
+                ) {
+                    SwitchPreference(
+                        title = stringResource(R.string.title_aod_center_non_duet_song),
+                        checked = state.centerNonDuetSong,
+                        onCheckedChange = state::updateCenterNonDuetSong,
+                    )
+                }
                 SwitchPreference(
                     title = stringResource(R.string.title_center_group_vocals),
                     checked = state.centerGroupVocals,
