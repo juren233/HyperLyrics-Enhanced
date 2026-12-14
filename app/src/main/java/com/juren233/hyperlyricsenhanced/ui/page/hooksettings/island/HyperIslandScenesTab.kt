@@ -193,7 +193,7 @@ private fun NextSongPreviewCard(state: HyperIslandWorkspaceState) {
             ) { NextSongPreviewSchematic(it) }
         }
         AnimatedVisibility(
-            visible = state.nextSongPreviewStyle == RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL,
+            visible = state.nextSongPreviewStyle != RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_NONE,
             enter = SectionEnter,
             exit = SectionExit,
         ) {

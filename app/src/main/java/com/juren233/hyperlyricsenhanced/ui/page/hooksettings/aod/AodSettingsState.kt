@@ -11,8 +11,11 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodMediaLyricPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyAdvancedBlurRange
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyBlurEffect
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyClockExtraFlags
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyClockMode
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNativeBlurRange
 
 /** 锁屏 AOD 与自定义 AOD 两页各自的存储键与默认字号；歌曲信息五项只有自定义 AOD 有。 */
@@ -48,6 +51,9 @@ internal data class AodSettingsSpec(
     val standbyNativeBlurMaxRadiusDpKey: String? = null,
     val standbyAdvancedBlurMinRadiusPxKey: String? = null,
     val standbyAdvancedBlurMaxRadiusPxKey: String? = null,
+    val standbyClockModeKey: String? = null,
+    val standbyClockShowSecondsKey: String? = null,
+    val standbyClockExtraFlagsKey: String? = null,
     val defaultMainTextSize: Int,
     val defaultBackingTextSize: Int,
     val defaultTranslationTextSize: Int,
@@ -90,6 +96,12 @@ internal data class AodSettingsSpec(
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX,
             standbyAdvancedBlurMaxRadiusPxKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX,
+            standbyClockModeKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE,
+            standbyClockShowSecondsKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
+            standbyClockExtraFlagsKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
             defaultMainTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_MAIN_TEXT_SIZE,
             defaultBackingTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_BACKING_TEXT_SIZE,
             defaultTranslationTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_TRANSLATION_TEXT_SIZE,
@@ -279,6 +291,22 @@ internal class AodSettingsState(
         private set
     var standbyAdvancedBlurMaxRadiusPx by mutableIntStateOf(initialStandbyAdvancedBlurRange.second)
         private set
+    var standbyClockMode by mutableIntStateOf(
+        spec.standbyClockModeKey?.let { prefs.readStandbyClockMode(it) }
+            ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE
+    )
+        private set
+    var standbyClockShowSeconds by mutableStateOf(
+        spec.standbyClockShowSecondsKey?.let {
+            prefs.getBoolean(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS)
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS
+    )
+        private set
+    var standbyClockExtraFlags by mutableIntStateOf(
+        spec.standbyClockExtraFlagsKey?.let { prefs.readStandbyClockExtraFlags(it) }
+            ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS
+    )
+        private set
     var nextSongPreviewPosition by mutableIntStateOf(
         prefs.getInt(
             spec.nextSongPreviewPositionKey,
@@ -405,6 +433,23 @@ internal class AodSettingsState(
         standbyAdvancedBlurMaxRadiusPx = safeMax
         save(minKey, safeMin)
         save(maxKey, safeMax)
+    }
+    fun updateStandbyClockMode(value: Int) {
+        val key = spec.standbyClockModeKey ?: return
+        val sanitized = StandbyClockPolicy.sanitizeClockMode(value)
+        standbyClockMode = sanitized
+        save(key, sanitized)
+    }
+    fun updateStandbyClockShowSeconds(value: Boolean) {
+        val key = spec.standbyClockShowSecondsKey ?: return
+        standbyClockShowSeconds = value
+        save(key, value)
+    }
+    fun toggleStandbyClockExtraFlag(flag: Int) {
+        val key = spec.standbyClockExtraFlagsKey ?: return
+        val updated = StandbyClockPolicy.toggleExtraFlag(standbyClockExtraFlags, flag)
+        standbyClockExtraFlags = updated
+        save(key, updated)
     }
     fun updateSongInfoDisplayStyle(value: Int) {
         val key = spec.songInfoDisplayStyleKey ?: return

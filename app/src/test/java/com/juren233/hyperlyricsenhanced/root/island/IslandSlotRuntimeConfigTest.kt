@@ -621,24 +621,44 @@ class IslandSlotRuntimeConfigTest {
     }
 
     @Test
-    fun `half preview always uses a fixed five second window`() {
+    fun `half preview honors configured duration and force switch with legacy fallback`() {
         assertEquals(
-            5_000L,
+            1_000L,
             IslandSlotRuntimeConfig.resolveNextSongPreviewDurationMs(
                 style = RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_HALF,
                 fullDurationSeconds = 1
             )
         )
-        assertTrue(
+        assertEquals(
+            5_000L,
+            IslandSlotRuntimeConfig.resolveNextSongPreviewDurationMs(
+                style = RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_HALF,
+                fullDurationSeconds = 5
+            )
+        )
+        assertEquals(
+            RootConstants.DEFAULT_HOOK_ISLAND_NEXT_SONG_DURATION * 1_000L,
+            IslandSlotRuntimeConfig.resolveNextSongPreviewDurationMs(
+                style = RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_HALF,
+                fullDurationSeconds = 0
+            )
+        )
+        assertFalse(
             IslandSlotRuntimeConfig.resolveShouldForceNextSongPreview(
                 style = RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_HALF,
                 fullForceEnabled = false
             )
         )
+        assertTrue(
+            IslandSlotRuntimeConfig.resolveShouldForceNextSongPreview(
+                style = RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_HALF,
+                fullForceEnabled = true
+            )
+        )
     }
 
     @Test
-    fun `full preview keeps its configured duration and force switch`() {
+    fun `full preview keeps its configured duration and force switch and none disables both`() {
         assertEquals(
             3_000L,
             IslandSlotRuntimeConfig.resolveNextSongPreviewDurationMs(
@@ -646,10 +666,30 @@ class IslandSlotRuntimeConfigTest {
                 fullDurationSeconds = 3
             )
         )
+        assertEquals(
+            RootConstants.DEFAULT_HOOK_ISLAND_NEXT_SONG_DURATION * 1_000L,
+            IslandSlotRuntimeConfig.resolveNextSongPreviewDurationMs(
+                style = RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL,
+                fullDurationSeconds = -1
+            )
+        )
         assertFalse(
             IslandSlotRuntimeConfig.resolveShouldForceNextSongPreview(
                 style = RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL,
                 fullForceEnabled = false
+            )
+        )
+        assertEquals(
+            0L,
+            IslandSlotRuntimeConfig.resolveNextSongPreviewDurationMs(
+                style = RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_NONE,
+                fullDurationSeconds = 4
+            )
+        )
+        assertFalse(
+            IslandSlotRuntimeConfig.resolveShouldForceNextSongPreview(
+                style = RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_NONE,
+                fullForceEnabled = true
             )
         )
     }

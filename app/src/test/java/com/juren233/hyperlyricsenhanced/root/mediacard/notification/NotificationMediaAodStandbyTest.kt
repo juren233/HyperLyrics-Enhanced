@@ -32,12 +32,16 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
+import com.juren233.hyperlyricsenhanced.common.media.NextTrackMetadataCache
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
 import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song
 import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
+import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
 import com.juren233.hyperlyricsenhanced.lyric.view.line.interludeDotsWidth
 import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsStartX
+import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
+import com.juren233.hyperlyricsenhanced.provider.OfficialProviderNextTrackFrame
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.AppleLyricsFlowRenderer
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
@@ -844,7 +848,7 @@ class NotificationMediaAodStandbyTest {
 
             val density = activity.resources.displayMetrics.density
             val coverCard = standby.coverImageView.parent as View
-            val rightPanel = standby.titleView.parent as View
+            val rightPanel = standby.rightPanel
             assertEquals("摄像头左右对称整宽应为 140px", 140, coverCard.left)
             assertEquals("封面上边距应等于摄像头区域整宽", 140, coverCard.top)
             assertEquals("封面下边距应等于摄像头区域整宽", 140, 1200 - coverCard.bottom)
@@ -4420,6 +4424,32 @@ class NotificationMediaAodStandbyTest {
                 standbyBlurAnimation = true,
                 nextSongPreview = true,
             )
+            // 1. 还没唱到最后一句（activeIndex=0，下首预告 distance=2）：应保持歌词模糊设置。
+            standby.bind(
+                title = "Song",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = listOf(l0, l1, nextPreview),
+                activeIndex = 0,
+                style = nativeStyle,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            layoutRoot1200()
+            val previewBeforeFinal = standby.lyricsColumn.getChildAt(2)
+            assertTrue(
+                "未唱到最后一句时下首预告在原生模糊下应保持 >0 模糊半径",
+                (nativeRadii[previewBeforeFinal]?.lastOrNull() ?: 0f) > 0f,
+            )
+
+            // 2. 切到最后一句（activeIndex=1，下首预告 distance=1）：下首预告应变为清晰无模糊，普通相邻句仍模糊。
             standby.bind(
                 title = "Song",
                 artist = "Artist",
@@ -4437,7 +4467,7 @@ class NotificationMediaAodStandbyTest {
                 mainTypeface = null,
                 secondaryTypeface = null,
             )
-            layoutRoot1200()
+            idle(StandbyAodPolicy.BLUR_ANIMATION_DURATION_MS + 100L)
 
             val neighborView = standby.lyricsColumn.getChildAt(0)
             val previewView = standby.lyricsColumn.getChildAt(2)
@@ -4447,16 +4477,40 @@ class NotificationMediaAodStandbyTest {
                 (nativeRadii[neighborView]?.lastOrNull() ?: 0f) > 0f,
             )
             assertNull(
-                "下首预告行在原生模糊下应为 null(0) 模糊",
+                "唱到最后一句时下首预告行在原生模糊下应清零为 null(0)",
                 nativeRadii[previewView]?.lastOrNull(),
             )
 
-            // 切换到高级材质模式：相邻普通句应有 >0 px 模糊，下首预告行应立即清除且动画后仍保持 0 模糊。
+            // 3. 高级材质模式：未到最后一句（activeIndex=0）保持模糊，唱到最后一句（activeIndex=1）清除模糊。
             val advStyle = nativeStyle.copy(
                 standbyBlurEffect = AppleLyricsBlurPolicy.ADVANCED_MATERIAL,
                 standbyAdvancedBlurMinRadiusPx = 13,
                 standbyAdvancedBlurMaxRadiusPx = 26,
             )
+            standby.bind(
+                title = "Song",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = listOf(l0, l1, nextPreview),
+                activeIndex = 0,
+                style = advStyle,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            idle(StandbyAodPolicy.BLUR_ANIMATION_DURATION_MS + 100L)
+            val advPreviewBeforeFinal = standby.lyricsColumn.getChildAt(2)
+            assertTrue(
+                "未唱到最后一句时下首预告在高级材质下应施加 >0 模糊",
+                (advApplies[advPreviewBeforeFinal]?.lastOrNull() ?: 0) > 0,
+            )
+
             standby.bind(
                 title = "Song",
                 artist = "Artist",
@@ -4483,13 +4537,12 @@ class NotificationMediaAodStandbyTest {
                 (advApplies[advNeighborView]?.lastOrNull() ?: 0) > 0,
             )
             assertTrue(
-                "下首预告行在高级材质下不应施加非零模糊",
-                advApplies[advPreviewView].orEmpty().all { it == 0 },
+                "唱到最后一句时下首预告行在高级材质下应清除模糊",
+                advClears.contains(advPreviewView),
             )
-            assertTrue(
-                "下首预告行在原生/高级材质模式下应发出清零通知",
-                nativeRadii[previewView].orEmpty().all { it == null } && nativeRadii[previewView]?.isNotEmpty() == true &&
-                    nativeRadii[advPreviewView].orEmpty().all { it == null } && nativeRadii[advPreviewView]?.isNotEmpty() == true,
+            assertNull(
+                "唱到最后一句时下首预告行原生模糊应维持 null",
+                nativeRadii[advPreviewView]?.lastOrNull(),
             )
 
             // 模拟复用曾被高级材质模糊过的视图作为下首预告：传入 isNextSongPreview=true 的 0 半径后应立即调用 clear。
@@ -4524,6 +4577,511 @@ class NotificationMediaAodStandbyTest {
             assertTrue("复用视图转为下首预告后应立即清除高级材质模糊", advClears.contains(reusedView))
         } finally {
             standby.release()
+        }
+    }
+
+    @Test
+    fun `lockScreenAodTextStyle reads standby clock settings and sanitizes invalid values`() {
+        prefs.edit()
+            .putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE, 99)
+            .putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS, true)
+            .putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
+                RootConstants.STANDBY_CLOCK_EXTRA_DATE or
+                    RootConstants.STANDBY_CLOCK_EXTRA_MONTH_DAY or
+                    RootConstants.STANDBY_CLOCK_EXTRA_LUNAR or
+                    (1 shl 12),
+            )
+            .commit()
+
+        val sanitized = lockScreenAodTextStyle(prefs)
+        assertEquals(RootConstants.STANDBY_CLOCK_MODE_SYSTEM, sanitized.standbyClockMode)
+        assertTrue(sanitized.standbyClockShowSeconds)
+        assertEquals(
+            RootConstants.STANDBY_CLOCK_EXTRA_MONTH_DAY or RootConstants.STANDBY_CLOCK_EXTRA_LUNAR,
+            sanitized.standbyClockExtraFlags,
+        )
+    }
+
+    @Test
+    fun `standby overlay renders top-right clock and extra display across modes and cleans up callbacks on exit and release`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val shanghaiTz = java.util.TimeZone.getTimeZone("Asia/Shanghai")
+            var currentNowMs = java.util.Calendar.getInstance(shanghaiTz, java.util.Locale.CHINA).apply {
+                set(2026, java.util.Calendar.DECEMBER, 14, 23, 54, 8)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            standby.clockMillisProviderForTest = { currentNowMs }
+            standby.is24HourFormatOverrideForTest = true
+            standby.localeOverrideForTest = java.util.Locale.SIMPLIFIED_CHINESE
+            standby.timeZoneOverrideForTest = shanghaiTz
+
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "clock-song",
+                    name = "Midnight City",
+                    artist = "M83",
+                    lyrics = listOf(RichLyricLine(begin = 1_000, end = 5_000, text = "Line 1")),
+                ),
+            )
+            LyriconDataBridge.updatePosition(2_000)
+            val timeline = LyriconDataBridge.timelineSnapshot()
+            val baseStyle = lockScreenAodTextStyle(prefs).copy(
+                lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+            )
+
+            fun bindWithStyle(
+                style: AodTextStyleConfig,
+                playing: Boolean = true,
+                artist: String = "M83",
+            ) {
+                val (prepared, activeIndex) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                    timeline = timeline,
+                    style = style,
+                    playerPackageName = "com.example.music",
+                    context = activity,
+                    prefsOverride = prefs,
+                )
+                standby.bind(
+                    title = "Midnight City",
+                    artist = artist,
+                    packageName = "com.example.music",
+                    artworkIcon = null,
+                    fallbackAlbumDrawable = null,
+                    timeline = timeline,
+                    preparedLines = prepared,
+                    activeIndex = activeIndex,
+                    style = style,
+                    simplifyTraditional = false,
+                    removeCjkSpaces = false,
+                    playing = playing,
+                    aodActive = true,
+                    mainTypeface = null,
+                    secondaryTypeface = null,
+                )
+            }
+
+            // 1. 不显示
+            bindWithStyle(baseStyle.copy(standbyClockMode = RootConstants.STANDBY_CLOCK_MODE_OFF))
+            assertEquals(View.GONE, standby.clockTimeView.visibility)
+            assertEquals(View.GONE, standby.clockExtraView.visibility)
+            assertEquals(View.VISIBLE, standby.artistRow.visibility)
+            assertFalse(standby.isClockTickScheduledForTest)
+            assertFalse(standby.isClockBroadcastRegisteredForTest)
+
+            // 2. 跟随系统 (24h) 且无额外显示（1A：时间仍保持 19sp 与歌名同字号，右侧第二行隐藏）
+            bindWithStyle(
+                baseStyle.copy(
+                    standbyClockMode = RootConstants.STANDBY_CLOCK_MODE_SYSTEM,
+                    standbyClockShowSeconds = false,
+                    standbyClockExtraFlags = 0,
+                ),
+            )
+            assertEquals(View.VISIBLE, standby.clockTimeView.visibility)
+            assertEquals("23:54", standby.clockTimeView.text.toString())
+            assertEquals(standby.titleView.textSize, standby.clockTimeView.textSize, 0.01f)
+            assertEquals(StandbyAodPolicy.TITLE_COLOR_ARGB, standby.clockTimeView.currentTextColor)
+            assertEquals(View.GONE, standby.clockExtraView.visibility)
+            assertTrue(standby.isClockTickScheduledForTest)
+            assertTrue(standby.isClockBroadcastRegisteredForTest)
+
+            // 3. 12小时制（0.82f 上午/下午）+ 秒数 + 单项额外显示（与歌手同字号同色）
+            bindWithStyle(
+                baseStyle.copy(
+                    standbyClockMode = RootConstants.STANDBY_CLOCK_MODE_12H,
+                    standbyClockShowSeconds = true,
+                    standbyClockExtraFlags = RootConstants.STANDBY_CLOCK_EXTRA_WEEKDAY,
+                ),
+            )
+            assertEquals("下午 11:54:08", standby.clockTimeView.text.toString())
+            assertEquals(standby.titleView.textSize, standby.clockTimeView.textSize, 0.01f)
+            val spanned = standby.clockTimeView.text as android.text.Spanned
+            val sizeSpans = spanned.getSpans(0, spanned.length, android.text.style.RelativeSizeSpan::class.java)
+            assertEquals(1, sizeSpans.size)
+            assertEquals(StandbyAodPolicy.CLOCK_AM_PM_SIZE_RATIO, sizeSpans[0].sizeChange, 0.001f)
+            assertEquals(View.VISIBLE, standby.clockExtraView.visibility)
+            assertEquals("周一", standby.clockExtraView.text.toString())
+            assertEquals(standby.artistView.textSize, standby.clockExtraView.textSize, 0.01f)
+            assertEquals(StandbyAodPolicy.ARTIST_COLOR_ARGB, standby.clockExtraView.currentTextColor)
+
+            // 4. 多项额外显示横向单行拼接（顺序：日期/月日 → 星期 → 农历，单空格）
+            bindWithStyle(
+                baseStyle.copy(
+                    standbyClockMode = RootConstants.STANDBY_CLOCK_MODE_12H,
+                    standbyClockShowSeconds = true,
+                    standbyClockExtraFlags = RootConstants.STANDBY_CLOCK_EXTRA_MONTH_DAY or
+                        RootConstants.STANDBY_CLOCK_EXTRA_LUNAR or
+                        RootConstants.STANDBY_CLOCK_EXTRA_WEEKDAY,
+                ),
+                playing = false,
+            )
+            assertEquals(View.VISIBLE, standby.clockExtraView.visibility)
+            assertEquals("12月14日 周一 冬月初六", standby.clockExtraView.text.toString())
+            assertEquals(standby.artistView.textSize, standby.clockExtraView.textSize, 0.01f)
+
+            // 5. 暂停状态下整秒推进触发时钟刷新并申请绘制唤醒锁
+            if (standby.drawWakeLock.isHeld) standby.drawWakeLock.release()
+            currentNowMs += 1_000L
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_100L))
+            assertEquals("下午 11:54:09", standby.clockTimeView.text.toString())
+            assertTrue("暂停保留态下时钟变化应申请绘制唤醒锁", standby.drawWakeLock.isHeld)
+
+            // 6. 歌手为空时额外显示保持可见与右对齐；歌手与额外显示均为空时隐藏 artistRow
+            bindWithStyle(
+                baseStyle.copy(
+                    standbyClockMode = RootConstants.STANDBY_CLOCK_MODE_24H,
+                    standbyClockShowSeconds = false,
+                    standbyClockExtraFlags = RootConstants.STANDBY_CLOCK_EXTRA_MONTH_DAY or
+                        RootConstants.STANDBY_CLOCK_EXTRA_WEEKDAY,
+                ),
+                artist = "",
+            )
+            assertEquals(View.GONE, standby.artistView.visibility)
+            assertEquals(View.VISIBLE, standby.clockExtraView.visibility)
+            assertEquals(View.VISIBLE, standby.artistRow.visibility)
+            assertEquals(
+                Gravity.END,
+                (standby.artistRow as LinearLayout).gravity and Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK,
+            )
+
+            bindWithStyle(
+                baseStyle.copy(
+                    standbyClockMode = RootConstants.STANDBY_CLOCK_MODE_24H,
+                    standbyClockShowSeconds = false,
+                    standbyClockExtraFlags = 0,
+                ),
+                artist = "",
+            )
+            assertEquals(View.GONE, standby.artistView.visibility)
+            assertEquals(View.GONE, standby.clockExtraView.visibility)
+            assertEquals(View.GONE, standby.artistRow.visibility)
+
+            // 7. 退场与释放应清理时钟回调与广播接收器，并保持 titleView 与 clockTimeView 相同负向 topMargin 对齐
+            val titleLp = standby.titleView.layoutParams as LinearLayout.LayoutParams
+            val clockLp = standby.clockTimeView.layoutParams as LinearLayout.LayoutParams
+            assertTrue(titleLp.topMargin < 0)
+            assertEquals(titleLp.topMargin, clockLp.topMargin)
+            standby.animateExit {}
+            assertFalse(standby.isClockTickScheduledForTest)
+            assertFalse(standby.isClockBroadcastRegisteredForTest)
+        } finally {
+            standby.release()
+            assertFalse(standby.isClockTickScheduledForTest)
+            assertFalse(standby.isClockBroadcastRegisteredForTest)
+        }
+    }
+
+    @Test
+    fun `appendNextSongPreview handles earlyNextLinePreview, Apple Music merged lines, trailing blank or instrumental lines, and lyricTitle matching`() {
+        val pkg = OfficialProviderCatalog.APPLE_MUSIC_PACKAGE_NAME
+        val session = MediaSession(activity, "aod-card-preview").apply { isActive = true }
+        val manager = activity.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+        shadowOf(session.controller).setPackageName(pkg)
+        shadowOf(manager).addController(session.controller)
+        val metadata = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, "am-track-1")
+            .putString(MediaMetadata.METADATA_KEY_TITLE, "Light up (Session)")
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, "Artist Session")
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, 197_582L)
+            .build()
+        session.setMetadata(metadata)
+        shadowOf(session.controller).setMetadata(metadata)
+        val playbackState = PlaybackState.Builder()
+            .setState(PlaybackState.STATE_PLAYING, 151_842L, 1f)
+            .build()
+        session.setPlaybackState(playbackState)
+        shadowOf(session.controller).setPlaybackState(playbackState)
+
+        try {
+            NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
+            LyriconDataBridge.updateLyricPackage(pkg)
+            LyriconDataBridge.configureEarlyNextLinePreview(4, 0) // 300ms early preview
+            val accepted = NextTrackMetadataCache.accept(
+                providerPackageName = "${OfficialProviderCatalog.OFFICIAL_PROVIDER_PACKAGE_PREFIX}applemusic",
+                playerPackageName = pkg,
+                frame = OfficialProviderNextTrackFrame(
+                    clear = false,
+                    currentId = "",
+                    currentTitle = "Light up",
+                    currentArtist = "Artist Lyric",
+                    nextId = "am-next-1",
+                    nextTitle = "淘汰 (國)",
+                    nextArtist = "陈奕迅",
+                    nextAlbum = "",
+                    nextDurationMs = 280_000L,
+                ),
+            )
+            assertEquals(NextTrackMetadataCache.ControlResult.UPDATED, accepted)
+            // 含标题行、提前切入重叠末行、以及末尾空白行与间奏/器乐占位行。
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "am-song-1",
+                    name = "Light up",
+                    artist = "Artist Lyric",
+                    duration = 197_000L,
+                    lyrics = listOf(
+                        RichLyricLine(
+                            begin = 0L,
+                            end = 500L,
+                            text = "Light up",
+                            metadata = lyricMetadataOf(SongPreprocessor.KEY_TITLE_LINE to "true"),
+                        ),
+                        RichLyricLine(begin = 10_000L, end = 152_050L, text = "First line"),
+                        RichLyricLine(begin = 152_050L, end = 180_000L, text = "Final line A"),
+                        RichLyricLine(begin = 153_000L, end = 182_000L, text = "Final overlap B"),
+                        RichLyricLine(begin = 185_000L, end = 190_000L, text = "   "),
+                        RichLyricLine(
+                            begin = 190_000L,
+                            end = 197_000L,
+                            text = "•••",
+                            metadata = lyricMetadataOf(LyricMetadataKeys.INSTRUMENTAL to "true"),
+                        ),
+                    ),
+                ),
+            )
+
+            val style = lockScreenAodTextStyle(prefs).copy(
+                nextSongPreview = true,
+                showNextLyric = true,
+            )
+            // 1. 唱第一句时绝不提前顶掉正常下一句歌词
+            LyriconDataBridge.updatePosition(12_000L)
+            val earlyContent = NotificationMediaAodLyricHooker.appendNextSongPreview(
+                content = NotificationMediaAodLyricHooker.currentContent(style, pkg, activity),
+                style = style,
+                context = activity,
+                packageName = pkg,
+            )
+            assertFalse(earlyContent.next.startsWith("下一首："))
+
+            // 2. 开启提前显示下一句在 position=151_842 (< 152_050) 提前切入合并后的最后一句：必须立即显示下一首！
+            LyriconDataBridge.updatePosition(151_842L)
+            val finalEarlyContent = NotificationMediaAodLyricHooker.appendNextSongPreview(
+                content = NotificationMediaAodLyricHooker.currentContent(style, pkg, activity),
+                style = style,
+                context = activity,
+                packageName = pkg,
+            )
+            assertEquals("下一首：淘汰 (國)-陈奕迅", finalEarlyContent.next)
+
+            // 3. 唱完最后一句进入末尾空白与间奏尾奏区间（186_000ms），依旧保持显示下一首。
+            LyriconDataBridge.updatePosition(186_000L)
+            val outroContent = NotificationMediaAodLyricHooker.appendNextSongPreview(
+                content = NotificationMediaAodLyricHooker.currentContent(style, pkg, activity),
+                style = style,
+                context = activity,
+                packageName = pkg,
+            )
+            assertEquals("下一首：淘汰 (國)-陈奕迅", outroContent.next)
+        } finally {
+            LyriconDataBridge.configureEarlyNextLinePreview(0, 0)
+            shadowOf(manager).clearControllers()
+            session.release()
+            NextTrackMetadataCache.clearPlayers(setOf(pkg))
+            MediaMetadataHelper.clearArtworkResolution()
+        }
+    }
+
+    @Test
+    fun `buildStandbyPreparedLines appends next song permanently for lyric tracks and uses 15s window for hidden pure music`() {
+        val pkg = OfficialProviderCatalog.SALT_PLAYER_PACKAGE_NAME
+        val session = MediaSession(activity, "standby-preview").apply { isActive = true }
+        val manager = activity.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+        shadowOf(session.controller).setPackageName(pkg)
+        shadowOf(manager).addController(session.controller)
+        val metadata = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, "salt-track-1")
+            .putString(MediaMetadata.METADATA_KEY_TITLE, "Track A")
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, "Artist A")
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, 100_000L)
+            .build()
+        session.setMetadata(metadata)
+        shadowOf(session.controller).setMetadata(metadata)
+
+        try {
+            prefs.edit()
+                .putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_NEXT_SONG_PREVIEW, true)
+                .putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_HIDE_PURE_MUSIC_PLACEHOLDER, true)
+                .commit()
+            NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
+            LyriconDataBridge.updateLyricPackage(pkg)
+            NextTrackMetadataCache.accept(
+                providerPackageName = OfficialProviderCatalog.CORE_PACKAGE_NAME,
+                playerPackageName = pkg,
+                frame = OfficialProviderNextTrackFrame(
+                    clear = false,
+                    currentId = "salt-track-1",
+                    currentTitle = "Track A",
+                    currentArtist = "Artist A",
+                    nextId = "salt-track-2",
+                    nextTitle = "Next B",
+                    nextArtist = "Artist B",
+                    nextAlbum = "",
+                    nextDurationMs = 120_000L,
+                ),
+            )
+
+            // 1. 有实际歌词时：刚起播 position=1_000ms 就常驻追加在列表末尾。
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "salt-track-1",
+                    name = "Track A",
+                    artist = "Artist A",
+                    duration = 100_000L,
+                    lyrics = listOf(
+                        RichLyricLine(begin = 1_000L, end = 5_000L, text = "Line 1"),
+                        RichLyricLine(begin = 5_000L, end = 9_000L, text = "Line 2"),
+                    ),
+                ),
+            )
+            LyriconDataBridge.updatePosition(1_500L)
+            val style = lockScreenAodTextStyle(prefs)
+            val (lyricLines, activeIdx) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = LyriconDataBridge.timelineSnapshot(),
+                style = style,
+                playerPackageName = pkg,
+                context = activity,
+                prefsOverride = prefs,
+            )
+            assertEquals(0, activeIdx)
+            assertEquals(3, lyricLines.size)
+            assertTrue(lyricLines.last().isNextSongPreview)
+            assertEquals("下一首：Next B-Artist B", lyricLines.last().content.next)
+
+            // 2. 纯音乐隐藏占位歌词：wording duration=-1L 必须回退 mediaInfo.duration(100_000L)，按 15s 窗口控制显隐。
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "salt-inst-1",
+                    name = "Track A",
+                    artist = "Artist A",
+                    duration = -1L,
+                    lyrics = listOf(
+                        RichLyricLine(begin = 0L, end = 100_000L, text = "纯音乐，请欣赏"),
+                    ),
+                ),
+            )
+            LyriconDataBridge.updatePosition(84_000L)
+            val (beforeWindow, _) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = LyriconDataBridge.timelineSnapshot(),
+                style = style,
+                playerPackageName = pkg,
+                context = activity,
+                prefsOverride = prefs,
+            )
+            assertTrue(beforeWindow.isEmpty())
+
+            LyriconDataBridge.updatePosition(85_000L)
+            val (insideWindow, _) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = LyriconDataBridge.timelineSnapshot(),
+                style = style,
+                playerPackageName = pkg,
+                context = activity,
+                prefsOverride = prefs,
+            )
+            assertEquals(1, insideWindow.size)
+            assertTrue(insideWindow.single().isNextSongPreview)
+            assertEquals("下一首：Next B-Artist B", insideWindow.single().content.next)
+        } finally {
+            shadowOf(manager).clearControllers()
+            session.release()
+            NextTrackMetadataCache.clearPlayers(setOf(pkg))
+            MediaMetadataHelper.clearArtworkResolution()
+        }
+    }
+
+    @Test
+    fun `shouldRefreshNextSongPreview and nextPollBoundaryMs support hidden pure music, zero-delay window entry, revision updates, and release reset`() {
+        val pkg = OfficialProviderCatalog.SALT_PLAYER_PACKAGE_NAME
+        val session = MediaSession(activity, "aod-refresh-test").apply { isActive = true }
+        val manager = activity.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+        shadowOf(session.controller).setPackageName(pkg)
+        shadowOf(manager).addController(session.controller)
+        val metadata = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, "poll-track-1")
+            .putString(MediaMetadata.METADATA_KEY_TITLE, "Instrumental Song")
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, "Artist")
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, 60_000L)
+            .build()
+        session.setMetadata(metadata)
+        shadowOf(session.controller).setMetadata(metadata)
+
+        val aodView = FrameLayout(activity)
+        try {
+            prefs.edit()
+                .putBoolean(RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS, true)
+                .putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_NEXT_SONG_PREVIEW, true)
+                .putBoolean(RootConstants.KEY_HOOK_CLASSIC_AOD_NEXT_SONG_PREVIEW, true)
+                .putBoolean(RootConstants.KEY_HOOK_CLASSIC_AOD_HIDE_PURE_MUSIC_PLACEHOLDER, true)
+                .commit()
+            NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
+            LyriconDataBridge.updateLyricPackage(pkg)
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "poll-track-1",
+                    name = "Instrumental Song",
+                    artist = "Artist",
+                    duration = -1L,
+                    lyrics = listOf(RichLyricLine(begin = 0L, end = 60_000L, text = "纯音乐，请欣赏")),
+                ),
+            )
+            NotificationMediaAodLyricHooker.aodPluginStates[aodView] = AodPluginState(
+                attached = true,
+                playing = true,
+            )
+
+            // 1. 窗口外：不刷新；且 nextPollBoundaryMs 取到 15s 窗口起点 45_000L。
+            assertFalse(NotificationMediaAodLyricHooker.shouldRefreshNextSongPreview(44_000L, emptyList()))
+            assertEquals(45_000L, NotificationMediaAodLyricHooker.nextPollBoundaryMs(44_000L, emptyList()))
+
+            // 2. 首次跨入 15s 窗口（纯音乐隐藏占位词 + 媒体时长回退）：0 延迟立即刷新！
+            assertTrue(NotificationMediaAodLyricHooker.shouldRefreshNextSongPreview(45_000L, emptyList()))
+            // 未命中且未满 500ms 节流间隔时跳过，推进 >= 500ms 后允许低频重试。
+            assertFalse(NotificationMediaAodLyricHooker.shouldRefreshNextSongPreview(45_100L, emptyList()))
+            ShadowSystemClock.advanceBy(Duration.ofMillis(550))
+            assertTrue(NotificationMediaAodLyricHooker.shouldRefreshNextSongPreview(45_650L, emptyList()))
+
+            // 3. 换歌自动复位状态后，即使在窗口外，Provider 修订号变更仍立即返回 true 刷新。
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "poll-track-2",
+                    name = "Vocal Song",
+                    artist = "Artist",
+                    duration = 120_000L,
+                    lyrics = listOf(RichLyricLine(begin = 10_000L, end = 20_000L, text = "Line 1")),
+                ),
+            )
+            assertFalse(NotificationMediaAodLyricHooker.shouldRefreshNextSongPreview(5_000L, emptyList()))
+            NextTrackMetadataCache.accept(
+                providerPackageName = OfficialProviderCatalog.CORE_PACKAGE_NAME,
+                playerPackageName = pkg,
+                frame = OfficialProviderNextTrackFrame(
+                    clear = false,
+                    currentId = "",
+                    currentTitle = "Vocal Song",
+                    currentArtist = "Artist",
+                    nextId = "poll-next",
+                    nextTitle = "Late Next",
+                    nextArtist = "Next Artist",
+                    nextAlbum = "",
+                    nextDurationMs = 90_000L,
+                ),
+            )
+            assertTrue(NotificationMediaAodLyricHooker.shouldRefreshNextSongPreview(5_100L, emptyList()))
+
+            // 4. releaseAll() 自动复位所有状态字段。
+            NotificationMediaAodLyricHooker.releaseAll()
+            assertEquals(-1, NotificationMediaAodLyricHooker.lastNextPreviewSongVersion)
+            assertFalse(NotificationMediaAodLyricHooker.lastNextPreviewWindowEntered)
+            assertEquals(-1L, NotificationMediaAodLyricHooker.lastNextPreviewMediaRevision)
+            assertEquals(-1L, NotificationMediaAodLyricHooker.lastNextPreviewProviderRevision)
+            assertFalse(NotificationMediaAodLyricHooker.lastNextSongPreviewResolved)
+        } finally {
+            NotificationMediaAodLyricHooker.releaseAll()
+            shadowOf(manager).clearControllers()
+            session.release()
+            NextTrackMetadataCache.clearPlayers(setOf(pkg))
+            MediaMetadataHelper.clearArtworkResolution()
         }
     }
 

@@ -146,15 +146,26 @@ class MediaMetadataHelperNextLookupCacheTest {
         assertEquals("Provider下一首V2", afterRevision.mediaInfo.title)
         assertEquals(3, MediaMetadataHelper.nextLookupQueriesForTest)
 
-        // 5. activeQueueItemId 发生变化 -> 回调失效并在下一次查询重查
+        // 5. activeQueueItemId 发生变化 -> 回调失效并在下一次查询重查，同时原子递增 nextMediaRevision
+        val revBeforeQueueItem = MediaMetadataHelper.nextMediaRevision
         val changedQueueState = PlaybackState.Builder()
             .setState(PlaybackState.STATE_PLAYING, 4_000L, 1f)
             .setActiveQueueItemId(99L)
             .build()
         shadowOf(mediaSession.controller).executeOnPlaybackStateChanged(changedQueueState)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+        assertEquals(revBeforeQueueItem + 1, MediaMetadataHelper.nextMediaRevision)
         assertEquals("Provider下一首V2", MediaMetadataHelper.getNextMediaLookup(context, playerPkg, trackA).mediaInfo.title)
         assertEquals(4, MediaMetadataHelper.nextLookupQueriesForTest)
+
+        // 5b. invalidateNextMediaLookup 与 onMetadataChanged 同样原子递增 nextMediaRevision
+        val revBeforeInvalidate = MediaMetadataHelper.nextMediaRevision
+        MediaMetadataHelper.invalidateNextMediaLookup(playerPkg)
+        assertEquals(revBeforeInvalidate + 1, MediaMetadataHelper.nextMediaRevision)
+        val revBeforeMetaChanged = MediaMetadataHelper.nextMediaRevision
+        shadowOf(mediaSession.controller).executeOnMetadataChanged(mediaSession.controller.metadata)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+        assertEquals(revBeforeMetaChanged + 1, MediaMetadataHelper.nextMediaRevision)
 
         // 6. NextTrackMetadataCache.clearPlayers -> revision 变化立刻失效并回到队列检查
         NextTrackMetadataCache.clearPlayers(setOf(playerPkg))

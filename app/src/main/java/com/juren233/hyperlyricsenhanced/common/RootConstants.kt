@@ -82,6 +82,12 @@ object RootConstants {
         "key_hook_lock_screen_aod_standby_advanced_blur_min_radius_px"
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX =
         "key_hook_lock_screen_aod_standby_advanced_blur_max_radius_px"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE =
+        "key_hook_lock_screen_aod_standby_clock_mode"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS =
+        "key_hook_lock_screen_aod_standby_clock_show_seconds"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS =
+        "key_hook_lock_screen_aod_standby_clock_extra_flags"
     const val KEY_HOOK_CLASSIC_AOD_MAIN_TEXT_SIZE =
         "key_hook_classic_aod_main_text_size"
     const val KEY_HOOK_CLASSIC_AOD_BACKING_TEXT_SIZE =
@@ -492,6 +498,17 @@ object RootConstants {
         DEFAULT_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_MIN_RADIUS_PX
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX =
         DEFAULT_HOOK_APPLE_MUSIC_ADVANCED_LYRICS_BLUR_MAX_RADIUS_PX
+    const val STANDBY_CLOCK_MODE_OFF = 0
+    const val STANDBY_CLOCK_MODE_SYSTEM = 1
+    const val STANDBY_CLOCK_MODE_12H = 2
+    const val STANDBY_CLOCK_MODE_24H = 3
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE = STANDBY_CLOCK_MODE_SYSTEM
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS = false
+    const val STANDBY_CLOCK_EXTRA_DATE = 1 shl 0
+    const val STANDBY_CLOCK_EXTRA_MONTH_DAY = 1 shl 1
+    const val STANDBY_CLOCK_EXTRA_LUNAR = 1 shl 2
+    const val STANDBY_CLOCK_EXTRA_WEEKDAY = 1 shl 3
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS = 0
     const val DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT = AppleMusicPreferenceKeys.DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT
     const val DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT_WEIGHT = AppleMusicPreferenceKeys.DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT_WEIGHT
     const val MIN_HOOK_LYRICON_PROVIDER_DELAY = -5000

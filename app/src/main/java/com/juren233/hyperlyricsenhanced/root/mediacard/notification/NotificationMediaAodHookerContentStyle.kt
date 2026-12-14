@@ -38,6 +38,8 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricDisplayTextPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
+import com.juren233.hyperlyricsenhanced.common.media.NextTrackMetadataCache
+import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.IRichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
 import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
 import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationRecovery
@@ -195,36 +197,150 @@ internal fun NotificationMediaAodLyricHooker.currentContent(
     )
 }
 
+internal data class AodNextSongPreviewTiming(
+    val hasActualLyrics: Boolean,
+    val lastLyricStartMs: Long,
+    val onFinalActualLyric: Boolean,
+    val durationMs: Long,
+    val previewStartMs: Long,
+)
+
+internal fun isRealAodLyricLine(line: IRichLyricLine): Boolean {
+    val metadata = line.metadata
+    if (metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true) return false
+    if (metadata?.getBoolean(LyricMetadataKeys.INSTRUMENTAL) == true) return false
+    if (LyriconDataBridge.isInterludeIndicatorText(line.text)) return false
+    if (line.text.isNullOrBlank() && line.secondary.isNullOrBlank()) return false
+    return true
+}
+
+internal fun NotificationMediaAodLyricHooker.resolveNextSongPreviewTiming(
+    style: AodTextStyleConfig,
+    mediaDurationMs: Long,
+    timeline: LyriconDataBridge.LyricTimelineSnapshot = LyriconDataBridge.timelineSnapshot(),
+    actualLyrics: List<IRichLyricLine> = currentActualLyrics(),
+): AodNextSongPreviewTiming {
+    val hasActualLyrics = actualLyrics.isNotEmpty() && !hidesPureMusicPlaceholder(style)
+    val durationMs = AodMediaLyricPolicy.resolveTrackDurationMs(
+        mediaDurationMs = mediaDurationMs,
+        lyricDurationMs = LyriconDataBridge.currentSong?.duration ?: -1L,
+    )
+    if (!hasActualLyrics) {
+        return AodNextSongPreviewTiming(
+            hasActualLyrics = false,
+            lastLyricStartMs = -1L,
+            onFinalActualLyric = false,
+            durationMs = durationMs,
+            previewStartMs = AodMediaLyricPolicy.nextSongPreviewStartMs(
+                durationMs = durationMs,
+                hasActualLyrics = false,
+                lastLyricStartMs = -1L,
+            ),
+        )
+    }
+    val lastRealIndex = if (timeline.isTextMode) {
+        -1
+    } else {
+        timeline.lines.indexOfLast(::isRealAodLyricLine)
+    }
+    val lastRealLine = if (lastRealIndex >= 0) timeline.lines[lastRealIndex] else null
+    val onFinalActualLyric = !timeline.isTextMode &&
+        lastRealIndex >= 0 &&
+        timeline.currentIndex >= lastRealIndex
+    val lastLyricStartMs = lastRealLine?.begin
+        ?: actualLyrics.maxOfOrNull { it.begin }
+        ?: -1L
+    return AodNextSongPreviewTiming(
+        hasActualLyrics = true,
+        lastLyricStartMs = lastLyricStartMs,
+        onFinalActualLyric = onFinalActualLyric,
+        durationMs = durationMs,
+        previewStartMs = AodMediaLyricPolicy.nextSongPreviewStartMs(
+            durationMs = durationMs,
+            hasActualLyrics = true,
+            lastLyricStartMs = lastLyricStartMs,
+        ),
+    )
+}
+
+internal fun NotificationMediaAodLyricHooker.lookupNextSongPreview(
+    context: Context,
+    packageName: String,
+    mediaInfo: MediaMetadataHelper.MediaInfo,
+    surface: String,
+): MediaMetadataHelper.NextMediaLookup {
+    val lyricSong = LyriconDataBridge.currentSong?.takeIf {
+        LyriconDataBridge.currentLyricPackageName == packageName
+    }
+    val lookup = MediaMetadataHelper.getNextMediaLookup(
+        context = context,
+        packageName = packageName,
+        current = mediaInfo,
+        lyricTitle = lyricSong?.name,
+        lyricArtist = lyricSong?.artist,
+    )
+    recordNextSongPreviewLookupResult(lookup.mediaInfo.title.isNotBlank())
+    if (BuildConfig.DEBUG) {
+        val channel = if (surface == "classic") "AOD_CLASSIC" else "AOD_LOCK"
+        DisplayDiagnosticLogger.logLazy(
+            channel = channel,
+            result = if (lookup.mediaInfo.title.isNotBlank()) "next_preview_hit" else "next_preview_miss",
+            reason = lookup.reason,
+            dedupeKey = "AOD_NEXT_PREVIEW/$surface/$packageName",
+        ) {
+            "pkg=$packageName, nextTitle=${lookup.mediaInfo.title}, source=${lookup.source}, " +
+                "lyricMatched=${lyricSong != null}, mediaDur=${mediaInfo.duration}, " +
+                "songDur=${LyriconDataBridge.currentSong?.duration ?: -1L}"
+        }
+    }
+    return lookup
+}
+
 internal fun NotificationMediaAodLyricHooker.appendNextSongPreview(
     content: AodLyricContent,
     style: AodTextStyleConfig,
     context: Context,
     packageName: String?,
+    surface: String = "card",
 ): AodLyricContent {
     if (!style.nextSongPreview || packageName.isNullOrBlank()) return content
-    val actualLyrics = currentActualLyrics()
+    syncObservedNextMediaRevision()
     val mediaInfo = MediaMetadataHelper.getMediaInfo(context, packageName, HookLogger)
-    val duration = LyriconDataBridge.currentSong?.duration?.takeIf { it > 0L }
-        ?: mediaInfo.duration
+    val timing = resolveNextSongPreviewTiming(
+        style = style,
+        mediaDurationMs = mediaInfo.duration,
+    )
     val position = LyriconDataBridge.estimatedPosition()
         ?: LyriconDataBridge.currentPosition
-    if (
-        !AodMediaLyricPolicy.shouldShowNextSongPreview(
-            enabled = true,
-            positionMs = position,
-            durationMs = duration,
-            // 占位歌词已隐藏时按无歌词处理，只在结尾前预告，不从占位行开始一直显示。
-            hasActualLyrics = actualLyrics.isNotEmpty() && !hidesPureMusicPlaceholder(style),
-            lastLyricStartMs = actualLyrics.maxOfOrNull { it.begin } ?: -1L,
-        )
-    ) {
+    val shouldShow = AodMediaLyricPolicy.shouldShowNextSongPreview(
+        enabled = true,
+        positionMs = position,
+        durationMs = timing.durationMs,
+        // 占位歌词已隐藏时按无歌词处理，只在结尾前预告，不从占位行开始一直显示。
+        hasActualLyrics = timing.hasActualLyrics,
+        lastLyricStartMs = timing.lastLyricStartMs,
+        onFinalActualLyric = timing.onFinalActualLyric,
+    )
+    if (!shouldShow) {
+        if (BuildConfig.DEBUG && timing.onFinalActualLyric) {
+            DisplayDiagnosticLogger.logLazy(
+                channel = if (surface == "classic") "AOD_CLASSIC" else "AOD_LOCK",
+                result = "next_preview_suppressed",
+                reason = "policy_rejected",
+                dedupeKey = "AOD_NEXT_PREVIEW/$surface/$packageName",
+            ) {
+                "pkg=$packageName, pos=$position, dur=${timing.durationMs}, " +
+                    "lastStart=${timing.lastLyricStartMs}, onFinal=${timing.onFinalActualLyric}"
+            }
+        }
         return content
     }
-    val nextSong = MediaMetadataHelper.getNextMediaInfo(
+    val nextSong = lookupNextSongPreview(
         context = context,
         packageName = packageName,
-        current = mediaInfo,
-    )
+        mediaInfo = mediaInfo,
+        surface = surface,
+    ).mediaInfo
     val preview = AodMediaLyricPolicy.formatNextSongPreview(
         title = nextSong.title,
         artist = nextSong.artist,
@@ -242,16 +358,17 @@ internal fun NotificationMediaAodLyricHooker.appendNextSongPreview(
 }
 
 /** 开启「纯音乐隐藏占位歌词」且当前歌曲按「纯音乐判定关键词」判为纯音乐：占位歌词不显示。 */
-internal fun NotificationMediaAodLyricHooker.hidesPureMusicPlaceholder(style: AodTextStyleConfig): Boolean {
+internal fun NotificationMediaAodLyricHooker.hidesPureMusicPlaceholder(
+    style: AodTextStyleConfig,
+    prefsOverride: SharedPreferences? = prefs,
+): Boolean {
     if (!style.hidePureMusicPlaceholder) return false
-    val currentPrefs = prefs ?: return false
+    val currentPrefs = prefsOverride ?: return false
     return LyriconDataBridge.isPureMusic(PureMusicKeywords.of(currentPrefs))
 }
 
 internal fun NotificationMediaAodLyricHooker.currentActualLyrics() =
-    LyriconDataBridge.currentSong?.lyrics.orEmpty().filterNot { line ->
-        line.metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true
-    }
+    LyriconDataBridge.currentSong?.lyrics.orEmpty().filter(::isRealAodLyricLine)
 
 internal fun NotificationMediaAodLyricHooker.lockScreenAodTextStyle(): AodTextStyleConfig =
     lockScreenAodTextStyle(prefs)
@@ -351,6 +468,16 @@ internal fun lockScreenAodTextStyle(prefs: SharedPreferences?): AodTextStyleConf
     standbyNativeBlurMaxRadiusDp = nativeBlurRange.second,
     standbyAdvancedBlurMinRadiusPx = advancedBlurRange.first,
     standbyAdvancedBlurMaxRadiusPx = advancedBlurRange.second,
+    standbyClockMode = readStandbyClockMode(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE
+    ),
+    standbyClockShowSeconds = prefs?.getBoolean(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
+    ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
+    standbyClockExtraFlags = readStandbyClockExtraFlags(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS
+    ),
 ) }
 
 internal fun NotificationMediaAodLyricHooker.classicAodTextStyle(): AodTextStyleConfig =
@@ -528,4 +655,20 @@ internal fun SharedPreferences?.readStandbyAdvancedBlurRange(
     ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX
     return AodMediaLyricPolicy.sanitizeStandbyAdvancedBlurRange(configuredMin, configuredMax)
 }
+
+internal fun SharedPreferences?.readStandbyClockMode(key: String): Int =
+    StandbyClockPolicy.sanitizeClockMode(
+        this?.getInt(
+            key,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE,
+        ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE
+    )
+
+internal fun SharedPreferences?.readStandbyClockExtraFlags(key: String): Int =
+    StandbyClockPolicy.sanitizeExtraFlags(
+        this?.getInt(
+            key,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
+        ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS
+    )
 

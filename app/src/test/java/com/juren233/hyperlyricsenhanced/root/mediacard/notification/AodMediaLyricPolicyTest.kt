@@ -11,7 +11,7 @@ import java.io.File
 class AodMediaLyricPolicyTest {
 
     @Test
-    fun `shows next song preview from the final lyric start`() {
+    fun `shows next song preview from the final lyric start or when already on final actual lyric`() {
         assertFalse(
             AodMediaLyricPolicy.shouldShowNextSongPreview(
                 enabled = true,
@@ -28,16 +28,69 @@ class AodMediaLyricPolicyTest {
                 durationMs = 60_000L,
                 hasActualLyrics = true,
                 lastLyricStartMs = 55_000L,
+            )
+        )
+        // 开启提前显示下一句或合并重叠末行时，position < lastLyricStartMs 但 onFinalActualLyric == true 必须直接显示。
+        assertTrue(
+            AodMediaLyricPolicy.shouldShowNextSongPreview(
+                enabled = true,
+                positionMs = 151_842L,
+                durationMs = 197_582L,
+                hasActualLyrics = true,
+                lastLyricStartMs = 152_050L,
+                onFinalActualLyric = true,
+            )
+        )
+        // 非最后一句绝不提前顶掉下一句歌词。
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowNextSongPreview(
+                enabled = true,
+                positionMs = 151_842L,
+                durationMs = 197_582L,
+                hasActualLyrics = true,
+                lastLyricStartMs = 152_050L,
+                onFinalActualLyric = false,
+            )
+        )
+        // 允许略超标称时长 <= 2s 不反向隐藏，且无总时长时不拦已到最后一句。
+        assertTrue(
+            AodMediaLyricPolicy.shouldShowNextSongPreview(
+                enabled = true,
+                positionMs = 199_582L,
+                durationMs = 197_582L,
+                hasActualLyrics = true,
+                lastLyricStartMs = 152_050L,
+                onFinalActualLyric = true,
+            )
+        )
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowNextSongPreview(
+                enabled = true,
+                positionMs = 199_583L,
+                durationMs = 197_582L,
+                hasActualLyrics = true,
+                lastLyricStartMs = 152_050L,
+                onFinalActualLyric = true,
+            )
+        )
+        assertTrue(
+            AodMediaLyricPolicy.shouldShowNextSongPreview(
+                enabled = true,
+                positionMs = 10_000L,
+                durationMs = -1L,
+                hasActualLyrics = true,
+                lastLyricStartMs = 12_000L,
+                onFinalActualLyric = true,
             )
         )
     }
 
     @Test
-    fun `shows next song preview only in final five seconds without lyrics`() {
+    fun `shows next song preview in widened 15s window and one third cap for short tracks without lyrics`() {
         assertFalse(
             AodMediaLyricPolicy.shouldShowNextSongPreview(
                 enabled = true,
-                positionMs = 54_999L,
+                positionMs = 44_999L,
                 durationMs = 60_000L,
                 hasActualLyrics = false,
                 lastLyricStartMs = -1L,
@@ -46,7 +99,16 @@ class AodMediaLyricPolicyTest {
         assertTrue(
             AodMediaLyricPolicy.shouldShowNextSongPreview(
                 enabled = true,
-                positionMs = 55_000L,
+                positionMs = 45_000L,
+                durationMs = 60_000L,
+                hasActualLyrics = false,
+                lastLyricStartMs = -1L,
+            )
+        )
+        assertTrue(
+            AodMediaLyricPolicy.shouldShowNextSongPreview(
+                enabled = true,
+                positionMs = 62_000L,
                 durationMs = 60_000L,
                 hasActualLyrics = false,
                 lastLyricStartMs = -1L,
@@ -55,12 +117,43 @@ class AodMediaLyricPolicyTest {
         assertFalse(
             AodMediaLyricPolicy.shouldShowNextSongPreview(
                 enabled = true,
-                positionMs = 60_000L,
+                positionMs = 62_001L,
                 durationMs = 60_000L,
                 hasActualLyrics = false,
                 lastLyricStartMs = -1L,
             )
         )
+        // 短于 45s 的音频按 1/3 时长计算窗口，避免从 0:00 即显示。
+        assertEquals(20_000L, AodMediaLyricPolicy.noLyricPreviewStartMs(30_000L))
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowNextSongPreview(
+                enabled = true,
+                positionMs = 19_999L,
+                durationMs = 30_000L,
+                hasActualLyrics = false,
+                lastLyricStartMs = -1L,
+            )
+        )
+        assertTrue(
+            AodMediaLyricPolicy.shouldShowNextSongPreview(
+                enabled = true,
+                positionMs = 20_000L,
+                durationMs = 30_000L,
+                hasActualLyrics = false,
+                lastLyricStartMs = -1L,
+            )
+        )
+        assertEquals(-1L, AodMediaLyricPolicy.noLyricPreviewStartMs(-1L))
+        assertEquals(152_050L, AodMediaLyricPolicy.nextSongPreviewStartMs(197_582L, true, 152_050L))
+        assertEquals(45_000L, AodMediaLyricPolicy.nextSongPreviewStartMs(60_000L, false, 15_000L))
+    }
+
+    @Test
+    fun `resolveTrackDurationMs prefers positive media duration and falls back to lyric duration`() {
+        assertEquals(197_582L, AodMediaLyricPolicy.resolveTrackDurationMs(197_582L, 197_000L))
+        assertEquals(197_000L, AodMediaLyricPolicy.resolveTrackDurationMs(-1L, 197_000L))
+        assertEquals(197_000L, AodMediaLyricPolicy.resolveTrackDurationMs(0L, 197_000L))
+        assertEquals(-1L, AodMediaLyricPolicy.resolveTrackDurationMs(0L, -1L))
     }
 
     @Test

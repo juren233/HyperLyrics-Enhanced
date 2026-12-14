@@ -385,6 +385,10 @@ object SettingsSearchCatalog {
                     AodSettingsTab.EFFECTS -> {
                         if (spec.hasStyleSelector) {
                             setting(R.string.title_lock_screen_aod_style)
+                            setting(R.string.title_aod_standby_clock_mode) {
+                                setting(R.string.title_aod_standby_clock_show_seconds)
+                                setting(R.string.title_aod_standby_clock_extra_display)
+                            }
                         }
                         setting(R.string.title_aod_word_sync_effect, R.string.summary_aod_word_sync_effect)
                         setting(R.string.title_aod_interlude_dots, R.string.summary_aod_interlude_dots)

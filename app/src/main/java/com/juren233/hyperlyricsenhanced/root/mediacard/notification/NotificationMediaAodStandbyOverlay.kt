@@ -7,7 +7,10 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -30,7 +33,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.format.DateFormat
+import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.RoundedCorner
@@ -46,6 +53,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.Locale
+import java.util.TimeZone
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleThreads
@@ -94,8 +103,12 @@ internal class StandbyOverlay(
     val coverUnderlayView: ImageView,
     val coverImageView: ImageView,
     val rightPanel: View,
+    val titleRow: View,
+    val artistRow: View,
     val titleView: TextView,
     val artistView: TextView,
+    val clockTimeView: TextView,
+    val clockExtraView: TextView,
     val lyricsViewport: StandbyLyricsViewport,
     val lyricsColumn: StandbyLyricsColumn,
     val drawWakeLock: PowerManager.WakeLock,
@@ -145,6 +158,19 @@ internal class StandbyOverlay(
     private var morphLayersActive: Boolean = false
     private var lastWakeLockAcquireMs: Long = 0L
 
+    private var clockStyle: AodTextStyleConfig? = null
+    private var lastClockDisplay: StandbyClockDisplay? = null
+    private var clockReceiverRegistered: Boolean = false
+    private var clockTickScheduled: Boolean = false
+    private var clockReceiverContext: Context? = null
+
+    internal var clockMillisProviderForTest: (() -> Long)? = null
+    internal var is24HourFormatOverrideForTest: Boolean? = null
+    internal var localeOverrideForTest: Locale? = null
+    internal var timeZoneOverrideForTest: TimeZone? = null
+    internal val isClockTickScheduledForTest: Boolean get() = clockTickScheduled
+    internal val isClockBroadcastRegisteredForTest: Boolean get() = clockReceiverRegistered
+
     /** 进退息屏变形统一进度：`0` = 锁屏/收束，`1` = 全屏 Standby 稳态。 */
     private var transitionProgress: Float = 1f
     private var transitionAnchor: StandbyTransitionAnchor? = null
@@ -178,6 +204,33 @@ internal class StandbyOverlay(
             }
             acquireDrawWakeLock()
             mainHandler.postDelayed(this, KEEP_ALIVE_INTERVAL_MS)
+        }
+    }
+
+    private val clockTickRunnable = object : Runnable {
+        override fun run() {
+            clockTickScheduled = false
+            if (released || isExiting || !lifetime.allowsUpdates) return
+            val style = clockStyle ?: return
+            if (!StandbyClockPolicy.isClockEnabled(style.standbyClockMode)) return
+            val changed = applyClockDisplay(style)
+            if (changed && !appliedPlaying && root.isShown) {
+                acquireDrawWakeLock()
+            }
+            scheduleNextClockTick(style.standbyClockShowSeconds)
+        }
+    }
+
+    private val clockBroadcastReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (released || isExiting || !lifetime.allowsUpdates) return
+            val style = clockStyle ?: return
+            if (!StandbyClockPolicy.isClockEnabled(style.standbyClockMode)) return
+            val changed = applyClockDisplay(style)
+            if (changed && !appliedPlaying && root.isShown) {
+                acquireDrawWakeLock()
+            }
+            scheduleNextClockTick(style.standbyClockShowSeconds)
         }
     }
 
@@ -283,6 +336,7 @@ internal class StandbyOverlay(
         appliedPlaying = activePlayback
 
         updateHeader(title, artist, mainTypeface, secondaryTypeface)
+        val clockChanged = updateClockHeader(style, mainTypeface, secondaryTypeface)
         val artworkChanged = updateArtwork(
             title = title,
             artist = artist,
@@ -528,7 +582,7 @@ internal class StandbyOverlay(
 
         syncKeepAlive(
             playing = activePlayback,
-            needsStaticFrame = structureChanged || indexChanged || artworkChanged,
+            needsStaticFrame = structureChanged || indexChanged || artworkChanged || clockChanged,
         )
     }
 
@@ -715,6 +769,13 @@ internal class StandbyOverlay(
         isExiting = false
         enterAnimator?.cancel()
         enterAnimator = null
+        clockStyle?.let { activeStyle ->
+            if (StandbyClockPolicy.isClockEnabled(activeStyle.standbyClockMode)) {
+                applyClockDisplay(activeStyle)
+                registerClockReceiverIfNeeded()
+                scheduleNextClockTick(activeStyle.standbyClockShowSeconds)
+            }
+        }
 
         applyMorphFrame(fromProgress, entering = true)
         acquireDrawWakeLock()
@@ -837,6 +898,7 @@ internal class StandbyOverlay(
         clearPendingEnterStart()
         enterAnimator?.cancel()
         enterAnimator = null
+        stopClockUpdates()
         stopLyricAnimations()
         root.isClickable = false
         root.isFocusable = false
@@ -1137,6 +1199,7 @@ internal class StandbyOverlay(
         released = true
         lifetime.dispose()
         mainHandler.removeCallbacks(keepAliveRunnable)
+        stopClockUpdates()
         clearPendingEnterStart()
         scrollAnimator?.cancel()
         scrollAnimator = null
@@ -1209,30 +1272,200 @@ internal class StandbyOverlay(
         if (artistView.typeface != resolvedArtistTypeface) {
             artistView.typeface = resolvedArtistTypeface
         }
+        syncArtistRowVisibility()
     }
 
     private fun syncTitleTopGlyphAlignment(titleText: String) {
-        val lp = titleView.layoutParams as? LinearLayout.LayoutParams ?: return
-        val paint = titleView.paint
+        val desiredTopMargin = computeTopGlyphMargin(
+            paint = titleView.paint,
+            sampleText = titleText,
+            textSizePx = titleView.textSize,
+        )
+        applyTopMargin(titleView, desiredTopMargin)
+        applyTopMargin(clockTimeView, desiredTopMargin)
+    }
+
+    private fun syncClockTopGlyphAlignment() {
+        val desiredTopMargin = computeTopGlyphMargin(
+            paint = clockTimeView.paint,
+            sampleText = TITLE_CAP_SAMPLE,
+            textSizePx = clockTimeView.textSize,
+        )
+        applyTopMargin(clockTimeView, desiredTopMargin)
+    }
+
+    private fun computeTopGlyphMargin(
+        paint: Paint,
+        sampleText: String,
+        textSizePx: Float,
+    ): Int {
         val capBounds = Rect()
         paint.getTextBounds(TITLE_CAP_SAMPLE, 0, TITLE_CAP_SAMPLE.length, capBounds)
-        val titleBounds = Rect()
-        paint.getTextBounds(titleText, 0, titleText.length, titleBounds)
+        val textBounds = Rect()
+        paint.getTextBounds(sampleText, 0, sampleText.length, textBounds)
         val effectiveTop = when {
-            titleBounds.top < 0 && capBounds.top < 0 -> minOf(capBounds.top, titleBounds.top)
-            titleBounds.top < 0 -> titleBounds.top
+            textBounds.top < 0 && capBounds.top < 0 -> minOf(capBounds.top, textBounds.top)
+            textBounds.top < 0 -> textBounds.top
             else -> capBounds.top
         }
         val topInset = StandbyAodPolicy.computeGlyphTopInset(
             ascent = paint.fontMetrics.ascent,
             glyphBoundsTop = effectiveTop,
-            textSizePx = titleView.textSize,
+            textSizePx = textSizePx,
         )
-        val desiredTopMargin = -topInset
-        if (lp.topMargin != desiredTopMargin) {
-            lp.topMargin = desiredTopMargin
-            titleView.layoutParams = lp
+        return -topInset
+    }
+
+    private fun applyTopMargin(view: View, topMargin: Int) {
+        val lp = view.layoutParams as? LinearLayout.LayoutParams ?: return
+        if (lp.topMargin != topMargin) {
+            lp.topMargin = topMargin
+            view.layoutParams = lp
         }
+    }
+
+    private fun syncArtistRowVisibility() {
+        artistRow.visibility = if (
+            artistView.visibility == View.VISIBLE ||
+            clockExtraView.visibility == View.VISIBLE
+        ) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+    }
+
+    private fun updateClockHeader(
+        style: AodTextStyleConfig,
+        mainTypeface: Typeface?,
+        secondaryTypeface: Typeface?,
+    ): Boolean {
+        clockStyle = style
+        val resolvedPrimaryTypeface = Typeface.create(mainTypeface ?: Typeface.DEFAULT, Typeface.BOLD)
+        val resolvedSecondaryTypeface = secondaryTypeface ?: Typeface.DEFAULT
+        var clockTypefaceChanged = false
+        if (clockTimeView.typeface != resolvedPrimaryTypeface) {
+            clockTimeView.typeface = resolvedPrimaryTypeface
+            clockTypefaceChanged = true
+        }
+        if (clockExtraView.typeface != resolvedSecondaryTypeface) {
+            clockExtraView.typeface = resolvedSecondaryTypeface
+        }
+        if (!StandbyClockPolicy.isClockEnabled(style.standbyClockMode)) {
+            stopClockUpdates()
+            return applyClockDisplay(style)
+        }
+        val changed = applyClockDisplay(style)
+        if (titleView.visibility != View.VISIBLE && (changed || clockTypefaceChanged)) {
+            syncClockTopGlyphAlignment()
+        } else if (titleView.visibility == View.VISIBLE) {
+            val titleTopMargin = (titleView.layoutParams as? LinearLayout.LayoutParams)?.topMargin
+            if (titleTopMargin != null) {
+                applyTopMargin(clockTimeView, titleTopMargin)
+            }
+        }
+        if (!released && !isExiting && lifetime.allowsUpdates) {
+            registerClockReceiverIfNeeded()
+            scheduleNextClockTick(style.standbyClockShowSeconds)
+        }
+        return changed
+    }
+
+    private fun applyClockDisplay(style: AodTextStyleConfig): Boolean {
+        val nowMillis = clockMillisProviderForTest?.invoke() ?: System.currentTimeMillis()
+        val is24Hour = is24HourFormatOverrideForTest ?: DateFormat.is24HourFormat(root.context)
+        val locale = localeOverrideForTest
+            ?: root.resources.configuration.locales.takeIf { !it.isEmpty }?.get(0)
+            ?: Locale.getDefault()
+        val timeZone = timeZoneOverrideForTest ?: TimeZone.getDefault()
+        val display = StandbyClockPolicy.formatClockDisplay(
+            timeMillis = nowMillis,
+            clockMode = style.standbyClockMode,
+            showSeconds = style.standbyClockShowSeconds,
+            extraFlags = style.standbyClockExtraFlags,
+            is24HourFormat = is24Hour,
+            locale = locale,
+            timeZone = timeZone,
+        )
+        val changed = lastClockDisplay != display
+        if (!changed) return false
+        lastClockDisplay = display
+        if (!display.visible) {
+            clockTimeView.visibility = View.GONE
+            clockTimeView.text = ""
+            clockExtraView.visibility = View.GONE
+            clockExtraView.text = ""
+            syncArtistRowVisibility()
+            return true
+        }
+        clockTimeView.visibility = View.VISIBLE
+        clockTimeView.text = buildClockTimeCharSequence(display.time)
+        if (display.extraText.isEmpty()) {
+            clockExtraView.visibility = View.GONE
+            clockExtraView.text = ""
+        } else {
+            clockExtraView.text = display.extraText
+            clockExtraView.visibility = View.VISIBLE
+        }
+        syncArtistRowVisibility()
+        return true
+    }
+
+    private fun buildClockTimeCharSequence(time: StandbyClockTimeText): CharSequence {
+        if (time.amPmText.isEmpty()) return time.digitsText
+        val full = time.fullText
+        val builder = SpannableStringBuilder(full)
+        val start = if (time.amPmBeforeDigits) 0 else time.digitsText.length + 1
+        val end = (start + time.amPmText.length).coerceAtMost(full.length)
+        if (start in 0 until end) {
+            builder.setSpan(
+                RelativeSizeSpan(StandbyAodPolicy.CLOCK_AM_PM_SIZE_RATIO),
+                start,
+                end,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+        return builder
+    }
+
+    private fun scheduleNextClockTick(showSeconds: Boolean) {
+        mainHandler.removeCallbacks(clockTickRunnable)
+        clockTickScheduled = false
+        if (released || isExiting || !lifetime.allowsUpdates) return
+        val nowMillis = clockMillisProviderForTest?.invoke() ?: System.currentTimeMillis()
+        val delayMs = StandbyClockPolicy.delayUntilNextTickMillis(nowMillis, showSeconds)
+        clockTickScheduled = mainHandler.postDelayed(clockTickRunnable, delayMs)
+    }
+
+    private fun registerClockReceiverIfNeeded() {
+        if (clockReceiverRegistered || released || isExiting || !lifetime.allowsUpdates) return
+        val registerContext = root.context.applicationContext ?: root.context
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        runCatching {
+            registerContext.registerReceiver(clockBroadcastReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            clockReceiverContext = registerContext
+            clockReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterClockReceiver() {
+        if (!clockReceiverRegistered) return
+        val registerContext = clockReceiverContext
+        clockReceiverRegistered = false
+        clockReceiverContext = null
+        if (registerContext != null) {
+            runCatching { registerContext.unregisterReceiver(clockBroadcastReceiver) }
+        }
+    }
+
+    private fun stopClockUpdates() {
+        mainHandler.removeCallbacks(clockTickRunnable)
+        clockTickScheduled = false
+        unregisterClockReceiver()
     }
 
     private fun updateArtwork(
@@ -1799,7 +2032,7 @@ internal class StandbyOverlay(
                 view = item,
                 mode = style.standbyBlurEffect,
                 targetRadiusPx = targetRadiusPx,
-                animate = animateBlur && !item.isNextSongPreviewRow,
+                animate = animateBlur,
                 isShown = root.isShown,
                 onAnimationStartWakeLock = wakeLockForBlur,
             )
@@ -2124,6 +2357,7 @@ internal class StandbyOverlay(
         val overlappingTranslation: String,
         val overlappingBacking: String,
         val overlappingBackingTranslation: String,
+        val next: String,
         val isInterlude: Boolean,
         val isNextSongPreview: Boolean,
     )
@@ -2138,6 +2372,7 @@ internal class StandbyOverlay(
             overlappingTranslation = prepared.content.overlappingTranslation,
             overlappingBacking = prepared.content.overlappingBacking,
             overlappingBackingTranslation = prepared.content.overlappingBackingTranslation,
+            next = prepared.content.next,
             isInterlude = prepared.isInterlude,
             isNextSongPreview = prepared.isNextSongPreview,
         )
@@ -3700,6 +3935,73 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         setTextSize(TypedValue.COMPLEX_UNIT_SP, StandbyAodPolicy.ARTIST_TEXT_SIZE_SP)
         setTextColor(StandbyAodPolicy.ARTIST_COLOR_ARGB)
     }
+    val clockTimeView = TextView(context).apply {
+        includeFontPadding = false
+        maxLines = 1
+        gravity = Gravity.END
+        fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, StandbyAodPolicy.CLOCK_TEXT_SIZE_SP)
+        setTextColor(StandbyAodPolicy.CLOCK_COLOR_ARGB)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        visibility = View.GONE
+    }
+    val clockExtraView = TextView(context).apply {
+        includeFontPadding = false
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        gravity = Gravity.END
+        fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, StandbyAodPolicy.CLOCK_EXTRA_TEXT_SIZE_SP)
+        setTextColor(StandbyAodPolicy.CLOCK_EXTRA_COLOR_ARGB)
+        visibility = View.GONE
+    }
+    val songToClockGapPx = (StandbyAodPolicy.HEADER_SONG_TO_CLOCK_GAP_DP * density).roundToInt()
+    val titleRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.END
+        isBaselineAligned = true
+        clipChildren = false
+        clipToPadding = false
+        addView(
+            titleView,
+            LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f,
+            ),
+        )
+        addView(
+            clockTimeView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = songToClockGapPx
+            },
+        )
+    }
+    val artistRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.END
+        isBaselineAligned = true
+        addView(
+            artistView,
+            LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f,
+            ),
+        )
+        addView(
+            clockExtraView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = songToClockGapPx
+            },
+        )
+    }
     val blurBleedXPx = (StandbyAodPolicy.LYRIC_BLUR_BLEED_X_DP * density).roundToInt()
     val blurBleedYPx = (StandbyAodPolicy.LYRIC_BLUR_BLEED_Y_DP * density).roundToInt()
     val columnTopPad = (StandbyAodPolicy.LYRIC_TOP_PADDING_DP * density - blurBleedYPx)
@@ -3723,14 +4025,14 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         clipChildren = false
         clipToPadding = false
         addView(
-            titleView,
+            titleRow,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ),
         )
         addView(
-            artistView,
+            artistRow,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -3796,8 +4098,12 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         coverUnderlayView = coverUnderlayView,
         coverImageView = coverImageView,
         rightPanel = rightPanel,
+        titleRow = titleRow,
+        artistRow = artistRow,
         titleView = titleView,
         artistView = artistView,
+        clockTimeView = clockTimeView,
+        clockExtraView = clockExtraView,
         lyricsViewport = lyricsViewport,
         lyricsColumn = lyricsColumn,
         drawWakeLock = drawWakeLock,
@@ -3832,7 +4138,7 @@ internal fun NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
     val suppressAllLyrics = AodMediaLyricPolicy.shouldSuppressNoLyricPlaceholder(
         isTextMode = timeline.isTextMode,
         hasActualLyrics = actualLyrics.isNotEmpty(),
-    ) || hidesPureMusicPlaceholder(style)
+    ) || hidesPureMusicPlaceholder(style, prefsOverride)
 
     val result = ArrayList<StandbyPreparedLine>(timeline.lines.size + 1)
     var mappedCurrentIndex = -1
@@ -3915,24 +4221,33 @@ internal fun NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
     }
 
     if (style.nextSongPreview && !playerPackageName.isNullOrBlank()) {
+        syncObservedNextMediaRevision()
+        val hasRealLyrics = !suppressAllLyrics && actualLyrics.isNotEmpty()
         val mediaInfo = MediaMetadataHelper.getMediaInfo(context, playerPackageName, HookLogger)
-        val duration = LyriconDataBridge.currentSong?.duration?.takeIf { it > 0L }
-            ?: mediaInfo.duration
-        val position = LyriconDataBridge.estimatedPosition()
-            ?: LyriconDataBridge.currentPosition
-        val shouldPreview = AodMediaLyricPolicy.shouldShowNextSongPreview(
-            enabled = true,
-            positionMs = position,
-            durationMs = duration,
-            hasActualLyrics = actualLyrics.isNotEmpty() && !hidesPureMusicPlaceholder(style),
-            lastLyricStartMs = actualLyrics.maxOfOrNull { it.begin } ?: -1L,
-        )
+        val shouldPreview = if (hasRealLyrics) {
+            true
+        } else {
+            val duration = AodMediaLyricPolicy.resolveTrackDurationMs(
+                mediaDurationMs = mediaInfo.duration,
+                lyricDurationMs = LyriconDataBridge.currentSong?.duration ?: -1L,
+            )
+            val position = LyriconDataBridge.estimatedPosition()
+                ?: LyriconDataBridge.currentPosition
+            AodMediaLyricPolicy.shouldShowNextSongPreview(
+                enabled = true,
+                positionMs = position,
+                durationMs = duration,
+                hasActualLyrics = false,
+                lastLyricStartMs = -1L,
+            )
+        }
         if (shouldPreview) {
-            val nextSong = MediaMetadataHelper.getNextMediaInfo(
+            val nextSong = lookupNextSongPreview(
                 context = context,
                 packageName = playerPackageName,
-                current = mediaInfo,
-            )
+                mediaInfo = mediaInfo,
+                surface = "standby",
+            ).mediaInfo
             val preview = AodMediaLyricPolicy.formatNextSongPreview(
                 title = nextSong.title,
                 artist = nextSong.artist,

@@ -37,6 +37,7 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWhitespacePolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
+import com.juren233.hyperlyricsenhanced.common.media.NextTrackMetadataCache
 import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
 import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationRecovery
 import com.juren233.hyperlyricsenhanced.root.HookEntry
@@ -365,28 +366,177 @@ internal fun NotificationMediaAodLyricHooker.hasActiveAodPluginState(): Boolean 
         }
 }
 
-internal fun NotificationMediaAodLyricHooker.shouldRefreshNoLyricPreview(position: Long): Boolean {
-    if (currentActualLyrics().isNotEmpty()) return false
-    val currentPrefs = prefs ?: return false
-    val previewEnabled = currentPrefs.getBoolean(
-        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_NEXT_SONG_PREVIEW,
-        RootConstants.DEFAULT_HOOK_AOD_NEXT_SONG_PREVIEW,
-    ) || currentPrefs.getBoolean(
-        RootConstants.KEY_HOOK_CLASSIC_AOD_NEXT_SONG_PREVIEW,
-        RootConstants.DEFAULT_HOOK_AOD_NEXT_SONG_PREVIEW,
-    )
-    if (!previewEnabled) return false
-    val duration = LyriconDataBridge.currentSong?.duration?.takeIf { it > 0L }
-        ?: return false
-    if (position < (duration - 5_000L).coerceAtLeast(0L) || position >= duration) {
+internal fun NotificationMediaAodLyricHooker.monotonicElapsedMs(): Long = try {
+    SystemClock.elapsedRealtime()
+} catch (_: RuntimeException) {
+    System.nanoTime() / 1_000_000L
+}
+
+internal fun NotificationMediaAodLyricHooker.resetNextSongPreviewRefreshState(
+    songVersion: Int = -1,
+) {
+    lastNextPreviewSongVersion = songVersion
+    lastNextPreviewWindowEntered = false
+    lastNextPreviewMediaRevision = -1L
+    lastNextPreviewProviderRevision = -1L
+    lastNextSongPreviewResolved = false
+    lastNoLyricPreviewRefreshAt = 0L
+}
+
+internal fun NotificationMediaAodLyricHooker.syncObservedNextMediaRevision() {
+    val songVersion = LyriconDataBridge.songVersionCounter.get()
+    if (lastNextPreviewSongVersion != songVersion) {
+        resetNextSongPreviewRefreshState(songVersion)
+    }
+    lastNextPreviewMediaRevision = MediaMetadataHelper.nextMediaRevision
+    lastNextPreviewProviderRevision = NextTrackMetadataCache.revision
+}
+
+internal fun NotificationMediaAodLyricHooker.recordNextSongPreviewLookupResult(resolved: Boolean) {
+    lastNextSongPreviewResolved = resolved
+}
+
+private fun NotificationMediaAodLyricHooker.resolveActiveAodMediaDurationMs(
+    controllerEntries: List<Map.Entry<Any, ControllerState>>,
+): Long {
+    val lyricPackage = LyriconDataBridge.currentLyricPackageName?.takeIf { it.isNotBlank() }
+    controllerEntries.firstOrNull { shouldPollPosition(it.value) }?.let { (controller, state) ->
+        val api = resolveApi(controller.javaClass.classLoader)
+        val mediaPackage = api?.packageName(state.mediaData ?: api.getMediaData(controller))
+            ?.takeIf { it.isNotBlank() }
+        val packageName = lyricPackage ?: mediaPackage ?: LyriconDataBridge.activePackageName
+        val context = (state.holder as? View)?.context
+            ?: state.overlay?.root?.context
+            ?: state.standbyOverlay?.root?.context
+            ?: runCatching { state.holder?.let { api?.getPlayer(it)?.context } }.getOrNull()
+        if (context != null && !packageName.isNullOrBlank()) {
+            return MediaMetadataHelper.getMediaInfo(context, packageName, HookLogger).duration
+        }
+    }
+    synchronized(NotificationMediaAodLyricHooker.aodPluginStates) {
+        NotificationMediaAodLyricHooker.aodPluginStates.entries
+            .firstOrNull { it.value.attached && it.value.playing }
+            ?.let { (view, state) ->
+                val context = (view as? View)?.context ?: state.overlay?.root?.context
+                val packageName = lyricPackage ?: LyriconDataBridge.activePackageName
+                if (context != null && !packageName.isNullOrBlank()) {
+                    return MediaMetadataHelper.getMediaInfo(context, packageName, HookLogger).duration
+                }
+            }
+    }
+    return -1L
+}
+
+private fun NotificationMediaAodLyricHooker.activeNextSongPreviewStyles(
+    controllerEntries: List<Map.Entry<Any, ControllerState>>,
+): List<AodTextStyleConfig> {
+    val lockActive = controllerEntries.any { shouldPollPosition(it.value) }
+    val classicActive = hasActiveAodPluginState()
+    if (!lockActive && !classicActive) return emptyList()
+    val lockStyle = if (lockActive) lockScreenAodTextStyle() else null
+    val classicStyle = if (classicActive) classicAodTextStyle() else null
+    return buildList(2) {
+        if (lockStyle?.nextSongPreview == true) add(lockStyle)
+        if (classicStyle?.nextSongPreview == true) add(classicStyle)
+    }
+}
+
+internal fun NotificationMediaAodLyricHooker.shouldRefreshNextSongPreview(
+    position: Long,
+    controllerEntries: List<Map.Entry<Any, ControllerState>> = synchronized(states) {
+        states.entries.toList()
+    },
+): Boolean {
+    val songVersion = LyriconDataBridge.songVersionCounter.get()
+    if (lastNextPreviewSongVersion != songVersion) {
+        resetNextSongPreviewRefreshState(songVersion)
+    }
+    val activeStyles = activeNextSongPreviewStyles(controllerEntries)
+    if (activeStyles.isEmpty()) return false
+
+    val mediaDurationMs = resolveActiveAodMediaDurationMs(controllerEntries)
+    val mediaRev = MediaMetadataHelper.nextMediaRevision
+    val providerRev = NextTrackMetadataCache.revision
+    val revisionChanged = if (lastNextPreviewMediaRevision == -1L && lastNextPreviewProviderRevision == -1L) {
+        lastNextPreviewMediaRevision = mediaRev
+        lastNextPreviewProviderRevision = providerRev
+        false
+    } else if (lastNextPreviewMediaRevision != mediaRev || lastNextPreviewProviderRevision != providerRev) {
+        lastNextPreviewMediaRevision = mediaRev
+        lastNextPreviewProviderRevision = providerRev
+        true
+    } else {
+        false
+    }
+
+    val timeline = LyriconDataBridge.timelineSnapshot()
+    val actualLyrics = currentActualLyrics()
+    val inWindow = activeStyles.any { style ->
+        val timing = resolveNextSongPreviewTiming(
+            style = style,
+            mediaDurationMs = mediaDurationMs,
+            timeline = timeline,
+            actualLyrics = actualLyrics,
+        )
+        AodMediaLyricPolicy.shouldShowNextSongPreview(
+            enabled = true,
+            positionMs = position,
+            durationMs = timing.durationMs,
+            hasActualLyrics = timing.hasActualLyrics,
+            lastLyricStartMs = timing.lastLyricStartMs,
+            onFinalActualLyric = timing.onFinalActualLyric,
+        )
+    }
+    val now = monotonicElapsedMs()
+    if (revisionChanged) {
+        lastNextSongPreviewResolved = false
+        lastNextPreviewWindowEntered = inWindow
+        lastNoLyricPreviewRefreshAt = now
+        return true
+    }
+    if (!inWindow) {
+        lastNextPreviewWindowEntered = false
         return false
     }
-    val now = SystemClock.elapsedRealtime()
-    if (now - NotificationMediaAodLyricHooker.lastNoLyricPreviewRefreshAt < NotificationMediaAodLyricHooker.NO_LYRIC_PREVIEW_REFRESH_INTERVAL_MS) {
+    if (!lastNextPreviewWindowEntered) {
+        lastNextPreviewWindowEntered = true
+        lastNoLyricPreviewRefreshAt = now
+        return true
+    }
+    if (lastNextSongPreviewResolved) {
+        return false
+    }
+    if (now - lastNoLyricPreviewRefreshAt < NotificationMediaAodLyricHooker.NO_LYRIC_PREVIEW_REFRESH_INTERVAL_MS) {
         return false
     }
     lastNoLyricPreviewRefreshAt = now
     return true
+}
+
+internal fun NotificationMediaAodLyricHooker.nextPollBoundaryMs(
+    position: Long?,
+    controllerEntries: List<Map.Entry<Any, ControllerState>>,
+): Long? {
+    position ?: return null
+    val lyricBoundaryMs = LyriconDataBridge.nextDisplayChangeMs(position)
+    val activeStyles = activeNextSongPreviewStyles(controllerEntries)
+    if (activeStyles.isEmpty()) return lyricBoundaryMs
+    val mediaDurationMs = resolveActiveAodMediaDurationMs(controllerEntries)
+    val timeline = LyriconDataBridge.timelineSnapshot()
+    val actualLyrics = currentActualLyrics()
+    val previewStartMs = activeStyles.mapNotNull { style ->
+        resolveNextSongPreviewTiming(
+            style = style,
+            mediaDurationMs = mediaDurationMs,
+            timeline = timeline,
+            actualLyrics = actualLyrics,
+        ).previewStartMs.takeIf { it > position }
+    }.minOrNull()
+    return AodLyricPollCadencePolicy.combineNextBoundaryMs(
+        positionMs = position,
+        lyricBoundaryMs = lyricBoundaryMs,
+        previewStartMs = previewStartMs,
+    )
 }
 
 internal fun NotificationMediaAodLyricHooker.updatePositionPolling() {

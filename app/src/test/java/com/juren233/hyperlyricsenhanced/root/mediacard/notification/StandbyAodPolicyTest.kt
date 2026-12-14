@@ -172,7 +172,7 @@ class StandbyAodPolicyTest {
     }
 
     @Test
-    fun `next song preview row stays unblurred under both native and advanced material blur`() {
+    fun `next song preview row blurs before final lyric and clears only on final lyric`() {
         val density = 3f
         val baseStyle = AodTextStyleConfig(
             mainTextSize = 18,
@@ -198,27 +198,32 @@ class StandbyAodPolicyTest {
                 density = density,
                 isNextSongPreview = false,
             )
-            val nextPreview = StandbyAodPolicy.visualForDistance(
+            val nextPreviewOnFinalLyric = StandbyAodPolicy.visualForDistance(
                 distance = 1,
                 style = style,
                 density = density,
                 isNextSongPreview = true,
             )
+            val normalDistance2 = StandbyAodPolicy.visualForDistance(
+                distance = 2,
+                style = style,
+                density = density,
+                isNextSongPreview = false,
+            )
+            val nextPreviewBeforeFinalLyric = StandbyAodPolicy.visualForDistance(
+                distance = 2,
+                style = style,
+                density = density,
+                isNextSongPreview = true,
+            )
             assertTrue("普通非当前句应有模糊: mode=$mode", normalNeighbor.blurRadiusPx > 0)
-            assertEquals("下首预告行在 mode=$mode 下应始终免模糊", 0, nextPreview.blurRadiusPx)
-            assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, nextPreview.alpha, 0.001f)
+            assertEquals("唱到最后一句（distance=1）时下首预告在 mode=$mode 下应免模糊", 0, nextPreviewOnFinalLyric.blurRadiusPx)
+            assertEquals(AodWordSyncTextView.DIM_ALPHA_FACTOR, nextPreviewOnFinalLyric.alpha, 0.001f)
+            assertTrue("未到最后一句（distance=2）时下首预告应保留模糊: mode=$mode", nextPreviewBeforeFinalLyric.blurRadiusPx > 0)
             assertEquals(
-                0,
-                StandbyAodPolicy.blurRadiusPx(
-                    distance = 2,
-                    mode = mode,
-                    nativeMinRadiusDp = 3f,
-                    nativeMaxRadiusDp = 6.5f,
-                    advancedMinRadiusPx = 13,
-                    advancedMaxRadiusPx = 26,
-                    density = density,
-                    isNextSongPreview = true,
-                ),
+                "未到最后一句（distance=2）时下首预告模糊半径应与普通歌词一致: mode=$mode",
+                normalDistance2.blurRadiusPx,
+                nextPreviewBeforeFinalLyric.blurRadiusPx,
             )
         }
     }

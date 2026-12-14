@@ -341,5 +341,44 @@ class SettingsSearchCatalogTest {
         val enSmoothBlurHits = SettingsSearchIndex.search(enItems, "Smooth blur transition")
         assertTrue(enSmoothBlurHits.any { it.entry.page == SettingsPage.AppleMusic })
         assertTrue(enSmoothBlurHits.none { it.entry.page == SettingsPage.LockScreenAod })
+
+        // 锁屏 AOD Standby 时钟设置注册在「动态效果」标签页（tab 0），自定义 AOD 不包含。
+        val zhClockMode = zhItems.firstOrNull {
+            it.entry.page == SettingsPage.LockScreenAod &&
+                it.entry.title == R.string.title_aod_standby_clock_mode
+        }
+        assertNotNull(zhClockMode)
+        assertEquals(0, zhClockMode!!.entry.tab)
+        val zhClockExtra = zhItems.firstOrNull {
+            it.entry.page == SettingsPage.LockScreenAod &&
+                it.entry.title == R.string.title_aod_standby_clock_extra_display
+        }
+        assertNotNull(zhClockExtra)
+        assertEquals(0, zhClockExtra!!.entry.tab)
+        assertEquals(
+            listOf(
+                SettingsAnchorKey(zhRes.getString(R.string.title_aod_standby_clock_extra_display), null),
+                SettingsAnchorKey(zhRes.getString(R.string.title_aod_standby_clock_mode), null),
+            ),
+            zhClockExtra.locateRequest!!.keys,
+        )
+        assertTrue(
+            zhItems.none {
+                it.entry.page == SettingsPage.ClassicAod &&
+                    it.entry.title == R.string.title_aod_standby_clock_mode
+            },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Time Display")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Show Seconds")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Extra Display")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
     }
 }

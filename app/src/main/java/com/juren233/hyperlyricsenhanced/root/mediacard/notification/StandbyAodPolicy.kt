@@ -182,6 +182,15 @@ internal object StandbyAodPolicy {
     const val TITLE_COLOR_ARGB = 0xF5FFFFFF.toInt()
     const val ARTIST_COLOR_ARGB = 0xA6FFFFFF.toInt()
 
+    /** 右上角时钟与额外显示（与左侧歌名/歌手严格镜像对称）。 */
+    const val HEADER_SONG_TO_CLOCK_GAP_DP = 12f
+    const val CLOCK_TEXT_SIZE_SP = TITLE_TEXT_SIZE_SP
+    const val CLOCK_AM_PM_SIZE_RATIO = 0.82f
+    const val CLOCK_EXTRA_TEXT_SIZE_SP = ARTIST_TEXT_SIZE_SP
+    const val CLOCK_COLOR_ARGB = TITLE_COLOR_ARGB
+    const val CLOCK_EXTRA_COLOR_ARGB = ARTIST_COLOR_ARGB
+    const val CLOCK_FONT_FEATURE_SETTINGS = "tnum"
+
     /** 歌词区黄金阅读位：当前句第一行顶边落于歌词视口偏上约 20% 处（避开顶部 10% 渐隐区，多行合并歌词不向上裁切）。 */
     const val GOLDEN_READING_Y_FRACTION = 0.20f
 
@@ -572,7 +581,9 @@ internal object StandbyAodPolicy {
         isNextSongPreview: Boolean = false,
     ): Int {
         val normalizedMode = AppleLyricsBlurPolicy.normalizeMode(mode)
-        if (isNextSongPreview ||
+        // 下首预告行在未唱到最后一句（distance >= 2）时遵循歌词模糊设置；
+        // 唱到最后一句（distance == 1）或无词独显（distance == 1）时清晰显示不受模糊影响。
+        if ((isNextSongPreview && distance <= 1) ||
             normalizedMode == AppleLyricsBlurPolicy.OFF ||
             distance <= 0 ||
             distance > MAX_BLUR_WINDOW_DISTANCE

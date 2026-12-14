@@ -239,4 +239,51 @@ class AodSettingsStateTest {
             saved,
         )
     }
+
+    @Test
+    fun `standby clock keys exist only on lock screen spec and enforce defaults and mutual exclusion`() {
+        val lockSpec = AodSettingsSpec.LockScreen
+        assertEquals(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE, lockSpec.standbyClockModeKey)
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
+            lockSpec.standbyClockShowSecondsKey,
+        )
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
+            lockSpec.standbyClockExtraFlagsKey,
+        )
+
+        val classicSpec = AodSettingsSpec.Classic
+        assertEquals(null, classicSpec.standbyClockModeKey)
+        assertEquals(null, classicSpec.standbyClockShowSecondsKey)
+        assertEquals(null, classicSpec.standbyClockExtraFlagsKey)
+
+        val lockState = state(lockSpec)
+        assertEquals(RootConstants.STANDBY_CLOCK_MODE_SYSTEM, lockState.standbyClockMode)
+        assertFalse(lockState.standbyClockShowSeconds)
+        assertEquals(0, lockState.standbyClockExtraFlags)
+
+        lockState.updateStandbyClockMode(RootConstants.STANDBY_CLOCK_MODE_12H)
+        lockState.updateStandbyClockShowSeconds(true)
+        lockState.toggleStandbyClockExtraFlag(RootConstants.STANDBY_CLOCK_EXTRA_DATE)
+        lockState.toggleStandbyClockExtraFlag(RootConstants.STANDBY_CLOCK_EXTRA_MONTH_DAY)
+        lockState.toggleStandbyClockExtraFlag(RootConstants.STANDBY_CLOCK_EXTRA_LUNAR)
+        lockState.toggleStandbyClockExtraFlag(RootConstants.STANDBY_CLOCK_EXTRA_WEEKDAY)
+
+        assertEquals(RootConstants.STANDBY_CLOCK_MODE_12H, lockState.standbyClockMode)
+        assertTrue(lockState.standbyClockShowSeconds)
+        assertEquals(
+            RootConstants.STANDBY_CLOCK_EXTRA_MONTH_DAY or
+                RootConstants.STANDBY_CLOCK_EXTRA_LUNAR or
+                RootConstants.STANDBY_CLOCK_EXTRA_WEEKDAY,
+            lockState.standbyClockExtraFlags,
+        )
+
+        val classicState = state(classicSpec)
+        saved.clear()
+        classicState.updateStandbyClockMode(RootConstants.STANDBY_CLOCK_MODE_24H)
+        classicState.updateStandbyClockShowSeconds(true)
+        classicState.toggleStandbyClockExtraFlag(RootConstants.STANDBY_CLOCK_EXTRA_LUNAR)
+        assertTrue(saved.isEmpty())
+    }
 }

@@ -2,12 +2,25 @@
 package com.juren233.hyperlyricsenhanced.ui.component.preference
 
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.juren233.hyperlyricsenhanced.ui.search.settingsAnchor
+import top.yukonga.miuix.kmp.basic.DropdownArrowEndAction
+import top.yukonga.miuix.kmp.basic.DropdownDefaults
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.popup.OverlayDropdownPopup
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.BasicComponent as MiuixBasicComponent
 import top.yukonga.miuix.kmp.preference.ArrowPreference as MiuixArrowPreference
@@ -88,6 +101,67 @@ fun OverlayDropdownPreference(
     title = title,
     modifier = modifier.settingsAnchor(title),
 )
+
+/**
+ * 多选下拉设置项：复用 Miuix 的 [DropdownArrowEndAction] 与 [OverlayDropdownPopup]
+ * （`collapseOnSelection = false`、`renderInRootScaffold = true`），支持弹窗内连续勾选/取消并实时更新右侧摘要。
+ */
+@Composable
+fun MultiSelectOverlayDropdownPreference(
+    entry: DropdownEntry,
+    value: String,
+    title: String,
+    modifier: Modifier = Modifier,
+    summary: String? = null,
+    enabled: Boolean = true,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+    val actionColor = if (enabled) {
+        MiuixTheme.colorScheme.onSurfaceVariantActions
+    } else {
+        MiuixTheme.colorScheme.disabledOnSecondaryVariant
+    }
+    MiuixBasicComponent(
+        modifier = modifier.settingsAnchor(title),
+        title = title,
+        summary = summary,
+        enabled = enabled,
+        holdDownState = expanded,
+        onClick = if (enabled) {
+            {
+                expanded = !expanded
+                if (expanded) haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+            }
+        } else {
+            null
+        },
+        endActions = {
+            Text(
+                text = value,
+                modifier = Modifier
+                    .padding(start = 16.dp, end = 8.dp)
+                    .weight(1f, fill = false),
+                fontSize = MiuixTheme.textStyles.body2.fontSize,
+                color = actionColor,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            DropdownArrowEndAction(actionColor = actionColor)
+            OverlayDropdownPopup(
+                entry = entry,
+                show = expanded,
+                onDismiss = { expanded = false },
+                onDismissFinished = {},
+                maxHeight = null,
+                dropdownColors = DropdownDefaults.dropdownColors(),
+                renderInRootScaffold = true,
+                collapseOnSelection = false,
+            )
+        },
+    )
+}
 
 @Composable
 fun WindowDropdownPreference(

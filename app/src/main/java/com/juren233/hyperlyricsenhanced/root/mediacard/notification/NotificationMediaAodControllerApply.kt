@@ -122,7 +122,8 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
         ),
         style = textStyle,
         context = player.context,
-        packageName = mediaPackage,
+        packageName = activePlayerPackage,
+        surface = "card",
     )
     val packageMatches = lyricPackage.isNullOrBlank() ||
         mediaPackage.isNullOrBlank() || lyricPackage == mediaPackage

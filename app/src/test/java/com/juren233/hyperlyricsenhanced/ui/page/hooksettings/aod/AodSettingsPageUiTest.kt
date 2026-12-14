@@ -678,4 +678,141 @@ class AodSettingsPageUiTest {
         assertEquals(0, previewCount("星が降る夜に"))
         assertEquals(0, previewCount("消えない光を抱いて"))
     }
+
+    @Test
+    fun `standby interface clock settings support dropdown modes, multi-select extra flags with mutual exclusion, preview sync, and stay absent in classic aod`() {
+        val shanghaiTz = java.util.TimeZone.getTimeZone("Asia/Shanghai")
+        val fixedClockMillis = java.util.Calendar.getInstance(shanghaiTz, java.util.Locale.CHINA).apply {
+            set(2026, java.util.Calendar.DECEMBER, 14, 23, 54, 8)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val savedDefaultTz = java.util.TimeZone.getDefault()
+        java.util.TimeZone.setDefault(shanghaiTz)
+        try {
+            controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+            controller!!.get().setContent {
+                ThemeUtils.MiuixThemeWrapper {
+                    CompositionLocalProvider(
+                        LocalNavigator provides Navigator(mutableListOf()),
+                        LocalNowPlayingOverride provides NowPlayingOverride(playing()),
+                        LocalStandbyPreviewClockMillis provides { fixedClockMillis },
+                        LocalStandbyPreviewIs24Hour provides true,
+                    ) {
+                        LockScreenAodSettingsPage()
+                    }
+                }
+            }
+            compose.waitForIdle()
+
+            // 卡片模式下不显示 Standby「界面」分组。
+            assertEquals(0, count("界面"))
+            assertEquals(0, count("时间显示"))
+            assertEquals(0, count("时间秒数"))
+            assertEquals(0, count("额外显示"))
+
+            // 切到全屏 Standby：「界面」分组出现，预览显示默认跟随系统（24小时制）时间 23:54，且与歌名顶栏同行对齐。
+            compose.onNodeWithText("全屏Standby").performClick()
+            compose.waitForIdle()
+            assertEquals(1, count("界面"))
+            assertEquals(1, count("时间显示"))
+            assertEquals(1, count("跟随系统"))
+            assertEquals(1, count("时间秒数"))
+            assertEquals(1, count("额外显示"))
+            assertEquals(1, previewCount("23:54"))
+            val titleBounds = previewNode("测试歌名").getUnclippedBoundsInRoot()
+            val clockBounds = previewNode("23:54").getUnclippedBoundsInRoot()
+            val artistInitBounds = previewNode("测试歌手").getUnclippedBoundsInRoot()
+            assertTrue(
+                "时钟应与歌名处于同一顶栏行内: title=$titleBounds clock=$clockBounds artist=$artistInitBounds",
+                clockBounds.top < artistInitBounds.top &&
+                    abs(titleBounds.top.value - clockBounds.top.value) <= 6f,
+            )
+
+            // 展开「时间显示」：4 个选项均不带「（默认）」字样，切换到「12小时制」。
+            compose.onNodeWithText("时间显示").performClick()
+            compose.waitForIdle()
+            assertEquals(0, count("跟随系统（默认）"))
+            assertTrue(count("不显示") >= 2)
+            assertTrue(count("跟随系统") >= 2)
+            assertEquals(1, count("12小时制"))
+            assertEquals(1, count("24小时制"))
+            compose.onNodeWithText("12小时制").performClick()
+            compose.waitForIdle()
+            assertEquals(
+                RootConstants.STANDBY_CLOCK_MODE_12H,
+                prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE, -1),
+            )
+            assertEquals(1, previewCount("下午 11:54"))
+
+            // 开启「时间秒数」。
+            compose.onNodeWithText("时间秒数").performClick()
+            compose.waitForIdle()
+            assertEquals(
+                true,
+                prefs.getBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS, false),
+            )
+            assertEquals(1, previewCount("下午 11:54:08"))
+
+            // 打开「额外显示」多选列表：连续点击不收起，且「日期」与「月日」互斥；按「日期/月日 → 星期 → 农历」单空格拼接。
+            compose.onNodeWithText("额外显示").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("日期").performClick()
+            compose.waitForIdle()
+            assertEquals(
+                RootConstants.STANDBY_CLOCK_EXTRA_DATE,
+                prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS, -1),
+            )
+            assertEquals(1, previewCount("14日"))
+            // 多选弹窗保持展开，点击「月日」会自动互斥取消「日期」。
+            compose.onNodeWithText("月日").performClick()
+            compose.waitForIdle()
+            assertEquals(
+                RootConstants.STANDBY_CLOCK_EXTRA_MONTH_DAY,
+                prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS, -1),
+            )
+            assertEquals(1, previewCount("12月14日"))
+            // 继续勾选「农历」和「星期」，预览单行拼接为「12月14日 周一 冬月初六」，并与歌手行同行对齐。
+            compose.onNodeWithText("农历").performClick()
+            compose.waitForIdle()
+            assertEquals(1, previewCount("12月14日 冬月初六"))
+            compose.onNodeWithText("星期").performClick()
+            compose.waitForIdle()
+            assertEquals(
+                RootConstants.STANDBY_CLOCK_EXTRA_MONTH_DAY or
+                    RootConstants.STANDBY_CLOCK_EXTRA_LUNAR or
+                    RootConstants.STANDBY_CLOCK_EXTRA_WEEKDAY,
+                prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS, -1),
+            )
+            assertEquals(1, count("月日、农历、星期"))
+            assertEquals(1, previewCount("12月14日 周一 冬月初六"))
+            val artistBounds = previewNode("测试歌手").getUnclippedBoundsInRoot()
+            val extraBounds = previewNode("12月14日 周一 冬月初六").getUnclippedBoundsInRoot()
+            assertEquals(artistBounds.top.value, extraBounds.top.value, 6f)
+
+            // 点击弹窗外关闭弹窗（或按返回），再将「时间显示」切为「不显示」，隐藏子项与预览时钟。
+            compose.onNodeWithText("时间显示").performClick()
+            compose.waitForIdle()
+            // 先把额外显示弹窗关闭后再切时间显示；若点「时间显示」时仅关闭了 popup，则再点一次展开「时间显示」。
+            if (compose.onAllNodesWithText("24小时制").fetchSemanticsNodes().isEmpty()) {
+                compose.onNodeWithText("时间显示").performClick()
+                compose.waitForIdle()
+            }
+            compose.onNode(hasText("不显示") and isSelectable()).performClick()
+            compose.waitForIdle()
+            assertEquals(0, count("时间秒数"))
+            assertEquals(0, count("额外显示"))
+            assertEquals(0, previewCount("下午 11:54:08"))
+            assertEquals(0, previewCount("12月14日 周一 冬月初六"))
+
+            // 自定义 AOD 不包含上述设置。
+            controller?.let(ComposeMainDispatcher::closeActivity)
+            launch(nowPlaying = playing()) { ClassicAodSettingsPage() }
+            assertEquals(0, count("界面"))
+            assertEquals(0, count("时间显示"))
+            assertEquals(0, count("时间秒数"))
+            assertEquals(0, count("额外显示"))
+        } finally {
+            java.util.TimeZone.setDefault(savedDefaultTz)
+        }
+    }
 }

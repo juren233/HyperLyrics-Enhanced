@@ -82,4 +82,15 @@ class NotificationMediaAodLifecycleEvidenceTest {
             overlay.contains("val viewReference = WeakReference(aodView)"),
         )
     }
+
+    @Test
+    fun `lock screen card aod passes activePlayerPackage to appendNextSongPreview`() {
+        val apply = source("NotificationMediaAodControllerApply")
+            .substringAfter("val activePlayerPackage =")
+            .substringBefore("val packageMatches =")
+        assertTrue(
+            "锁屏 AOD 卡片 appendNextSongPreview 必须传 activePlayerPackage 而非 mediaPackage",
+            apply.contains("packageName = activePlayerPackage"),
+        )
+    }
 }

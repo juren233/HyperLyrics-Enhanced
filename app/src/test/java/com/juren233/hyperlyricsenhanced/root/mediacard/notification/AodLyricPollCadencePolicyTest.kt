@@ -70,4 +70,44 @@ class AodLyricPollCadencePolicyTest {
             ),
         )
     }
+
+    @Test
+    fun `combines lyric boundary and next song preview start picking the earlier future boundary`() {
+        assertEquals(
+            152_050L,
+            AodLyricPollCadencePolicy.combineNextBoundaryMs(
+                positionMs = 151_500L,
+                lyricBoundaryMs = 152_400L,
+                previewStartMs = 152_050L,
+            ),
+        )
+        assertEquals(
+            152_050L,
+            AodLyricPollCadencePolicy.combineNextBoundaryMs(
+                positionMs = 151_500L,
+                lyricBoundaryMs = null,
+                previewStartMs = 152_050L,
+            ),
+        )
+        assertEquals(
+            152_400L,
+            AodLyricPollCadencePolicy.combineNextBoundaryMs(
+                positionMs = 151_500L,
+                lyricBoundaryMs = 152_400L,
+                previewStartMs = 151_000L,
+            ),
+        )
+        assertEquals(
+            500L,
+            AodLyricPollCadencePolicy.nextIntervalMs(
+                positionMs = 151_500L,
+                nextBoundaryMs = AodLyricPollCadencePolicy.combineNextBoundaryMs(
+                    positionMs = 151_500L,
+                    lyricBoundaryMs = 152_400L,
+                    previewStartMs = 152_050L,
+                ),
+                hasLyrics = true,
+            ),
+        )
+    }
 }

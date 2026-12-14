@@ -129,6 +129,11 @@ object NotificationMediaAodLyricHooker {
     )
     internal var positionPollScheduled = false
     internal var lastNoLyricPreviewRefreshAt = 0L
+    internal var lastNextPreviewSongVersion = -1
+    internal var lastNextPreviewWindowEntered = false
+    internal var lastNextPreviewMediaRevision = -1L
+    internal var lastNextPreviewProviderRevision = -1L
+    internal var lastNextSongPreviewResolved = false
     @Volatile
     private var keyguardGoingAway: Boolean = false
     @Volatile
@@ -146,22 +151,27 @@ object NotificationMediaAodLyricHooker {
                         ?.currentPlaybackPosition(controller)
                 }
                 val position = LyriconDataBridge.estimatedPosition() ?: mediaPosition
-                if (position != null) {
-                    val lyricChanged = LyriconDataBridge.updateEstimatedPosition(position)
-                    val refreshNoLyricPreview = shouldRefreshNoLyricPreview(position)
-                    if (lyricChanged || refreshNoLyricPreview) {
-                        controllerEntries.forEach { (controller, state) ->
-                            if (state.fullAod) safeApply(controller, state)
-                        }
-                        refreshAodPluginStates()
-                    }
+                val lyricChanged = if (position != null) {
+                    LyriconDataBridge.updateEstimatedPosition(position)
+                } else {
+                    false
                 }
-                // 到期唤醒：AOD 是整行显示，行间睡到下一个切换点之前，doze 唤醒从
-                // 10 次/秒降到约 1 次/秒；切句瞬间精度不损失（唤醒点 = 边界 - 保护量）。
+                val refreshNextSongPreview = shouldRefreshNextSongPreview(
+                    position = position ?: LyriconDataBridge.currentPosition,
+                    controllerEntries = controllerEntries,
+                )
+                if (lyricChanged || refreshNextSongPreview) {
+                    controllerEntries.forEach { (controller, state) ->
+                        if (state.fullAod) safeApply(controller, state)
+                    }
+                    refreshAodPluginStates()
+                }
+                // 到期唤醒：AOD 是整行显示，行间睡到下一个切换点或下首预告起点之前，doze 唤醒从
+                // 10 次/秒降到约 1 次/秒；切句与跨入预告窗口瞬间精度不损失（唤醒点 = 边界 - 保护量）。
                 schedulePositionPoll(
                     AodLyricPollCadencePolicy.nextIntervalMs(
                         positionMs = position ?: 0L,
-                        nextBoundaryMs = position?.let(LyriconDataBridge::nextDisplayChangeMs),
+                        nextBoundaryMs = nextPollBoundaryMs(position, controllerEntries),
                         hasLyrics = currentActualLyrics().isNotEmpty(),
                     )
                 )
@@ -521,6 +531,7 @@ object NotificationMediaAodLyricHooker {
         firstAodPluginCallbackClasses.clear()
         mainHandler.removeCallbacks(positionPollRunnable)
         positionPollScheduled = false
+        resetNextSongPreviewRefreshState()
         keyguardGoingAway = false
         directUnlockSuppressUntilMs = 0L
         prefsOverrideForTest = null

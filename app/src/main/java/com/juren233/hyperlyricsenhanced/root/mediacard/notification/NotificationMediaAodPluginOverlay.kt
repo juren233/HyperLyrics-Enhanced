@@ -124,6 +124,7 @@ internal fun NotificationMediaAodLyricHooker.applyAodPluginState(aodView: Any, s
         style = textStyle,
         context = view.context,
         packageName = mediaPackage,
+        surface = "classic",
     )
     val songInfo = currentClassicAodEmbeddedSongInfo()
     val fullAodActive = synchronized(NotificationMediaAodLyricHooker.states) {

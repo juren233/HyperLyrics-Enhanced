@@ -26,6 +26,7 @@ import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 /**
@@ -54,6 +55,9 @@ object MediaMetadataHelper {
     private var mediaInfoGeneration = 0L
     private val nextLookupCacheLock = Any()
     private val nextLookupCache = HashMap<String, CachedNextLookup>()
+    private val nextMediaRevisionCounter = AtomicLong(0L)
+    val nextMediaRevision: Long
+        get() = nextMediaRevisionCounter.get()
     private val controllerCallbacks = HashMap<MediaSession.Token, ControllerCallback>()
     private val lastSessionRefreshByPackage = HashMap<String, Long>()
     private val lastTrackSignatureByPackage = HashMap<String, String>()
@@ -504,6 +508,7 @@ object MediaMetadataHelper {
                 nextLookupCache.entries.removeAll { it.value.packageName == packageName }
             }
         }
+        nextMediaRevisionCounter.incrementAndGet()
     }
 
     /**

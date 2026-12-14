@@ -478,10 +478,12 @@ internal data class IslandSlotRuntimeConfig(
             fullDurationSeconds: Int
         ): Long {
             return when (style) {
-                RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL ->
-                    fullDurationSeconds * 1_000L
-                RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_HALF ->
-                    RootConstants.ISLAND_NEXT_SONG_HALF_PREVIEW_DURATION_MS
+                RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL,
+                RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_HALF -> {
+                    val seconds = fullDurationSeconds.takeIf { it > 0 }
+                        ?: RootConstants.DEFAULT_HOOK_ISLAND_NEXT_SONG_DURATION
+                    seconds * 1_000L
+                }
                 else -> 0L
             }
         }
@@ -491,8 +493,8 @@ internal data class IslandSlotRuntimeConfig(
             fullForceEnabled: Boolean
         ): Boolean {
             return when (style) {
-                RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL -> fullForceEnabled
-                RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_HALF -> true
+                RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_FULL,
+                RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_HALF -> fullForceEnabled
                 else -> false
             }
         }

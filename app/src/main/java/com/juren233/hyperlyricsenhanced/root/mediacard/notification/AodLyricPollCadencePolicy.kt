@@ -23,6 +23,19 @@ internal object AodLyricPollCadencePolicy {
     /** 边界保护量：AOD 刷新含 draw wake lock，比岛上多留一点唤醒余量。 */
     const val BOUNDARY_GUARD_MS = 50L
 
+    fun combineNextBoundaryMs(
+        positionMs: Long,
+        lyricBoundaryMs: Long?,
+        previewStartMs: Long?,
+    ): Long? {
+        val validLyric = lyricBoundaryMs?.takeIf { it > positionMs }
+        val validPreview = previewStartMs?.takeIf { it > positionMs }
+        return when {
+            validLyric != null && validPreview != null -> minOf(validLyric, validPreview)
+            else -> validLyric ?: validPreview
+        }
+    }
+
     fun nextIntervalMs(
         positionMs: Long,
         nextBoundaryMs: Long?,

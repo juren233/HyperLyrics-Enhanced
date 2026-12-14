@@ -1,5 +1,6 @@
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod
 
+import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
@@ -28,8 +29,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -55,16 +60,20 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -84,7 +93,10 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodMediaLyri
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodWordSyncTextView
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAodLyricHooker
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyAodPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockTimeText
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.component.settingsCard
@@ -111,6 +123,10 @@ internal const val AOD_PREVIEW_TEST_TAG = "aod_preview"
 internal const val AOD_STANDBY_PREVIEW_TEST_TAG = "aod_standby_preview"
 internal const val AOD_APP_ICON_TEST_TAG = "aod_app_icon"
 internal const val AOD_FOCUS_PILL_TEST_TAG = "aod_focus_pill"
+
+/** 预览右上角时钟的时间来源（测试可注入固定时间戳消除跨分钟抖动）。 */
+internal val LocalStandbyPreviewClockMillis = compositionLocalOf<(() -> Long)?> { null }
+internal val LocalStandbyPreviewIs24Hour = compositionLocalOf<Boolean?> { null }
 
 /** 示例歌曲：原句、罗马音、下一句为日文，只有翻译随界面语言变化。 */
 private const val SAMPLE_TITLE = "星降る夜"
@@ -412,6 +428,35 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
         secondaryColor = Color(StandbyAodPolicy.TRANSLATION_TEXT_COLOR_ARGB),
         lineGap = StandbyAodPolicy.LYRIC_INNER_LINE_GAP_DP.dp,
     )
+    val clockOverride = LocalStandbyPreviewClockMillis.current
+    var previewTimeMillis by remember(clockOverride) {
+        mutableLongStateOf(clockOverride?.invoke() ?: System.currentTimeMillis())
+    }
+    val clockEnabled = StandbyClockPolicy.isClockEnabled(state.standbyClockMode)
+    LaunchedEffect(clockOverride, clockEnabled, state.standbyClockShowSeconds) {
+        if (!clockEnabled) return@LaunchedEffect
+        if (clockOverride != null) {
+            previewTimeMillis = clockOverride()
+            return@LaunchedEffect
+        }
+        while (true) {
+            val now = System.currentTimeMillis()
+            previewTimeMillis = now
+            delay(StandbyClockPolicy.delayUntilNextTickMillis(now, state.standbyClockShowSeconds))
+        }
+    }
+    val activeLocale = StandbyClockPolicy.resolveLocale(
+        LocalConfiguration.current.locales.takeIf { !it.isEmpty }?.get(0),
+    )
+    val is24HourFormat = LocalStandbyPreviewIs24Hour.current ?: DateFormat.is24HourFormat(context)
+    val clockDisplay = StandbyClockPolicy.formatClockDisplay(
+        timeMillis = previewTimeMillis,
+        clockMode = state.standbyClockMode,
+        showSeconds = state.standbyClockShowSeconds,
+        extraFlags = state.standbyClockExtraFlags,
+        is24HourFormat = is24HourFormat,
+        locale = activeLocale,
+    )
 
     Box(
         modifier = Modifier
@@ -448,24 +493,79 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                 .offset(x = metrics.rightPanelLeft.dp, y = metrics.rightPanelTop.dp)
                 .size(metrics.rightPanelWidth.dp, metrics.rightPanelHeight.dp),
         ) {
-            Text(
-                text = song.title,
-                color = Color(StandbyAodPolicy.TITLE_COLOR_ARGB),
-                fontSize = StandbyAodPolicy.TITLE_TEXT_SIZE_SP.sp,
-                fontFamily = TitleFont,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = song.artist,
-                color = Color(StandbyAodPolicy.ARTIST_COLOR_ARGB),
-                fontSize = StandbyAodPolicy.ARTIST_TEXT_SIZE_SP.sp,
-                fontFamily = ArtistFont,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = StandbyAodPolicy.TITLE_TO_ARTIST_GAP_DP.dp),
-            )
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = song.title,
+                    color = Color(StandbyAodPolicy.TITLE_COLOR_ARGB),
+                    fontSize = StandbyAodPolicy.TITLE_TEXT_SIZE_SP.sp,
+                    fontFamily = TitleFont,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .alignByBaseline(),
+                )
+                if (clockDisplay.visible) {
+                    Spacer(modifier = Modifier.width(StandbyAodPolicy.HEADER_SONG_TO_CLOCK_GAP_DP.dp))
+                    val annotatedTime = remember(clockDisplay.time) {
+                        buildStandbyClockAnnotatedString(clockDisplay.time)
+                    }
+                    Text(
+                        text = annotatedTime,
+                        color = Color(StandbyAodPolicy.CLOCK_COLOR_ARGB),
+                        fontSize = StandbyAodPolicy.CLOCK_TEXT_SIZE_SP.sp,
+                        fontFamily = TitleFont,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        style = TextStyle(
+                            fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
+                        ),
+                        modifier = Modifier.alignByBaseline(),
+                    )
+                }
+            }
+            val hasArtist = song.artist.isNotEmpty()
+            val hasExtra = clockDisplay.visible && clockDisplay.extraText.isNotEmpty()
+            if (hasArtist || hasExtra) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = StandbyAodPolicy.TITLE_TO_ARTIST_GAP_DP.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    if (hasArtist) {
+                        Text(
+                            text = song.artist,
+                            color = Color(StandbyAodPolicy.ARTIST_COLOR_ARGB),
+                            fontSize = StandbyAodPolicy.ARTIST_TEXT_SIZE_SP.sp,
+                            fontFamily = ArtistFont,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .alignByBaseline(),
+                        )
+                    }
+                    if (hasExtra) {
+                        if (hasArtist) {
+                            Spacer(modifier = Modifier.width(StandbyAodPolicy.HEADER_SONG_TO_CLOCK_GAP_DP.dp))
+                        }
+                        Text(
+                            text = clockDisplay.extraText,
+                            color = Color(StandbyAodPolicy.CLOCK_EXTRA_COLOR_ARGB),
+                            fontSize = StandbyAodPolicy.CLOCK_EXTRA_TEXT_SIZE_SP.sp,
+                            fontFamily = ArtistFont,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(
+                                fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
+                            ),
+                            modifier = Modifier.alignByBaseline(),
+                        )
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -551,6 +651,25 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                 }
             }
         }
+    }
+}
+
+private fun buildStandbyClockAnnotatedString(time: StandbyClockTimeText) = buildAnnotatedString {
+    if (time.amPmText.isEmpty()) {
+        append(time.digitsText)
+        return@buildAnnotatedString
+    }
+    val amPmStyle = SpanStyle(
+        fontSize = (StandbyAodPolicy.CLOCK_TEXT_SIZE_SP * StandbyAodPolicy.CLOCK_AM_PM_SIZE_RATIO).sp,
+    )
+    if (time.amPmBeforeDigits) {
+        withStyle(amPmStyle) { append(time.amPmText) }
+        append(' ')
+        append(time.digitsText)
+    } else {
+        append(time.digitsText)
+        append(' ')
+        withStyle(amPmStyle) { append(time.amPmText) }
     }
 }
 

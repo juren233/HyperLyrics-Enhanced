@@ -8,20 +8,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.CardOptionBlock
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.VisualOptionGrid
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.WorkspaceCard
+import top.yukonga.miuix.kmp.basic.DropdownEntry
+import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
 import com.juren233.hyperlyricsenhanced.ui.component.preference.LyricsBlurRangeValue
+import com.juren233.hyperlyricsenhanced.ui.component.preference.MultiSelectOverlayDropdownPreference
 import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
 import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -71,6 +76,18 @@ internal fun LazyListScope.aodSettingsTabContent(
                 }
                 item(key = "aod_style") {
                     AodStyleCard(state)
+                }
+                item(key = "aod_standby_interface_group") {
+                    AnimatedVisibility(
+                        visible = state.isStandbyStyle,
+                        enter = SectionEnter,
+                        exit = SectionExit,
+                    ) {
+                        Column {
+                            SmallTitle(text = stringResource(R.string.title_aod_standby_section_interface))
+                            AodStandbyInterfaceCard(state)
+                        }
+                    }
                 }
             }
             item(key = "aod_effects_group") {
@@ -390,6 +407,71 @@ private fun AodStyleCard(state: AodSettingsState) {
                 selected = state.aodStyle,
                 onSelect = state::updateAodStyle,
             ) { AodLockScreenStyleGlyph(it) }
+        }
+    }
+}
+
+@Composable
+private fun AodStandbyInterfaceCard(state: AodSettingsState) {
+    WorkspaceCard {
+        OverlayDropdownPreference(
+            title = stringResource(R.string.title_aod_standby_clock_mode),
+            items = listOf(
+                stringResource(R.string.option_aod_standby_clock_off),
+                stringResource(R.string.option_aod_standby_clock_system),
+                stringResource(R.string.option_aod_standby_clock_12h),
+                stringResource(R.string.option_aod_standby_clock_24h),
+            ),
+            selectedIndex = state.standbyClockMode,
+            onSelectedIndexChange = state::updateStandbyClockMode,
+        )
+        AnimatedVisibility(
+            visible = StandbyClockPolicy.isClockEnabled(state.standbyClockMode),
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            Column {
+                SwitchPreference(
+                    title = stringResource(R.string.title_aod_standby_clock_show_seconds),
+                    checked = state.standbyClockShowSeconds,
+                    onCheckedChange = state::updateStandbyClockShowSeconds,
+                )
+                val extraOptions = listOf(
+                    RootConstants.STANDBY_CLOCK_EXTRA_DATE to
+                        stringResource(R.string.option_aod_standby_clock_extra_date),
+                    RootConstants.STANDBY_CLOCK_EXTRA_MONTH_DAY to
+                        stringResource(R.string.option_aod_standby_clock_extra_month_day),
+                    RootConstants.STANDBY_CLOCK_EXTRA_LUNAR to
+                        stringResource(R.string.option_aod_standby_clock_extra_lunar),
+                    RootConstants.STANDBY_CLOCK_EXTRA_WEEKDAY to
+                        stringResource(R.string.option_aod_standby_clock_extra_weekday),
+                )
+                val activeLocale = StandbyClockPolicy.resolveLocale(
+                    LocalConfiguration.current.locales.takeIf { !it.isEmpty }?.get(0),
+                )
+                val separator = if (StandbyClockPolicy.isChineseLocale(activeLocale)) "、" else ", "
+                val selectedLabels = extraOptions.mapNotNull { (flag, label) ->
+                    if ((state.standbyClockExtraFlags and flag) != 0) label else null
+                }
+                val summaryValue = if (selectedLabels.isEmpty()) {
+                    stringResource(R.string.option_aod_standby_clock_off)
+                } else {
+                    selectedLabels.joinToString(separator)
+                }
+                MultiSelectOverlayDropdownPreference(
+                    title = stringResource(R.string.title_aod_standby_clock_extra_display),
+                    value = summaryValue,
+                    entry = DropdownEntry(
+                        items = extraOptions.map { (flag, label) ->
+                            DropdownItem(
+                                text = label,
+                                selected = (state.standbyClockExtraFlags and flag) != 0,
+                                onClick = { state.toggleStandbyClockExtraFlag(flag) },
+                            )
+                        },
+                    ),
+                )
+            }
         }
     }
 }

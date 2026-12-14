@@ -121,6 +121,12 @@ internal data class AodTextStyleConfig(
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MIN_RADIUS_PX,
     val standbyAdvancedBlurMaxRadiusPx: Int =
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ADVANCED_BLUR_MAX_RADIUS_PX,
+    val standbyClockMode: Int =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE,
+    val standbyClockShowSeconds: Boolean =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
+    val standbyClockExtraFlags: Int =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
 ) {
     val translationDisplay: Boolean
         get() = translationDisplayMode != RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_OFF
@@ -132,7 +138,30 @@ internal data class AodHorizontalMargins(
 )
 
 internal object AodMediaLyricPolicy {
-    private const val NO_LYRIC_PREVIEW_DURATION_MS = 5_000L
+    internal const val NO_LYRIC_PREVIEW_DURATION_MS = 15_000L
+    internal const val END_OVERTIME_GRACE_MS = 2_000L
+
+    fun resolveTrackDurationMs(mediaDurationMs: Long, lyricDurationMs: Long): Long =
+        mediaDurationMs.takeIf { it > 0L }
+            ?: lyricDurationMs.takeIf { it > 0L }
+            ?: -1L
+
+    fun noLyricPreviewStartMs(durationMs: Long): Long {
+        if (durationMs <= 0L) return -1L
+        val windowMs = minOf(NO_LYRIC_PREVIEW_DURATION_MS, durationMs / 3L)
+        if (windowMs <= 0L) return -1L
+        return (durationMs - windowMs).coerceAtLeast(0L)
+    }
+
+    fun nextSongPreviewStartMs(
+        durationMs: Long,
+        hasActualLyrics: Boolean,
+        lastLyricStartMs: Long,
+    ): Long = if (hasActualLyrics) {
+        lastLyricStartMs.takeIf { it >= 0L } ?: -1L
+    } else {
+        noLyricPreviewStartMs(durationMs)
+    }
 
     fun embeddedSongInfoGravity(position: Int): Int = when (position) {
         RootConstants.AOD_SONG_INFO_POSITION_LEFT ->
@@ -178,15 +207,18 @@ internal object AodMediaLyricPolicy {
         durationMs: Long,
         hasActualLyrics: Boolean,
         lastLyricStartMs: Long,
+        onFinalActualLyric: Boolean = false,
     ): Boolean {
-        if (!enabled || positionMs < 0L || durationMs <= 0L) return false
-        val previewStartMs = if (hasActualLyrics) {
-            if (lastLyricStartMs < 0L) return false
-            lastLyricStartMs
-        } else {
-            (durationMs - NO_LYRIC_PREVIEW_DURATION_MS).coerceAtLeast(0L)
+        if (!enabled || positionMs < 0L) return false
+        if (hasActualLyrics) {
+            val reachedFinal = onFinalActualLyric ||
+                (lastLyricStartMs >= 0L && positionMs >= lastLyricStartMs)
+            if (!reachedFinal) return false
+            return durationMs <= 0L || positionMs <= durationMs + END_OVERTIME_GRACE_MS
         }
-        return positionMs >= previewStartMs && positionMs < durationMs
+        val previewStartMs = noLyricPreviewStartMs(durationMs)
+        if (previewStartMs < 0L || durationMs <= 0L) return false
+        return positionMs >= previewStartMs && positionMs <= durationMs + END_OVERTIME_GRACE_MS
     }
 
     fun formatNextSongPreview(title: String, artist: String): String {
