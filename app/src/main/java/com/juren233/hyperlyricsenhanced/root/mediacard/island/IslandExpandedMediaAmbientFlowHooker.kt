@@ -534,6 +534,7 @@ object IslandExpandedMediaAmbientFlowHooker {
                 view != null &&
                 IslandExpandedMediaBackgroundController.shouldSkipNativeBackgroundUpdate(view)
             ) {
+                IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(view)
                 if (BuildConfig.DEBUG) {
                     IslandBackgroundTraceDiagnostics.event("updateBackgroundBg 跳过", view)
                 }
@@ -559,8 +560,12 @@ object IslandExpandedMediaAmbientFlowHooker {
             if (!SystemUiEnhancementGate.isEnabled()) return result
             val visibility = (chain.args.getOrNull(1) as? Number)?.toInt()
             val view = chain.thisObject as? View
-            if (visibility == View.VISIBLE && view?.isShown == true) {
-                IslandExpandedMediaBackgroundController.onExpandedViewShown(view)
+            if (view != null) {
+                if (visibility == View.VISIBLE && view.isShown) {
+                    IslandExpandedMediaBackgroundController.onExpandedViewShown(view)
+                } else if (visibility != View.VISIBLE) {
+                    IslandExpandedMediaBackgroundController.onExpandedViewHidden(view)
+                }
             }
             return result
         }

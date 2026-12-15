@@ -476,6 +476,7 @@ internal class NativeApi private constructor(
         val methods = expandedBackgroundMethods(target)
         target.nativeBackgroundViews.forEach { view ->
             methods.clearBionicsMaterial(view)
+            methods.clearNotificationGlassMaterial(view)
             methods.setMiViewBlurMode.invoke(null, view, 0)
             methods.clearMiBackgroundBlendColor.invoke(null, view)
             if (view !== target.customBackgroundView) view.background = null
@@ -738,6 +739,17 @@ internal data class ExpandedBackgroundMethods(
         val method = clearBionicsMaterialMethod ?: return
         runCatching { method.invoke(null, view) }.onFailure { error ->
             HookLogger.e(IslandExpandedMediaAmbientFlowHooker.TAG, "重置展开态液态玻璃材质失败", error)
+        }
+    }
+
+    /**
+     * 清零 OS4 `MiGlassCompat` 写入的高光/柔光玻璃材质类型（与通知中心玻璃重置一致），
+     * 复用已缓存的 [NotificationGlassMethods.setMiViewMaterialType]，无新增反射查找。
+     */
+    fun clearNotificationGlassMaterial(view: View) {
+        val method = notificationGlassMethods?.setMiViewMaterialType ?: return
+        runCatching { method.invoke(null, 0, view) }.onFailure { error ->
+            HookLogger.e(IslandExpandedMediaAmbientFlowHooker.TAG, "重置展开态玻璃材质类型失败", error)
         }
     }
 
