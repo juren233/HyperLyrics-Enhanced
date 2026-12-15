@@ -258,6 +258,7 @@ internal class NotificationMediaBackgroundRenderer internal constructor(
         val smallTile = tile.scaleOwned(66, 66)
         val mosaic = createBitmap(264, 264)
         val canvas = Canvas(mosaic)
+        canvas.drawColor(colors.backgroundStart.opaque())
         val random = Random((fingerprint xor (fingerprint ushr 32)).toInt())
         val positions = arrayOf(0f to 0f, 132f to 0f, 0f to 132f, 132f to 132f, 99f to 99f)
         positions.forEachIndexed { index, position ->
@@ -316,7 +317,11 @@ internal class NotificationMediaBackgroundRenderer internal constructor(
         width: Int,
         height: Int
     ): Bitmap {
-        val base = artwork.centerCrop(max(width, height), max(width, height))
+        val base = artwork.centerCrop(
+            max(width, height),
+            max(width, height),
+            colors.backgroundStart
+        )
         val canvas = Canvas(base)
         canvas.drawCircleGradient(
             colors.backgroundStart,
@@ -339,7 +344,7 @@ internal class NotificationMediaBackgroundRenderer internal constructor(
         width: Int,
         height: Int
     ): Bitmap {
-        val result = artwork.centerCrop(width, height)
+        val result = artwork.centerCrop(width, height, colors.backgroundStart)
         Canvas(result).drawCircleGradient(
             colors.backgroundStart,
             colors.backgroundEnd,
@@ -358,7 +363,7 @@ internal class NotificationMediaBackgroundRenderer internal constructor(
     ): Bitmap {
         val result = createBitmap(width, height)
         val canvas = Canvas(result)
-        canvas.drawColor(colors.backgroundStart)
+        canvas.drawColor(colors.backgroundStart.opaque())
         val coverWidth = min(width, (height * 1.25f).roundToInt())
         val coverLeft = width - coverWidth
         val cover = artwork.centerCrop(coverWidth, height)
@@ -473,18 +478,37 @@ internal class NotificationMediaBackgroundRenderer internal constructor(
         }.getOrNull()
     }
 
-    private fun Bitmap.centerCrop(targetWidth: Int, targetHeight: Int): Bitmap {
+    private fun Bitmap.centerCrop(
+        targetWidth: Int,
+        targetHeight: Int,
+        opaqueBackdropColor: Int? = null
+    ): Bitmap {
         val scale = max(targetWidth / width.toFloat(), targetHeight / height.toFloat())
         val scaledWidth = (width * scale).toInt().coerceAtLeast(targetWidth)
         val scaledHeight = (height * scale).toInt().coerceAtLeast(targetHeight)
         val scaled = scale(scaledWidth, scaledHeight)
-        val result = Bitmap.createBitmap(
-            scaled,
-            (scaled.width - targetWidth) / 2,
-            (scaled.height - targetHeight) / 2,
-            targetWidth,
-            targetHeight
-        ).copy(Bitmap.Config.ARGB_8888, true)
+        val cropLeft = (scaled.width - targetWidth) / 2
+        val cropTop = (scaled.height - targetHeight) / 2
+        val result = if (opaqueBackdropColor != null) {
+            createBitmap(targetWidth, targetHeight).also { canvasBitmap ->
+                val canvas = Canvas(canvasBitmap)
+                canvas.drawColor(opaqueBackdropColor.opaque())
+                canvas.drawBitmap(
+                    scaled,
+                    Rect(cropLeft, cropTop, cropLeft + targetWidth, cropTop + targetHeight),
+                    Rect(0, 0, targetWidth, targetHeight),
+                    null
+                )
+            }
+        } else {
+            Bitmap.createBitmap(
+                scaled,
+                cropLeft,
+                cropTop,
+                targetWidth,
+                targetHeight
+            ).copy(Bitmap.Config.ARGB_8888, true)
+        }
         if (scaled !== this) scaled.recycle()
         return result
     }
@@ -558,6 +582,8 @@ internal class NotificationMediaBackgroundRenderer internal constructor(
     private fun Int.withAlpha(alpha: Int): Int {
         return this and 0x00ffffff or (alpha.coerceIn(0, 255) shl 24)
     }
+
+    private fun Int.opaque(): Int = this or (0xFF shl 24)
 
     private fun Int.toFlowTone(): MediaFlowTone =
         if (this == RootConstants.MEDIA_SOFT_COVER_TONE_LIGHT) {

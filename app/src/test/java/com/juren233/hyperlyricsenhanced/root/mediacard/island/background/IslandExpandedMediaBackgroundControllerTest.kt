@@ -245,6 +245,10 @@ class IslandExpandedMediaBackgroundControllerTest {
             "切歌应启动 TransitionDrawable 过渡，实际为 ${transition?.javaClass?.simpleName}",
             transition is TransitionDrawable
         )
+        assertFalse(
+            "满铺背景切歌过渡必须关闭 isCrossFadeEnabled，避免中点 25% 透底",
+            (transition as TransitionDrawable).isCrossFadeEnabled
+        )
         val prepareAfterTransitionStart = api.prepareCount
 
         // 过渡期内触发材质重申（如跳过原生 updateBackgroundBg 或重展），不得打断 transitionBackground。
@@ -260,6 +264,50 @@ class IslandExpandedMediaBackgroundControllerTest {
         ShadowLooper.idleMainLooper(350, TimeUnit.MILLISECONDS)
         assertNotSame(firstBg, expandedView.background)
         assertFalse(expandedView.background is TransitionDrawable)
+    }
+
+    @Test
+    fun `rapid consecutive song switches do not nest TransitionDrawable and keep crossFade disabled`() {
+        prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_COLOR_ANIMATION] = true
+        applyInitialAndAwaitRender()
+
+        // 第一次切歌，进入 333ms 过渡。
+        artwork = ColorDrawable(Color.YELLOW)
+        applyInitialAndAwaitRender()
+        val firstTransition = expandedView.background as TransitionDrawable
+        assertFalse(firstTransition.isCrossFadeEnabled)
+        val secondStable = firstTransition.getDrawable(1)
+
+        // 过渡尚未结束时立刻再次切歌，底层应解包为上一首稳定背景，不得嵌套 TransitionDrawable。
+        artwork = ColorDrawable(Color.CYAN)
+        applyInitialAndAwaitRender()
+        val secondTransition = expandedView.background as TransitionDrawable
+        assertFalse(secondTransition.isCrossFadeEnabled)
+        assertFalse("连切不得嵌套 TransitionDrawable", secondTransition.getDrawable(0) is TransitionDrawable)
+        assertSame("连切应以第二首稳定背景作为过渡底层", secondStable, secondTransition.getDrawable(0))
+
+        ShadowLooper.idleMainLooper(350, TimeUnit.MILLISECONDS)
+        assertSame(secondTransition.getDrawable(1), expandedView.background)
+    }
+
+    @Test
+    fun `song switch ignores foreign translucent background on view and transitions from previous opaque background`() {
+        prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_COLOR_ANIMATION] = true
+        applyInitialAndAwaitRender()
+        val firstBg = expandedView.background
+        assertNotNull(firstBg)
+
+        // 模拟切歌前视图背景被第三方替换为半透明 Drawable。
+        val foreignTranslucent = ColorDrawable(Color.argb(64, 0, 0, 0))
+        expandedView.background = foreignTranslucent
+
+        artwork = ColorDrawable(Color.MAGENTA)
+        applyInitialAndAwaitRender()
+
+        val transition = expandedView.background as TransitionDrawable
+        assertFalse(transition.isCrossFadeEnabled)
+        assertSame("切歌过渡底层应使用已缓存的实底旧背景，而非外源半透明背景", firstBg, transition.getDrawable(0))
+        assertNotSame(foreignTranslucent, transition.getDrawable(0))
     }
 
     @Test

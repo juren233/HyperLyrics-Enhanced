@@ -11,7 +11,6 @@ import android.graphics.PorterDuffColorFilter
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
-import android.graphics.drawable.TransitionDrawable
 import android.os.Handler
 import android.os.Looper
 import android.widget.ImageView
@@ -20,6 +19,7 @@ import android.widget.TextView
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.HookEntry
 import com.juren233.hyperlyricsenhanced.root.SystemUiEnhancementGate
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaBackgroundTransition
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.shutdownNowAndRelease
 import io.github.libxposed.api.XposedModule
@@ -221,16 +221,14 @@ internal object NotificationMediaBackgroundController {
             mediaBg.setImageDrawable(next)
             return
         }
-        val transition = TransitionDrawable(arrayOf(previous, next)).apply {
-            isCrossFadeEnabled = true
-        }
+        val transition = MediaBackgroundTransition.create(previous, next)
         mediaBg.setImageDrawable(transition)
-        transition.startTransition(333)
+        transition.startTransition(MediaBackgroundTransition.DURATION_MS)
         mediaBg.postDelayed({
             if (mediaBg.drawable === transition) {
                 mediaBg.setImageDrawable(next)
             }
-        }, 350L)
+        }, MediaBackgroundTransition.COMMIT_DELAY_MS)
     }
 
     private fun applyForeground(holder: Any, colors: NotificationMediaColorConfig) {

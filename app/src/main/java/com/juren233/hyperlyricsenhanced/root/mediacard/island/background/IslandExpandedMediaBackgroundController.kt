@@ -19,6 +19,7 @@ import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.HookEntry
 import com.juren233.hyperlyricsenhanced.root.SystemUiEnhancementGate
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaBackgroundTransition
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.background.MediaBackgroundRendererPool
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.background.NotificationMediaColorConfig
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.background.RenderedNotificationMediaBackground
@@ -809,6 +810,7 @@ internal object IslandExpandedMediaBackgroundController {
         ).apply {
             setBounds(0, 0, width, height)
         }
+        val previousBackground = state.background
         state.background = next
         if (!animate || !view.isShown || !view.isAttachedToWindow) {
             view.background = next
@@ -816,19 +818,18 @@ internal object IslandExpandedMediaBackgroundController {
             view.invalidate()
             return
         }
-        val previous = view.background
+        val previous = previousBackground ?: view.background
         if (previous == null) {
             view.background = next
             state.transitionBackground = null
             return
         }
-        val transition = TransitionDrawable(arrayOf(previous, next)).apply {
-            isCrossFadeEnabled = true
+        val transition = MediaBackgroundTransition.create(previous, next).apply {
             setBounds(0, 0, width, height)
         }
         state.transitionBackground = transition
         view.background = transition
-        transition.startTransition(333)
+        transition.startTransition(MediaBackgroundTransition.DURATION_MS)
         view.postDelayed({
             if (view.background === transition) {
                 next.setBounds(0, 0, view.width.coerceAtLeast(1), view.height.coerceAtLeast(1))
@@ -836,7 +837,7 @@ internal object IslandExpandedMediaBackgroundController {
                 view.invalidate()
             }
             if (state.transitionBackground === transition) state.transitionBackground = null
-        }, 350L)
+        }, MediaBackgroundTransition.COMMIT_DELAY_MS)
         view.postOnAnimation {
             view.background?.setBounds(
                 0,
@@ -1084,6 +1085,7 @@ internal object IslandExpandedMediaBackgroundController {
         }
 
         override fun setAlpha(alpha: Int) {
+            if (paint.alpha == alpha) return
             paint.alpha = alpha
             invalidateSelf()
         }
