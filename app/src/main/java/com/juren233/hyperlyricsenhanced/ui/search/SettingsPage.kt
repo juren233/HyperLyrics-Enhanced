@@ -69,6 +69,14 @@ enum class SettingsPage(
     LogAnalysis(R.string.log_analysis_title, Route.LogAnalysis, parent = AppSettings),
     Logs(R.string.title_view_logs, Route.Log, parent = AppSettings),
 
+    // 锁屏 AOD 的子页
+    StandbyNotificationWhitelist(
+        R.string.title_aod_standby_notification_whitelist,
+        Route.StandbyNotificationWhitelist,
+        parent = LockScreenAod,
+        parentTab = R.string.title_aod_dynamic_effects,
+    ),
+
     // 超级岛歌词的子页
     CoverWhitelist(
         R.string.title_island_album_cover_app_whitelist,

@@ -121,6 +121,7 @@ object SettingsSearchCatalog {
             setting(R.string.title_apple_music_lyrics_image_card_shadow)
         }
         // 这几页是名单、日志与说明，没有固定的设置项，只搜得到入口。
+        SettingsPage.StandbyNotificationWhitelist,
         SettingsPage.CoverWhitelist, SettingsPage.MoreApps, SettingsPage.PureMusicKeywords, SettingsPage.PluginDownloads,
         SettingsPage.Logs, SettingsPage.LogAnalysis,
         SettingsPage.Help, SettingsPage.Changelog, SettingsPage.Contributors, SettingsPage.Licenses,
@@ -388,6 +389,9 @@ object SettingsSearchCatalog {
                             setting(R.string.title_aod_standby_clock_mode) {
                                 setting(R.string.title_aod_standby_clock_show_seconds)
                                 setting(R.string.title_aod_standby_clock_extra_display)
+                            }
+                            setting(R.string.title_aod_standby_notification_mode) {
+                                setting(R.string.title_aod_standby_notification_preview)
                             }
                         }
                         setting(R.string.title_aod_word_sync_effect, R.string.summary_aod_word_sync_effect)

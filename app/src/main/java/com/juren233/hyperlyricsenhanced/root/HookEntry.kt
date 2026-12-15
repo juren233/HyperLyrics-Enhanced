@@ -37,6 +37,7 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.notification.Notification
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodEnvironmentDiagnostics
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAodLyricHooker
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaCoverStyleHooker
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationHooker
 import com.juren233.hyperlyricsenhanced.root.mediacard.island.IslandExpandedMediaAmbientFlowHooker
 import com.juren233.hyperlyricsenhanced.root.mediacard.island.refreshBackgroundStyle
 import com.juren233.hyperlyricsenhanced.root.mediacard.island.refreshCardTheme
@@ -504,6 +505,9 @@ class HookEntry : XposedModule() {
         optionalRuntime("aod_hook") {
             NotificationMediaAodLyricHooker.hook(this, classLoader)
         }
+        optionalRuntime("standby_notification_hook") {
+            StandbyNotificationHooker.hook(this, classLoader)
+        }
         optionalRuntime("expanded_media_hook") {
             IslandExpandedMediaAmbientFlowHooker.hook(this, classLoader)
         }
@@ -939,6 +943,8 @@ class HookEntry : XposedModule() {
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
+                    RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
+                    RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST,
                     RootConstants.KEY_HOOK_CLASSIC_AOD_MAIN_TEXT_SIZE,
                     RootConstants.KEY_HOOK_CLASSIC_AOD_BACKING_TEXT_SIZE,
                     RootConstants.KEY_HOOK_CLASSIC_AOD_TRANSLATION_TEXT_SIZE,
@@ -1427,7 +1433,9 @@ class HookEntry : XposedModule() {
                     warmUpTraditionalChineseDictionary(app)
                 }
                 if (key == RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES ||
-                    key == RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS
+                    key == RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS ||
+                    key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE ||
+                    key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST
                 ) {
                     NotificationMediaAodLyricHooker.refresh()
                 }
@@ -1511,6 +1519,8 @@ class HookEntry : XposedModule() {
         return when {
             NotificationMediaAodLyricHooker.isTargetMethod(executable) ->
                 NotificationMediaAodLyricHooker.hookerFor(executable)
+            StandbyNotificationHooker.isTargetMethod(executable) ->
+                StandbyNotificationHooker.hookerFor(executable)
             owner == "android.app.Application" && name == "onCreate" ->
                 AppCreateHooker()
             name == "updateBigIslandView" ->

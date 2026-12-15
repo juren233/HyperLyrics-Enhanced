@@ -36,14 +36,18 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.FloatPreferences
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.StringSetPreferences
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingLyricLine
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPolicy
 import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
 import com.juren233.hyperlyricsenhanced.ui.component.TOP_BAR_BOTTOM_CONTENT_TEST_TAG
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Navigator
+import com.juren233.hyperlyricsenhanced.ui.navigation.Route
+import top.yukonga.miuix.kmp.nav.core.NavKey
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.LocalNowPlayingOverride
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.NowPlayingOverride
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
@@ -814,5 +818,138 @@ class AodSettingsPageUiTest {
         } finally {
             java.util.TimeZone.setDefault(savedDefaultTz)
         }
+    }
+
+    @Test
+    fun `standby notification card supports modes, whitelist navigation with count sync, preview playback, and stop`() {
+        val backStack = mutableListOf<NavKey>()
+        controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        controller!!.get().setContent {
+            ThemeUtils.MiuixThemeWrapper {
+                CompositionLocalProvider(
+                    LocalNavigator provides Navigator(backStack),
+                    LocalNowPlayingOverride provides NowPlayingOverride(playing()),
+                ) {
+                    LockScreenAodSettingsPage()
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        // 卡片模式下不显示通知提醒卡片。
+        assertEquals(0, count("通知提醒"))
+        assertEquals(0, count("应用白名单"))
+        assertEquals(0, count("预览通知效果"))
+
+        // 切到全屏 Standby：「通知提醒」独立卡片位于时间设置卡下方，默认不显示，子项收起。
+        compose.onNodeWithText("全屏Standby").performClick()
+        compose.waitForIdle()
+        assertEquals(1, count("通知提醒"))
+        assertEquals(0, count("应用白名单"))
+        assertEquals(0, count("预览通知效果"))
+        val clockRowBounds = compose.onNodeWithText("时间显示").getUnclippedBoundsInRoot()
+        val notifRowBounds = compose.onNodeWithText("通知提醒").getUnclippedBoundsInRoot()
+        assertTrue(
+            "通知提醒独立卡片应位于时间设置卡下方: clock=$clockRowBounds notif=$notifRowBounds",
+            notifRowBounds.top > clockRowBounds.bottom,
+        )
+
+        // 展开「通知提醒」，选项不含「（默认）」字样；选中「仅图标与应用名」。
+        compose.onNodeWithText("通知提醒").performClick()
+        compose.waitForIdle()
+        assertEquals(0, count("不显示（默认）"))
+        assertEquals(1, count("仅图标与应用名"))
+        assertEquals(1, count("显示通知内容"))
+        compose.onNodeWithText("仅图标与应用名").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            RootConstants.STANDBY_NOTIFICATION_MODE_ICON_AND_APP,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE, -1),
+        )
+        assertEquals(1, count("应用白名单"))
+        assertEquals(1, count("未选择"))
+        assertEquals(1, count("预览通知效果"))
+
+        // 点击「应用白名单」跳转白名单子页。
+        compose.onNodeWithText("应用白名单").performClick()
+        compose.waitForIdle()
+        assertEquals(Route.StandbyNotificationWhitelist, backStack.last())
+
+        // 白名单偏好变更后，设置页右侧计数实时同步。
+        prefs.edit(commit = true) {
+            putStringSet(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST,
+                setOf("com.tencent.mm", "com.eg.android.AlipayGphone"),
+            )
+        }
+        compose.waitForIdle()
+        assertEquals(1, count("已选 2 个应用"))
+
+        // 在「仅图标与应用名」模式下点击「预览通知效果」，演示隐私模式（只显示应用名，不显示联系人/正文）。
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("预览通知效果").performClick()
+        compose.mainClock.advanceTimeBy(StandbyNotificationPolicy.ENTER_DURATION_MS + 200L)
+        compose.waitForIdle()
+        compose.onNodeWithTag(AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG).assertExists()
+        assertEquals(1, previewCount("信息"))
+        assertEquals(0, previewCount("林间微风"))
+
+        // 切回「不显示」立即停止预览（保持 autoAdvance = false，避免空转等待完整 3s 动画）。
+        compose.onNodeWithText("通知提醒").performClick()
+        compose.mainClock.advanceTimeBy(300L)
+        compose.waitForIdle()
+        compose.onNode(hasText("不显示") and isSelectable()).performClick()
+        compose.mainClock.advanceTimeBy(300L)
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodes(hasTestTag(AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG)).fetchSemanticsNodes().size)
+        assertEquals(0, count("应用白名单"))
+        assertEquals(0, count("预览通知效果"))
+
+        // 切到「显示通知内容」并预览：先阶段一（标题 + 正文）再阶段二（「信息 · 刚刚」+ 标题 + 正文），最后切回「歌词卡片」立即停止。
+        compose.onNodeWithText("通知提醒").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("显示通知内容").performClick()
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("预览通知效果").performClick()
+        val twoStage = StandbyNotificationPolicy.buildTimeline(supportsStageTwo = true)
+        compose.mainClock.advanceTimeBy(twoStage.stageTwoHoldStartMs + 200L)
+        compose.waitForIdle()
+        compose.onNodeWithTag(AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG).assertExists()
+        assertEquals(1, previewCount("信息 · 刚刚"))
+        assertEquals(1, previewCount("林间微风"))
+        assertEquals(1, previewCount("今晚一起去听音乐会吗？演出八点半开始，别忘了带耳机。"))
+
+        compose.onNodeWithText("歌词卡片").performClick()
+        compose.mainClock.advanceTimeBy(400L)
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodes(hasTestTag(AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG)).fetchSemanticsNodes().size)
+        assertEquals(0, count("通知提醒"))
+
+        // 自定义 AOD 不包含上述设置。
+        controller?.let(ComposeMainDispatcher::closeActivity)
+        launch(nowPlaying = playing()) { ClassicAodSettingsPage() }
+        assertEquals(0, count("通知提醒"))
+        assertEquals(0, count("应用白名单"))
+        assertEquals(0, count("预览通知效果"))
+    }
+
+    @Test
+    fun `standby notification whitelist page starts empty without top notice`() {
+        launch { StandbyNotificationWhitelistPage() }
+        assertEquals(0, count("仅已勾选的应用会在全屏 Standby 下弹出通知提醒"))
+        assertEquals(1, count("已启用"))
+        assertEquals(1, count("未启用"))
+        assertTrue(
+            StringSetPreferences.read(
+                prefs,
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST,
+                emptySet(),
+            ).orEmpty().isEmpty(),
+        )
     }
 }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -32,9 +33,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -53,6 +56,8 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -95,6 +100,12 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.notification.Notification
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyAodPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockTimeText
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationCandidate
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationFrame
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationLayout
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPayload
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPhase
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPolicy
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
@@ -121,12 +132,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal const val AOD_PREVIEW_TEST_TAG = "aod_preview"
 internal const val AOD_STANDBY_PREVIEW_TEST_TAG = "aod_standby_preview"
+internal const val AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG = "aod_standby_notification_preview"
 internal const val AOD_APP_ICON_TEST_TAG = "aod_app_icon"
 internal const val AOD_FOCUS_PILL_TEST_TAG = "aod_focus_pill"
 
 /** 预览右上角时钟的时间来源（测试可注入固定时间戳消除跨分钟抖动）。 */
 internal val LocalStandbyPreviewClockMillis = compositionLocalOf<(() -> Long)?> { null }
 internal val LocalStandbyPreviewIs24Hour = compositionLocalOf<Boolean?> { null }
+internal val LocalStandbyNotificationPreviewElapsedMs = compositionLocalOf<Float?> { null }
 
 /** 示例歌曲：原句、罗马音、下一句为日文，只有翻译随界面语言变化。 */
 private const val SAMPLE_TITLE = "星降る夜"
@@ -458,25 +471,129 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
         locale = activeLocale,
     )
 
+    val sampleAppName = stringResource(R.string.sample_aod_standby_notification_app)
+    val sampleNotificationTitle = stringResource(R.string.sample_aod_standby_notification_title)
+    val sampleNotificationBody = stringResource(R.string.sample_aod_standby_notification_body)
+    val previewCandidate = remember(sampleAppName, sampleNotificationTitle, sampleNotificationBody) {
+        StandbyNotificationCandidate(
+            key = "standby_notification_preview",
+            packageName = context.packageName,
+            appName = sampleAppName,
+            title = sampleNotificationTitle,
+            text = sampleNotificationBody,
+            isMessagingStyle = true,
+            hasAvatarIcon = true,
+        )
+    }
+    val previewNotificationPlaying = state.isStandbyNotificationPreviewPlaying &&
+        StandbyNotificationPolicy.isEnabled(state.standbyNotificationMode)
+    val previewPayload = remember(
+        state.standbyNotificationMode,
+        previewCandidate,
+        activeLocale,
+    ) {
+        StandbyNotificationPolicy.buildPayload(
+            mode = state.standbyNotificationMode,
+            candidate = previewCandidate,
+            locale = activeLocale,
+        )
+    }
+    val previewTimeline = remember(previewPayload.supportsStageTwo) {
+        StandbyNotificationPolicy.buildTimeline(previewPayload.supportsStageTwo)
+    }
+    var previewNotificationElapsedMs by remember { mutableFloatStateOf(0f) }
+    val notificationElapsedOverride = LocalStandbyNotificationPreviewElapsedMs.current
+    LaunchedEffect(
+        previewNotificationPlaying,
+        state.standbyNotificationPreviewGeneration,
+        previewTimeline.totalDurationMs,
+        notificationElapsedOverride,
+    ) {
+        if (!previewNotificationPlaying) {
+            previewNotificationElapsedMs = 0f
+            return@LaunchedEffect
+        }
+        if (notificationElapsedOverride != null) {
+            previewNotificationElapsedMs = notificationElapsedOverride.coerceIn(
+                0f,
+                previewTimeline.totalDurationMs.toFloat(),
+            )
+            return@LaunchedEffect
+        }
+        previewNotificationElapsedMs = 0f
+        val startNanos = withFrameNanos { it }
+        while (true) {
+            val nowNanos = withFrameNanos { it }
+            val elapsed = (nowNanos - startNanos) / 1_000_000f
+            if (elapsed >= previewTimeline.totalDurationMs.toFloat()) {
+                previewNotificationElapsedMs = 0f
+                state.stopStandbyNotificationPreview()
+                break
+            }
+            previewNotificationElapsedMs = elapsed
+        }
+    }
+    val notificationLayout = remember(
+        canvasWidth.value,
+        canvasHeight.value,
+        previewPayload.shortSubtitle.isNotEmpty(),
+    ) {
+        StandbyNotificationPolicy.resolveLayout(
+            canvasWidth = canvasWidth.value,
+            canvasHeight = canvasHeight.value,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 1f,
+            hasSubtitle = previewPayload.shortSubtitle.isNotEmpty(),
+        )
+    }
+    val notificationFrame = if (previewNotificationPlaying) {
+        StandbyNotificationPolicy.evaluateFrame(
+            elapsedMs = previewNotificationElapsedMs,
+            timeline = previewTimeline,
+            layout = notificationLayout,
+            density = 1f,
+        )
+    } else {
+        StandbyNotificationFrame.INACTIVE
+    }
+    val underlayBlurModifier = if (notificationFrame.active && notificationFrame.blurRadiusDp > 0.1f) {
+        Modifier.blur(notificationFrame.blurRadiusDp.dp, BlurredEdgeTreatment.Rectangle)
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = Modifier
             .size(canvasWidth, canvasHeight)
-            .testTag(AOD_STANDBY_PREVIEW_TEST_TAG)
-            .drawBehind {
-                drawRect(Color.Black)
-                val renderer = flowRenderer ?: return@drawBehind
-                drawIntoCanvas { canvas ->
-                    renderer.draw(
-                        canvas = canvas.nativeCanvas,
-                        width = size.width.roundToInt().coerceAtLeast(1),
-                        height = size.height.roundToInt().coerceAtLeast(1),
-                        seconds = STANDBY_PREVIEW_FLOW_SECONDS,
-                        fraction = 1f,
-                        tone = MediaFlowTone.DARK,
-                    )
-                }
-            },
+            .background(Color.Black)
+            .testTag(AOD_STANDBY_PREVIEW_TEST_TAG),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    if (notificationFrame.active) {
+                        scaleX = notificationFrame.underlayScale
+                        scaleY = notificationFrame.underlayScale
+                    }
+                }
+                .then(underlayBlurModifier)
+                .drawBehind {
+                    drawRect(Color.Black)
+                    val renderer = flowRenderer ?: return@drawBehind
+                    drawIntoCanvas { canvas ->
+                        renderer.draw(
+                            canvas = canvas.nativeCanvas,
+                            width = size.width.roundToInt().coerceAtLeast(1),
+                            height = size.height.roundToInt().coerceAtLeast(1),
+                            seconds = STANDBY_PREVIEW_FLOW_SECONDS,
+                            fraction = 1f,
+                            tone = MediaFlowTone.DARK,
+                        )
+                    }
+                },
+        ) {
         val coverShape = RoundedCornerShape(coverCorner)
         Image(
             bitmap = coverImage,
@@ -651,6 +768,277 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                 }
             }
         }
+        }
+        if (notificationFrame.active) {
+            StandbyNotificationPreviewOverlay(
+                canvasWidth = canvasWidth,
+                payload = previewPayload,
+                layout = notificationLayout,
+                frame = notificationFrame,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StandbyNotificationPreviewOverlay(
+    canvasWidth: Dp,
+    payload: StandbyNotificationPayload,
+    layout: StandbyNotificationLayout,
+    frame: StandbyNotificationFrame,
+) {
+    val densityPx = LocalDensity.current.density
+    val iconSideDp = layout.stageOneIconSide.dp
+    val iconHalfPx = layout.stageOneIconSide * 0.5f * densityPx
+    val iconBlurModifier = if (frame.iconBlurRadiusDp > 0.1f) {
+        Modifier.blur(frame.iconBlurRadiusDp.dp, BlurredEdgeTreatment.Unbounded)
+    } else {
+        Modifier
+    }
+    val stageOneBlurModifier = if (frame.stageOneTextBlurRadiusDp > 0.1f) {
+        Modifier.blur(frame.stageOneTextBlurRadiusDp.dp, BlurredEdgeTreatment.Unbounded)
+    } else {
+        Modifier
+    }
+    val stageTwoBlurModifier = if (frame.stageTwoContentBlurRadiusDp > 0.1f) {
+        Modifier.blur(frame.stageTwoContentBlurRadiusDp.dp, BlurredEdgeTreatment.Unbounded)
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = frame.scrimAlpha))
+            .testTag(AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(iconSideDp)
+                .graphicsLayer {
+                    translationX = frame.iconCenterX * densityPx - iconHalfPx
+                    translationY = frame.iconCenterY * densityPx - iconHalfPx
+                    scaleX = frame.iconScale
+                    scaleY = frame.iconScale
+                    alpha = frame.iconAlpha
+                }
+                .then(iconBlurModifier),
+        ) {
+            if (payload.useCircularAvatar) {
+                StandbyPreviewContactAvatar(
+                    shadowElevation = StandbyNotificationPolicy.ICON_ELEVATION_DP.dp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (payload.hasAppBadge) {
+                    val badgeSide = (layout.stageOneIconSide * StandbyNotificationPolicy.APP_BADGE_SIZE_FRACTION).dp
+                    StandbyPreviewMessagesBadge(
+                        cornerRadius = badgeSide * StandbyNotificationPolicy.ICON_CORNER_FRACTION,
+                        shadowElevation = StandbyNotificationPolicy.APP_BADGE_ELEVATION_DP.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(badgeSide)
+                            .graphicsLayer {
+                                scaleX = frame.appBadgeScale
+                                scaleY = frame.appBadgeScale
+                                alpha = frame.appBadgeAlpha
+                            },
+                    )
+                }
+            } else {
+                StandbyPreviewMessagesBadge(
+                    cornerRadius = iconSideDp * StandbyNotificationPolicy.ICON_CORNER_FRACTION,
+                    shadowElevation = StandbyNotificationPolicy.ICON_ELEVATION_DP.dp,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        if (frame.stageOneTextAlpha > 0.001f || frame.stageOneSubtitleAlpha > 0.001f) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .offset(
+                        x = ((canvasWidth.value - layout.stageOneTextWidth) / 2f).dp,
+                        y = layout.stageOneTextTop.dp,
+                    )
+                    .width(layout.stageOneTextWidth.dp)
+                    .then(stageOneBlurModifier),
+            ) {
+                Text(
+                    text = payload.primaryTitle,
+                    color = Color(StandbyNotificationPolicy.COLOR_TITLE_PRIMARY_ARGB),
+                    fontSize = layout.stageOneTitleSizeSp.sp,
+                    fontFamily = TitleFont,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = frame.stageOneTextAlpha
+                        translationY = frame.stageOneTextTranslationY * densityPx
+                        scaleX = frame.stageOneTextScale
+                        scaleY = frame.stageOneTextScale
+                    },
+                )
+                if (payload.shortSubtitle.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = payload.shortSubtitle,
+                        color = Color(StandbyNotificationPolicy.COLOR_BODY_SOFT_ARGB),
+                        fontSize = layout.stageOneSubtitleSizeSp.sp,
+                        fontFamily = ArtistFont,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = frame.stageOneSubtitleAlpha
+                            translationY = frame.stageOneSubtitleTranslationY * densityPx
+                            scaleX = frame.stageOneSubtitleScale
+                            scaleY = frame.stageOneSubtitleScale
+                        },
+                    )
+                }
+            }
+        }
+
+        if (payload.supportsStageTwo && frame.stageTwoContentAlpha > 0.001f) {
+            Box(
+                contentAlignment = Alignment.CenterStart,
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .offset(x = layout.stageTwoTextLeft.dp)
+                    .width(layout.stageTwoTextWidth.dp)
+                    .graphicsLayer {
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        alpha = if (frame.phase == StandbyNotificationPhase.EXITING) {
+                            frame.stageTwoContentAlpha
+                        } else {
+                            1f
+                        }
+                        translationY = frame.stageTwoContentTranslationY * densityPx
+                        scaleX = frame.stageTwoContentScale
+                        scaleY = frame.stageTwoContentScale
+                    }
+                    .then(stageTwoBlurModifier),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = payload.metaText,
+                        color = Color(StandbyNotificationPolicy.COLOR_META_SECONDARY_ARGB),
+                        fontSize = layout.stageTwoMetaSizeSp.sp,
+                        fontFamily = ArtistFont,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            alpha = frame.stageTwoMetaAlpha
+                            translationX = frame.stageTwoMetaTranslationX * densityPx
+                            translationY = frame.stageTwoMetaTranslationY * densityPx
+                            scaleX = frame.stageTwoMetaScale
+                            scaleY = frame.stageTwoMetaScale
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = payload.primaryTitle,
+                        color = Color(StandbyNotificationPolicy.COLOR_TITLE_PRIMARY_ARGB),
+                        fontSize = layout.stageTwoHeadlineSizeSp.sp,
+                        fontFamily = TitleFont,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            alpha = frame.stageTwoHeadlineAlpha
+                            translationX = frame.stageTwoHeadlineTranslationX * densityPx
+                            translationY = frame.stageTwoHeadlineTranslationY * densityPx
+                            scaleX = frame.stageTwoHeadlineScale
+                            scaleY = frame.stageTwoHeadlineScale
+                        },
+                    )
+                    if (payload.bodyText.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = payload.bodyText,
+                            color = Color(StandbyNotificationPolicy.COLOR_BODY_SOFT_ARGB),
+                            fontSize = layout.stageTwoBodySizeSp.sp,
+                            fontFamily = ArtistFont,
+                            lineHeight = (layout.stageTwoBodySizeSp * StandbyNotificationPolicy.STAGE_TWO_BODY_LINE_MULTIPLIER).sp,
+                            maxLines = StandbyNotificationPolicy.STAGE_TWO_BODY_MAX_LINES,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.graphicsLayer {
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                alpha = frame.stageTwoBodyAlpha
+                                translationX = frame.stageTwoBodyTranslationX * densityPx
+                                translationY = frame.stageTwoBodyTranslationY * densityPx
+                                scaleX = frame.stageTwoBodyScale
+                                scaleY = frame.stageTwoBodyScale
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StandbyPreviewMessagesBadge(
+    cornerRadius: Dp,
+    shadowElevation: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier
+            .shadow(shadowElevation, RoundedCornerShape(cornerRadius))
+            .clip(RoundedCornerShape(cornerRadius)),
+    ) {
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color(0xFF66F27A), Color(0xFF1EC442)),
+            ),
+        )
+        val w = size.width
+        val h = size.height
+        drawOval(
+            color = Color.White,
+            topLeft = Offset(w * 0.19f, h * 0.22f),
+            size = Size(w * 0.62f, h * 0.48f),
+        )
+        val tail = Path().apply {
+            moveTo(w * 0.34f, h * 0.64f)
+            lineTo(w * 0.24f, h * 0.78f)
+            lineTo(w * 0.46f, h * 0.67f)
+            close()
+        }
+        drawPath(tail, color = Color.White)
+    }
+}
+
+@Composable
+private fun StandbyPreviewContactAvatar(
+    shadowElevation: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier
+            .shadow(shadowElevation, CircleShape)
+            .clip(CircleShape),
+    ) {
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(Color(0xFF72B5FF), Color(0xFF4267E6)),
+            ),
+        )
+        val w = size.width
+        val h = size.height
+        drawCircle(
+            color = Color.White.copy(alpha = 0.92f),
+            radius = w * 0.17f,
+            center = Offset(w * 0.5f, h * 0.36f),
+        )
+        drawOval(
+            color = Color.White.copy(alpha = 0.92f),
+            topLeft = Offset(w * 0.20f, h * 0.57f),
+            size = Size(w * 0.60f, h * 0.42f),
+        )
     }
 }
 

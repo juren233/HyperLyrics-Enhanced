@@ -16,6 +16,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -138,6 +140,7 @@ object NotificationMediaAodLyricHooker {
     private var keyguardGoingAway: Boolean = false
     @Volatile
     private var directUnlockSuppressUntilMs: Long = 0L
+    private val standbyNotificationDedupe = StandbyNotificationDedupeTracker()
     internal val positionPollRunnable = object : Runnable {
         override fun run() {
             positionPollScheduled = false
@@ -536,6 +539,7 @@ object NotificationMediaAodLyricHooker {
         directUnlockSuppressUntilMs = 0L
         prefsOverrideForTest = null
         safeApplyForTest = null
+        standbyNotificationDedupe.clear()
         StandbyArtworkCache.clear()
     }
 
@@ -1010,6 +1014,124 @@ object NotificationMediaAodLyricHooker {
         controllerState.aodActive &&
             (controllerState.overlay?.root?.isShown == true ||
                 controllerState.standbyOverlay?.let { it.root.isShown && !it.isExiting } == true)
+    }
+
+    /** 纳秒级快路径：仅当存在可见且未退场的 StandbyOverlay 且通知提醒非关闭时返回 true。 */
+    internal fun isStandbyNotificationReady(): Boolean {
+        if (SystemUiHookLifetime.retired || !isEnabled()) return false
+        val hasVisibleStandby = synchronized(states) {
+            states.values.any { state ->
+                state.aodActive && state.standbyOverlay?.let { it.root.isShown && !it.isExiting } == true
+            }
+        }
+        if (!hasVisibleStandby) return false
+        return StandbyNotificationPolicy.isEnabled(prefs.readStandbyNotificationMode())
+    }
+
+    internal fun dispatchStandbyNotification(
+        sbn: StatusBarNotification,
+        rankingMap: NotificationListenerService.RankingMap? = null,
+        ranking: NotificationListenerService.Ranking? = null,
+    ) = runOnMain {
+        if (SystemUiHookLifetime.retired || !isEnabled()) return@runOnMain
+        val activeStandbys = synchronized(states) {
+            states.values.mapNotNull { state ->
+                if (!state.aodActive) null
+                else state.standbyOverlay?.takeIf { it.root.isShown && !it.isExiting }
+            }
+        }
+        if (activeStandbys.isEmpty()) {
+            if (BuildConfig.DEBUG) {
+                HookLogger.d(TAG, "跳过 Standby 白名单通知: pkg=${sbn.packageName}, reason=no_active_standby")
+            }
+            return@runOnMain
+        }
+
+        val mode = prefs.readStandbyNotificationMode()
+        if (!StandbyNotificationPolicy.isEnabled(mode)) return@runOnMain
+        val whitelist = prefs.readStandbyNotificationWhitelist()
+        val hostContext = activeStandbys.first().root.context
+        val extracted = StandbyNotificationHooker.extractNotification(
+            sbn = sbn,
+            rankingMap = rankingMap,
+            ranking = ranking,
+            appNameResolver = { pkg -> StandbyNotificationHooker.resolveAppName(hostContext, pkg) },
+        ) ?: return@runOnMain
+
+        val nowUptimeMs = SystemClock.uptimeMillis()
+        val suppressionReason = StandbyNotificationPolicy.evaluateSuppressionReason(
+            mode = mode,
+            whitelist = whitelist,
+            candidate = extracted.candidate,
+            dedupeTracker = standbyNotificationDedupe,
+            nowUptimeMs = nowUptimeMs,
+            ownPackageName = StandbyNotificationPolicy.MODULE_PACKAGE_NAME,
+        )
+        if (suppressionReason != null) {
+            if (BuildConfig.DEBUG &&
+                StandbyNotificationPolicy.isPackageWhitelisted(extracted.candidate.packageName, whitelist)
+            ) {
+                HookLogger.d(
+                    TAG,
+                    "跳过 Standby 白名单通知: pkg=${extracted.candidate.packageName}, " +
+                        "reason=$suppressionReason, importance=${extracted.candidate.importance}, " +
+                        "groupSummary=${extracted.candidate.isGroupSummary}, " +
+                        "ongoing=${extracted.candidate.isOngoing}, " +
+                        "ambient=${extracted.candidate.isAmbient}, " +
+                        "dndMatch=${extracted.candidate.matchesInterruptionFilter}",
+                )
+            }
+            return@runOnMain
+        }
+        standbyNotificationDedupe.recordShown(extracted.candidate, nowUptimeMs)
+
+        val locale = StandbyClockPolicy.resolveLocale(
+            hostContext.resources.configuration.locales.takeIf { !it.isEmpty }?.get(0),
+        )
+        var payload = StandbyNotificationPolicy.buildPayload(
+            mode = mode,
+            candidate = extracted.candidate,
+            locale = locale,
+        )
+        val appIcon = StandbyNotificationHooker.resolveAppIcon(
+            context = hostContext,
+            packageName = payload.packageName,
+            fallbackSmallIcon = extracted.smallIcon,
+        )
+        val mainIcon: android.graphics.drawable.Drawable?
+        val badgeIcon: android.graphics.drawable.Drawable?
+        if (payload.useCircularAvatar) {
+            val avatar = StandbyNotificationHooker.resolveAvatarDrawable(hostContext, extracted)
+            if (avatar != null) {
+                mainIcon = avatar
+                badgeIcon = appIcon
+                if (badgeIcon == null) {
+                    payload = payload.copy(hasAppBadge = false)
+                }
+            } else {
+                payload = payload.copy(useCircularAvatar = false, hasAppBadge = false)
+                mainIcon = appIcon
+                badgeIcon = null
+            }
+        } else {
+            mainIcon = appIcon
+            badgeIcon = null
+        }
+
+        activeStandbys.forEach { standby ->
+            standby.showNotification(
+                payload = payload,
+                mainIcon = mainIcon,
+                badgeIcon = badgeIcon,
+                requestFrameRefresh = { requestAodFrameRefresh(null) },
+            )
+        }
+        if (BuildConfig.DEBUG) {
+            HookLogger.i(
+                TAG,
+                "全屏 Standby 通知提醒已展示: pkg=${payload.packageName}, mode=${payload.mode}, stageTwo=${payload.supportsStageTwo}",
+            )
+        }
     }
 
     private fun removeOverlay(state: ControllerState) {

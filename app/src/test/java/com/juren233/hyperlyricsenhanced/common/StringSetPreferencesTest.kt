@@ -28,6 +28,7 @@ class StringSetPreferencesTest {
                 ServiceConstants.KEY_NOTIFICATION_WHITELIST,
                 RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST,
                 RootConstants.KEY_HOOK_ISLAND_ALBUM_COVER_STYLE_APP_WHITELIST_SEEN_CATALOG,
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST,
                 MediaSessionOnlineFallbackPreferences.PACKAGES,
             ),
             StringSetPreferences.KEYS,

@@ -3,6 +3,8 @@ package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
 import android.app.Activity
 import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
@@ -17,8 +19,12 @@ import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Bundle
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import android.view.DisplayCutout
 import android.view.Gravity
 import android.view.View
@@ -5112,5 +5118,390 @@ class NotificationMediaAodStandbyTest {
             headerHeightController = null,
             drawWakeLock = wakeLock,
         )
+    }
+
+    private fun bindShownStandbyForNotificationTest(
+        notificationMode: Int = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+    ): Pair<StandbyOverlay, ControllerState> {
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "notif-song",
+                name = "Standby Song",
+                artist = "Artist",
+                lyrics = listOf(RichLyricLine(begin = 0L, end = 10_000L, text = "Line 1")),
+            ),
+        )
+        LyriconDataBridge.updatePosition(1_000L)
+        prefs.edit().putInt(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
+            notificationMode,
+        ).commit()
+        NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val controllerKey = Any()
+        val state = ControllerState(
+            fullAod = true,
+            aodActive = true,
+            playing = true,
+            standbyOverlay = standby,
+        )
+        NotificationMediaAodLyricHooker.states[controllerKey] = state
+        val style = lockScreenAodTextStyle(prefs).copy(
+            lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+            standbyNotificationMode = notificationMode,
+        )
+        val timeline = LyriconDataBridge.timelineSnapshot()
+        val (prepared, activeIndex) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+            timeline = timeline,
+            style = style,
+            playerPackageName = "com.example.music",
+            context = activity,
+            prefsOverride = prefs,
+        )
+        standby.bind(
+            title = "Standby Song",
+            artist = "Artist",
+            packageName = "com.example.music",
+            artworkIcon = null,
+            fallbackAlbumDrawable = null,
+            timeline = timeline,
+            preparedLines = prepared,
+            activeIndex = activeIndex,
+            style = style,
+            simplifyTraditional = false,
+            removeCjkSpaces = false,
+            playing = true,
+            aodActive = true,
+            mainTypeface = null,
+            secondaryTypeface = null,
+        )
+        rootContainer.measure(
+            View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+        )
+        rootContainer.layout(0, 0, 1080, 2400)
+        return standby to state
+    }
+
+    @Test
+    fun `standby notification icon and app mode blurs underlay, freezes flow, and restores clean state on finish`() {
+        val (standby, _) = bindShownStandbyForNotificationTest(
+            notificationMode = RootConstants.STANDBY_NOTIFICATION_MODE_ICON_AND_APP,
+        )
+        val payload = StandbyNotificationPolicy.buildPayload(
+            mode = RootConstants.STANDBY_NOTIFICATION_MODE_ICON_AND_APP,
+            candidate = StandbyNotificationCandidate(
+                key = "k1",
+                packageName = "com.tencent.mm",
+                appName = "微信",
+                title = "Secret Sender",
+                text = "Secret Body",
+                hasAvatarIcon = true,
+            ),
+            locale = java.util.Locale.SIMPLIFIED_CHINESE,
+        )
+        standby.showNotification(payload, mainIcon = ColorDrawable(Color.GREEN), badgeIcon = null)
+
+        assertTrue(standby.isNotificationActiveForTest)
+        assertEquals(View.VISIBLE, standby.root.notificationLayer.visibility)
+        assertTrue(standby.flowBackground.isNotificationFrozenForTest)
+        assertEquals(
+            View.GONE,
+            standby.root.notificationLayer.notificationCanvas.stageTwoContentGroup.visibility,
+        )
+
+        val timeline = StandbyNotificationPolicy.buildTimeline(supportsStageTwo = false)
+        val canvas = standby.root.notificationLayer.notificationCanvas
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80L))
+        assertTrue("入场初期主图标应应用 Rack Focus RenderEffect", canvas.isIconBlurAppliedForTest)
+
+        shadowOf(Looper.getMainLooper()).idleFor(
+            Duration.ofMillis(StandbyNotificationPolicy.ENTER_DURATION_MS + 300L),
+        )
+        assertEquals(StandbyNotificationPhase.STAGE_ONE_HOLD, standby.currentNotificationFrameForTest.phase)
+        assertFalse("停留期主图标焦点应回归锐利并清除 RenderEffect", canvas.isIconBlurAppliedForTest)
+        assertFalse("停留期阶段一文字焦点应回归锐利并清除 RenderEffect", canvas.isStageOneTextBlurAppliedForTest)
+        assertTrue(standby.isMorphBlurAppliedForTest)
+        assertTrue(standby.isHeroBlurAppliedForTest)
+        assertTrue(standby.lastAppliedNotificationBlurPxForTest > 0f)
+        assertTrue(standby.root.morphFrame.scaleX < 1f)
+        assertTrue(standby.root.heroCoverLayer.scaleX < 1f)
+        assertEquals(
+            StandbyNotificationPolicy.STAGE_ONE_SCRIM_ALPHA,
+            standby.root.notificationLayer.scrimView.alpha,
+            0.02f,
+        )
+
+        // 退场前段触发前景柔焦消散，结束时全部前景与底层 RenderEffect 清零。
+        shadowOf(Looper.getMainLooper()).idleFor(
+            Duration.ofMillis(timeline.exitStartMs - (StandbyNotificationPolicy.ENTER_DURATION_MS + 380L) + 260L),
+        )
+        assertEquals(StandbyNotificationPhase.EXITING, standby.currentNotificationFrameForTest.phase)
+        assertTrue(canvas.isIconBlurAppliedForTest)
+        assertTrue(canvas.isStageOneTextBlurAppliedForTest)
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(timeline.totalDurationMs + 100L))
+        assertFalse(standby.isNotificationActiveForTest)
+        assertEquals(View.GONE, standby.root.notificationLayer.visibility)
+        assertFalse(standby.isMorphBlurAppliedForTest)
+        assertFalse(standby.isHeroBlurAppliedForTest)
+        assertFalse(canvas.isIconBlurAppliedForTest)
+        assertFalse(canvas.isStageOneTextBlurAppliedForTest)
+        assertFalse(canvas.isStageTwoContentBlurAppliedForTest)
+        assertEquals(0f, standby.lastAppliedNotificationBlurPxForTest, 0.001f)
+        assertEquals(1f, standby.root.morphFrame.scaleX, 0.001f)
+        assertEquals(1f, standby.root.heroCoverLayer.scaleX, 0.001f)
+        assertFalse(standby.flowBackground.isNotificationFrozenForTest)
+    }
+
+    @Test
+    fun `standby notification content mode expands to stage two and chained notification preserves underlay blur`() {
+        val (standby, _) = bindShownStandbyForNotificationTest(
+            notificationMode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+        )
+        val firstPayload = StandbyNotificationPolicy.buildPayload(
+            mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+            candidate = StandbyNotificationCandidate(
+                key = "msg-1",
+                packageName = "com.tencent.mm",
+                appName = "微信",
+                title = "林间微风",
+                text = "第一条消息内容",
+                isMessagingStyle = true,
+                hasAvatarIcon = true,
+            ),
+            locale = java.util.Locale.SIMPLIFIED_CHINESE,
+        )
+        standby.showNotification(
+            payload = firstPayload,
+            mainIcon = ColorDrawable(Color.BLUE),
+            badgeIcon = ColorDrawable(Color.GREEN),
+        )
+        val timeline = StandbyNotificationPolicy.buildTimeline(supportsStageTwo = true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(timeline.stageTwoHoldStartMs + 200L))
+
+        val canvas = standby.root.notificationLayer.notificationCanvas
+        assertEquals(StandbyNotificationPhase.STAGE_TWO_HOLD, standby.currentNotificationFrameForTest.phase)
+        assertEquals(View.VISIBLE, canvas.stageTwoContentGroup.visibility)
+        assertTrue(canvas.stageTwoContentGroup.alpha > 0.9f)
+        assertTrue(canvas.stageTwoMetaView.alpha > 0.9f)
+        assertTrue(canvas.stageTwoHeadlineView.alpha > 0.9f)
+        assertTrue(canvas.stageTwoBodyView.alpha > 0.9f)
+        assertEquals(View.VISIBLE, canvas.appBadgeView.visibility)
+        assertEquals(
+            StandbyNotificationPolicy.STAGE_TWO_SCRIM_ALPHA,
+            standby.root.notificationLayer.scrimView.alpha,
+            0.02f,
+        )
+
+        // 连发第二条通知：保留已模糊暗化的底层，不闪回 blur=0。
+        val secondPayload = StandbyNotificationPolicy.buildPayload(
+            mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+            candidate = StandbyNotificationCandidate(
+                key = "msg-2",
+                packageName = "com.tencent.mm",
+                appName = "微信",
+                title = "好友 B",
+                text = "第二条消息",
+                isMessagingStyle = true,
+                hasAvatarIcon = true,
+            ),
+            locale = java.util.Locale.SIMPLIFIED_CHINESE,
+        )
+        standby.showNotification(
+            payload = secondPayload,
+            mainIcon = ColorDrawable(Color.RED),
+            badgeIcon = ColorDrawable(Color.GREEN),
+        )
+        assertTrue(standby.currentNotificationFrameForTest.blurFraction > 0.95f)
+        assertTrue(standby.lastAppliedNotificationBlurPxForTest > 0f)
+        assertEquals("好友 B", canvas.stageOneTitleView.text.toString())
+        assertEquals(StandbyNotificationPhase.STAGE_ONE_ENTER, standby.currentNotificationFrameForTest.phase)
+    }
+
+    @Test
+    fun `standby notification cancels immediately without residual blur on animateExit, release, and direct unlock`() {
+        val payload = StandbyNotificationPolicy.buildPayload(
+            mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+            candidate = StandbyNotificationCandidate(
+                key = "exit-1",
+                packageName = "com.tencent.mm",
+                appName = "微信",
+                title = "测试",
+                text = "正文",
+            ),
+            locale = java.util.Locale.SIMPLIFIED_CHINESE,
+        )
+
+        // 1. animateExit 立即同步中断并清理模糊与冻结态。
+        val (standbyExit, _) = bindShownStandbyForNotificationTest()
+        standbyExit.showNotification(payload, mainIcon = ColorDrawable(Color.CYAN), badgeIcon = null)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyNotificationPolicy.ENTER_DURATION_MS + 100L))
+        assertTrue(standbyExit.isMorphBlurAppliedForTest)
+        val exitCanvas = standbyExit.root.notificationLayer.notificationCanvas
+        standbyExit.animateExit(onFinished = {})
+        assertFalse(standbyExit.isNotificationActiveForTest)
+        assertEquals(View.GONE, standbyExit.root.notificationLayer.visibility)
+        assertFalse(standbyExit.isMorphBlurAppliedForTest)
+        assertFalse(standbyExit.isHeroBlurAppliedForTest)
+        assertFalse(exitCanvas.isIconBlurAppliedForTest)
+        assertFalse(exitCanvas.isStageOneTextBlurAppliedForTest)
+        assertFalse(exitCanvas.isStageTwoContentBlurAppliedForTest)
+        assertFalse(standbyExit.flowBackground.isNotificationFrozenForTest)
+        NotificationMediaAodLyricHooker.releaseAll()
+
+        // 2. release() 立即清理（含前景退场移焦）。
+        val (standbyRelease, _) = bindShownStandbyForNotificationTest()
+        standbyRelease.showNotification(payload, mainIcon = ColorDrawable(Color.CYAN), badgeIcon = null)
+        val releaseTimeline = StandbyNotificationPolicy.buildTimeline(supportsStageTwo = true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(releaseTimeline.exitStartMs + 260L))
+        assertTrue(standbyRelease.isMorphBlurAppliedForTest)
+        val releaseCanvas = standbyRelease.root.notificationLayer.notificationCanvas
+        assertTrue(releaseCanvas.isIconBlurAppliedForTest)
+        assertTrue(releaseCanvas.isStageTwoContentBlurAppliedForTest)
+        standbyRelease.release()
+        assertFalse(standbyRelease.isNotificationActiveForTest)
+        assertFalse(standbyRelease.isMorphBlurAppliedForTest)
+        assertFalse(standbyRelease.isHeroBlurAppliedForTest)
+        assertFalse(releaseCanvas.isIconBlurAppliedForTest)
+        assertFalse(releaseCanvas.isStageOneTextBlurAppliedForTest)
+        assertFalse(releaseCanvas.isStageTwoContentBlurAppliedForTest)
+        assertFalse(standbyRelease.flowBackground.isNotificationFrozenForTest)
+        NotificationMediaAodLyricHooker.releaseAll()
+
+        // 3. 指纹直进解锁立即硬撤除并清零通知覆盖层。
+        val (standbyUnlock, _) = bindShownStandbyForNotificationTest()
+        standbyUnlock.showNotification(payload, mainIcon = ColorDrawable(Color.CYAN), badgeIcon = null)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyNotificationPolicy.ENTER_DURATION_MS + 100L))
+        assertTrue(standbyUnlock.isNotificationActiveForTest)
+        val unlockCanvas = standbyUnlock.root.notificationLayer.notificationCanvas
+        NotificationMediaAodLyricHooker.onDirectUnlockDetected("biometric")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(standbyUnlock.isNotificationActiveForTest)
+        assertFalse(standbyUnlock.isMorphBlurAppliedForTest)
+        assertFalse(standbyUnlock.isHeroBlurAppliedForTest)
+        assertFalse(unlockCanvas.isIconBlurAppliedForTest)
+        assertFalse(unlockCanvas.isStageOneTextBlurAppliedForTest)
+        assertFalse(unlockCanvas.isStageTwoContentBlurAppliedForTest)
+    }
+
+    @Test
+    fun `dispatchStandbyNotification enforces readiness, strict whitelist, and privacy stripping`() {
+        val (standby, _) = bindShownStandbyForNotificationTest(
+            notificationMode = RootConstants.STANDBY_NOTIFICATION_MODE_ICON_AND_APP,
+        )
+        prefs.edit().putBoolean(RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS, true).commit()
+        assertTrue(NotificationMediaAodLyricHooker.isStandbyNotificationReady())
+
+        val notification = Notification.Builder(activity, "msg")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("绝密发件人")
+            .setContentText("绝密验证码 8899")
+            .build()
+        val sbnUnlisted = StatusBarNotification(
+            "com.unlisted.app",
+            "com.unlisted.app",
+            1,
+            null,
+            10001,
+            0,
+            0,
+            notification,
+            Process.myUserHandle(),
+            1000L,
+        )
+        // 空白名单拦截一切应用。
+        NotificationMediaAodLyricHooker.dispatchStandbyNotification(sbnUnlisted, null)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(standby.isNotificationActiveForTest)
+
+        // own package 被拦截（即使放进白名单也过滤）。
+        prefs.edit().putStringSet(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST,
+            setOf(StandbyNotificationPolicy.MODULE_PACKAGE_NAME, "com.example.chat"),
+        ).commit()
+        val sbnOwn = StatusBarNotification(
+            StandbyNotificationPolicy.MODULE_PACKAGE_NAME,
+            StandbyNotificationPolicy.MODULE_PACKAGE_NAME,
+            2,
+            null,
+            10002,
+            0,
+            0,
+            notification,
+            Process.myUserHandle(),
+            2000L,
+        )
+        val sbnThirdParty = StatusBarNotification(
+            "com.example.chat",
+            "com.example.chat",
+            3,
+            null,
+            10003,
+            0,
+            0,
+            notification,
+            Process.myUserHandle(),
+            3000L,
+        )
+        NotificationMediaAodLyricHooker.dispatchStandbyNotification(sbnOwn, null)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(standby.isNotificationActiveForTest)
+
+        NotificationMediaAodLyricHooker.dispatchStandbyNotification(sbnThirdParty, null)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(standby.isNotificationActiveForTest)
+        val shownPayload = standby.currentNotificationPayloadForTest!!
+        assertEquals("com.example.chat", shownPayload.packageName)
+        assertEquals("", shownPayload.shortSubtitle)
+        assertEquals("", shownPayload.bodyText)
+        assertFalse(shownPayload.supportsStageTwo)
+    }
+
+    @Test
+    fun `standby notification hooker matches HyperOS MiuiNotificationListener and NotifCollection postNotification targets`() {
+        val fakeMiuiListenerClass = object {
+            @Suppress("UNUSED_PARAMETER")
+            fun onNotificationPosted(
+                sbn: StatusBarNotification,
+                rankingMap: NotificationListenerService.RankingMap,
+            ) = Unit
+        }.javaClass
+        val fakeNotifCollectionClass = object {
+            @Suppress("UNUSED_PARAMETER")
+            fun postNotification(
+                ranking: NotificationListenerService.Ranking,
+                sbn: StatusBarNotification,
+            ) = Unit
+        }.javaClass
+
+        // 同时存在 MiuiNotificationListener 与 NotifCollection 时优先命中 MiuiNotificationListener#onNotificationPosted。
+        val hyperOsClassLoader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> = when (name) {
+                StandbyNotificationHooker.MIUI_NOTIFICATION_LISTENER_CLASS -> fakeMiuiListenerClass
+                StandbyNotificationHooker.NOTIF_COLLECTION_CLASS -> fakeNotifCollectionClass
+                else -> super.loadClass(name, resolve)
+            }
+        }
+        val preferred = StandbyNotificationHooker.resolveOnNotificationPostedMethod(hyperOsClassLoader)
+        assertNotNull(preferred)
+        assertEquals("onNotificationPosted", preferred!!.name)
+        assertEquals(StatusBarNotification::class.java, preferred.parameterTypes[0])
+        assertEquals(NotificationListenerService.RankingMap::class.java, preferred.parameterTypes[1])
+
+        // 仅存在 NotifCollection#postNotification(Ranking, StatusBarNotification) 时正确回落命中。
+        val fallbackClassLoader = object : ClassLoader(javaClass.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> = when (name) {
+                StandbyNotificationHooker.MIUI_NOTIFICATION_LISTENER_CLASS,
+                StandbyNotificationHooker.NOTIFICATION_LISTENER_CLASS -> throw ClassNotFoundException(name)
+                StandbyNotificationHooker.NOTIF_COLLECTION_CLASS -> fakeNotifCollectionClass
+                else -> super.loadClass(name, resolve)
+            }
+        }
+        val fallback = StandbyNotificationHooker.resolveOnNotificationPostedMethod(fallbackClassLoader)
+        assertNotNull(fallback)
+        assertEquals("postNotification", fallback!!.name)
+        assertEquals(NotificationListenerService.Ranking::class.java, fallback.parameterTypes[0])
+        assertEquals(StatusBarNotification::class.java, fallback.parameterTypes[1])
     }
 }

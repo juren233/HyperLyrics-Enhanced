@@ -865,6 +865,17 @@
     <string name="option_aod_standby_clock_extra_month_day">Date</string>
     <string name="option_aod_standby_clock_extra_lunar">Lunar Date</string>
     <string name="option_aod_standby_clock_extra_weekday">Weekday</string>
+    <string name="title_aod_standby_notification_mode">Notification Alerts</string>
+    <string name="option_aod_standby_notification_off">Off</string>
+    <string name="option_aod_standby_notification_icon_and_app">Icon &amp; App Name</string>
+    <string name="option_aod_standby_notification_content">Show Notification Content</string>
+    <string name="title_aod_standby_notification_whitelist">App Whitelist</string>
+    <string name="value_aod_standby_notification_whitelist_none">None</string>
+    <string name="format_aod_standby_notification_whitelist_count">%1$d selected</string>
+    <string name="title_aod_standby_notification_preview">Preview Notification</string>
+    <string name="sample_aod_standby_notification_app">Messages</string>
+    <string name="sample_aod_standby_notification_title">Alex Lin</string>
+    <string name="sample_aod_standby_notification_body">Are we still going to the concert tonight? Doors open at 8:30 PM.</string>
     <string name="summary_island_pure_music_keywords">A song is treated as instrumental when it has at most 5 lyric lines and any line contains one of these keywords (case and punctuation ignored)</string>
     <string name="action_island_pure_music_keyword_add">Add Keyword</string>
     <string name="action_island_pure_music_keywords_reset">Reset to Defaults</string>

@@ -12,11 +12,14 @@ import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodMediaLyricPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyAdvancedBlurRange
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyBlurEffect
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyClockExtraFlags
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyClockMode
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNativeBlurRange
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNotificationMode
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNotificationWhitelist
 
 /** 锁屏 AOD 与自定义 AOD 两页各自的存储键与默认字号；歌曲信息五项只有自定义 AOD 有。 */
 internal data class AodSettingsSpec(
@@ -54,6 +57,8 @@ internal data class AodSettingsSpec(
     val standbyClockModeKey: String? = null,
     val standbyClockShowSecondsKey: String? = null,
     val standbyClockExtraFlagsKey: String? = null,
+    val standbyNotificationModeKey: String? = null,
+    val standbyNotificationWhitelistKey: String? = null,
     val defaultMainTextSize: Int,
     val defaultBackingTextSize: Int,
     val defaultTranslationTextSize: Int,
@@ -102,6 +107,10 @@ internal data class AodSettingsSpec(
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
             standbyClockExtraFlagsKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
+            standbyNotificationModeKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
+            standbyNotificationWhitelistKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST,
             defaultMainTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_MAIN_TEXT_SIZE,
             defaultBackingTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_BACKING_TEXT_SIZE,
             defaultTranslationTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_TRANSLATION_TEXT_SIZE,
@@ -307,6 +316,20 @@ internal class AodSettingsState(
             ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS
     )
         private set
+    var standbyNotificationMode by mutableIntStateOf(
+        spec.standbyNotificationModeKey?.let { prefs.readStandbyNotificationMode(it) }
+            ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE
+    )
+        private set
+    var standbyNotificationWhitelist by mutableStateOf(
+        spec.standbyNotificationWhitelistKey?.let { prefs.readStandbyNotificationWhitelist(it) }
+            ?: emptySet()
+    )
+        private set
+    var standbyNotificationPreviewGeneration by mutableIntStateOf(0)
+        private set
+    var isStandbyNotificationPreviewPlaying by mutableStateOf(false)
+        private set
     var nextSongPreviewPosition by mutableIntStateOf(
         prefs.getInt(
             spec.nextSongPreviewPositionKey,
@@ -404,6 +427,9 @@ internal class AodSettingsState(
         val sanitized = AodMediaLyricPolicy.sanitizeLockScreenStyle(value)
         aodStyle = sanitized
         save(key, sanitized)
+        if (sanitized != RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY) {
+            stopStandbyNotificationPreview()
+        }
     }
     fun updateStandbyBlurEffect(value: Int) {
         val key = spec.standbyBlurEffectKey ?: return
@@ -450,6 +476,27 @@ internal class AodSettingsState(
         val updated = StandbyClockPolicy.toggleExtraFlag(standbyClockExtraFlags, flag)
         standbyClockExtraFlags = updated
         save(key, updated)
+    }
+    fun updateStandbyNotificationMode(value: Int) {
+        val key = spec.standbyNotificationModeKey ?: return
+        val sanitized = StandbyNotificationPolicy.sanitizeMode(value)
+        standbyNotificationMode = sanitized
+        save(key, sanitized)
+        if (!StandbyNotificationPolicy.isEnabled(sanitized)) {
+            stopStandbyNotificationPreview()
+        }
+    }
+    fun refreshStandbyNotificationWhitelist(prefs: SharedPreferences) {
+        val key = spec.standbyNotificationWhitelistKey ?: return
+        standbyNotificationWhitelist = prefs.readStandbyNotificationWhitelist(key)
+    }
+    fun triggerStandbyNotificationPreview() {
+        if (!isStandbyStyle || !StandbyNotificationPolicy.isEnabled(standbyNotificationMode)) return
+        standbyNotificationPreviewGeneration++
+        isStandbyNotificationPreviewPlaying = true
+    }
+    fun stopStandbyNotificationPreview() {
+        isStandbyNotificationPreviewPlaying = false
     }
     fun updateSongInfoDisplayStyle(value: Int) {
         val key = spec.songInfoDisplayStyleKey ?: return

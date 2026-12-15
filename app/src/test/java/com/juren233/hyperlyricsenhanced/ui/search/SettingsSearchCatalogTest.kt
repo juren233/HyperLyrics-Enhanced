@@ -43,6 +43,7 @@ class SettingsSearchCatalogTest {
 
         // 除名单、日志、说明和关于/主页结构性页面外，各设置页自身都要有设置项条目。
         val entryOnlyPages = setOf(
+            SettingsPage.StandbyNotificationWhitelist,
             SettingsPage.CoverWhitelist,
             SettingsPage.MoreApps,
             SettingsPage.PureMusicKeywords,
@@ -124,7 +125,11 @@ class SettingsSearchCatalogTest {
             SettingsPage.LyricScroll,
             SettingsPage.LyricAnimation,
         )
-        val aodPages = setOf(SettingsPage.LockScreenAod, SettingsPage.ClassicAod)
+        val aodPages = setOf(
+            SettingsPage.LockScreenAod,
+            SettingsPage.StandbyNotificationWhitelist,
+            SettingsPage.ClassicAod,
+        )
         val appleMusicPages = setOf(
             SettingsPage.AppleMusic,
             SettingsPage.LyricsImageBackgroundColor,
@@ -379,6 +384,48 @@ class SettingsSearchCatalogTest {
         assertTrue(
             SettingsSearchIndex.search(enItems, "Extra Display")
                 .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+
+        // 锁屏 AOD Standby 通知提醒、应用白名单与预览通知效果搜索定位验证，且自定义 AOD 不包含。
+        val zhStandbyNotif = zhItems.firstOrNull {
+            it.entry.page == SettingsPage.LockScreenAod &&
+                it.entry.title == R.string.title_aod_standby_notification_mode
+        }
+        assertNotNull(zhStandbyNotif)
+        assertEquals(0, zhStandbyNotif!!.entry.tab)
+        val zhStandbyNotifPreview = zhItems.firstOrNull {
+            it.entry.page == SettingsPage.LockScreenAod &&
+                it.entry.title == R.string.title_aod_standby_notification_preview
+        }
+        assertNotNull(zhStandbyNotifPreview)
+        assertEquals(
+            listOf(
+                SettingsAnchorKey(zhRes.getString(R.string.title_aod_standby_notification_preview), null),
+                SettingsAnchorKey(zhRes.getString(R.string.title_aod_standby_notification_mode), null),
+            ),
+            zhStandbyNotifPreview!!.locateRequest!!.keys,
+        )
+        assertTrue(
+            SettingsSearchIndex.search(zhItems, "应用白名单")
+                .any { it.entry.page == SettingsPage.StandbyNotificationWhitelist && it.entry.opensPage },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Notification Alerts")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Preview Notification")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "App Whitelist")
+                .any { it.entry.page == SettingsPage.StandbyNotificationWhitelist && it.entry.opensPage },
+        )
+        assertTrue(
+            zhItems.none {
+                it.entry.page == SettingsPage.ClassicAod &&
+                    it.entry.title == R.string.title_aod_standby_notification_mode
+            },
         )
     }
 }

@@ -568,10 +568,12 @@ internal class MediaFlowBackgroundView(
     private var playing = false
     private var morphFrozen = false
     private var scrollFrozen = false
+    private var notificationFrozen = false
     internal val isMorphFrozenForTest: Boolean get() = morphFrozen
     internal val isScrollFrozenForTest: Boolean get() = scrollFrozen
+    internal val isNotificationFrozenForTest: Boolean get() = notificationFrozen
     internal val isFrozenForTest: Boolean get() = isFlowFrozen
-    private val isFlowFrozen: Boolean get() = morphFrozen || scrollFrozen
+    private val isFlowFrozen: Boolean get() = morphFrozen || scrollFrozen || notificationFrozen
     private var tone = MediaFlowTone.DARK
     private var transitionViewport: Rect? = null
     private val visibleRect = Rect()
@@ -596,6 +598,13 @@ internal class MediaFlowBackgroundView(
     fun setScrollFrozen(frozen: Boolean) {
         if (released || scrollFrozen == frozen) return
         scrollFrozen = frozen
+        updateFrozenState()
+    }
+
+    /** Standby 通知提醒活跃期间独立冻结底层流光更新，退场或中断后自动解冻。 */
+    fun setNotificationFrozen(frozen: Boolean) {
+        if (released || notificationFrozen == frozen) return
+        notificationFrozen = frozen
         updateFrozenState()
     }
 

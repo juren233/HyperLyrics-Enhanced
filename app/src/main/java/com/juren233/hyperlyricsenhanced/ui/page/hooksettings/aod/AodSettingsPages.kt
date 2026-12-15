@@ -2,6 +2,7 @@ package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod
 
 import android.Manifest
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.provider.Settings
 import android.widget.Toast
@@ -19,6 +20,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +99,16 @@ private fun AodSettingsPage(spec: AodSettingsSpec, initialTab: Int = 0) {
     val prefs = rememberHookPrefs()
     val saveConfig = rememberHookConfigSaver(prefs)
     val state = remember(spec, prefs) { AodSettingsState(spec, prefs, saveConfig) }
+    DisposableEffect(prefs, state) {
+        state.refreshStandbyNotificationWhitelist(prefs)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { sharedPrefs, key ->
+            if (key == spec.standbyNotificationWhitelistKey) {
+                state.refreshStandbyNotificationWhitelist(sharedPrefs)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     var focusNotificationPrerequisites by remember {
         mutableStateOf<FocusNotificationPrerequisites?>(null)
     }

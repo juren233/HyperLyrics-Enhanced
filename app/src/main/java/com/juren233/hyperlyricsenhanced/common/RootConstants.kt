@@ -88,6 +88,10 @@ object RootConstants {
         "key_hook_lock_screen_aod_standby_clock_show_seconds"
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS =
         "key_hook_lock_screen_aod_standby_clock_extra_flags"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE =
+        "key_hook_lock_screen_aod_standby_notification_mode"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST =
+        "key_hook_lock_screen_aod_standby_notification_app_whitelist"
     const val KEY_HOOK_CLASSIC_AOD_MAIN_TEXT_SIZE =
         "key_hook_classic_aod_main_text_size"
     const val KEY_HOOK_CLASSIC_AOD_BACKING_TEXT_SIZE =
@@ -509,6 +513,11 @@ object RootConstants {
     const val STANDBY_CLOCK_EXTRA_LUNAR = 1 shl 2
     const val STANDBY_CLOCK_EXTRA_WEEKDAY = 1 shl 3
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS = 0
+    const val STANDBY_NOTIFICATION_MODE_OFF = 0
+    const val STANDBY_NOTIFICATION_MODE_ICON_AND_APP = 1
+    const val STANDBY_NOTIFICATION_MODE_CONTENT = 2
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE =
+        STANDBY_NOTIFICATION_MODE_OFF
     const val DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT = AppleMusicPreferenceKeys.DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT
     const val DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT_WEIGHT = AppleMusicPreferenceKeys.DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT_WEIGHT
     const val MIN_HOOK_LYRICON_PROVIDER_DELAY = -5000

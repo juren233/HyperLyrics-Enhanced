@@ -180,6 +180,24 @@ internal class StandbyOverlay(
     private var hiddenNativeAlbumViewRef: WeakReference<View>? = null
     private var savedNativeAlbumAlpha: Float = 1f
 
+    private var notificationAnimator: ValueAnimator? = null
+    private var activeNotificationTimeline: StandbyNotificationTimeline? = null
+    private var activeNotificationPayload: StandbyNotificationPayload? = null
+    private var currentNotificationFrame: StandbyNotificationFrame = StandbyNotificationFrame.INACTIVE
+    private var lastAppliedNotificationBlurPx: Float = 0f
+    private var morphSurfaceBaseScale: Float = 1f
+    private var notificationUnderlayScale: Float = 1f
+    private var notificationFrameRefresh: (() -> Unit)? = null
+
+    internal val isNotificationActiveForTest: Boolean get() = currentNotificationFrame.active
+    internal val currentNotificationFrameForTest: StandbyNotificationFrame get() = currentNotificationFrame
+    internal val currentNotificationPayloadForTest: StandbyNotificationPayload? get() = activeNotificationPayload
+    internal val lastAppliedNotificationBlurPxForTest: Float get() = lastAppliedNotificationBlurPx
+    internal var isMorphBlurAppliedForTest: Boolean = false
+        private set
+    internal var isHeroBlurAppliedForTest: Boolean = false
+        private set
+
     /** 正在退场（唤醒类退出）：忽略后续 [bind]，不再被视为活跃 AOD 覆盖层。 */
     var isExiting: Boolean = false
         private set
@@ -334,6 +352,9 @@ internal class StandbyOverlay(
         if (released || isExiting || !lifetime.allowsUpdates) return
         val activePlayback = playing && aodActive
         appliedPlaying = activePlayback
+        if (!StandbyNotificationPolicy.isEnabled(style.standbyNotificationMode) && currentNotificationFrame.active) {
+            cancelNotification()
+        }
 
         updateHeader(title, artist, mainTypeface, secondaryTypeface)
         val clockChanged = updateClockHeader(style, mainTypeface, secondaryTypeface)
@@ -656,6 +677,7 @@ internal class StandbyOverlay(
         requestFrameRefresh: () -> Unit = {},
     ) {
         if (released || !isExiting) return
+        cancelNotification()
         if (!fromDesktop) {
             enteredFromDesktop = false
             if (transitionAnchor == null && anchor != null) {
@@ -895,6 +917,7 @@ internal class StandbyOverlay(
     ) {
         if (released || isExiting) return
         isExiting = true
+        cancelNotification()
         clearPendingEnterStart()
         enterAnimator?.cancel()
         enterAnimator = null
@@ -1107,8 +1130,10 @@ internal class StandbyOverlay(
         root.alpha = 1f
         root.backdropScrim.alpha = frame.backdropAlpha
         root.morphFrame.alpha = frame.morphSurfaceAlpha
-        root.morphFrame.scaleX = frame.morphSurfaceScale
-        root.morphFrame.scaleY = frame.morphSurfaceScale
+        morphSurfaceBaseScale = frame.morphSurfaceScale
+        val combinedMorphScale = morphSurfaceBaseScale * notificationUnderlayScale
+        root.morphFrame.scaleX = combinedMorphScale
+        root.morphFrame.scaleY = combinedMorphScale
         root.morphFrame.updateMorphClip(frame.morphClipRect, frame.morphCornerRadiusPx)
 
         if (flowBackground.width > 0 && flowBackground.height > 0) {
@@ -1194,8 +1219,167 @@ internal class StandbyOverlay(
         }
     }
 
+    fun showNotification(
+        payload: StandbyNotificationPayload,
+        mainIcon: Drawable?,
+        badgeIcon: Drawable?,
+        requestFrameRefresh: (() -> Unit)? = null,
+    ) {
+        if (released || isExiting || !lifetime.allowsUpdates || !root.isShown) return
+        val prevFrame = currentNotificationFrame
+        val initialBlurFraction = if (prevFrame.active) prevFrame.blurFraction else 0f
+        val initialScrimAlpha = if (prevFrame.active) prevFrame.scrimAlpha else 0f
+        val initialUnderlayScale = if (prevFrame.active) prevFrame.underlayScale else 1f
+
+        notificationAnimator?.cancel()
+        notificationAnimator = null
+
+        activeNotificationPayload = payload
+        val timeline = StandbyNotificationPolicy.buildTimeline(payload.supportsStageTwo)
+        activeNotificationTimeline = timeline
+        if (requestFrameRefresh != null) {
+            notificationFrameRefresh = requestFrameRefresh
+        }
+
+        root.notificationLayer.bindPayload(payload, mainIcon, badgeIcon)
+        root.notificationLayer.visibility = View.VISIBLE
+        root.notificationLayer.bringToFront()
+        flowBackground.setNotificationFrozen(true)
+
+        evaluateAndApplyNotificationFrame(
+            elapsedMs = 0f,
+            timeline = timeline,
+            initialBlurFraction = initialBlurFraction,
+            initialScrimAlpha = initialScrimAlpha,
+            initialUnderlayScale = initialUnderlayScale,
+        )
+        acquireDrawWakeLock()
+        runCatching { notificationFrameRefresh?.invoke() }
+
+        val animator = ValueAnimator.ofFloat(0f, timeline.totalDurationMs.toFloat())
+        animator.duration = timeline.totalDurationMs
+        animator.interpolator = LinearInterpolator()
+        var exitWakeLockAcquired = false
+        animator.addUpdateListener { anim ->
+            if (released || isExiting) return@addUpdateListener
+            val elapsed = anim.animatedValue as Float
+            val frame = evaluateAndApplyNotificationFrame(
+                elapsedMs = elapsed,
+                timeline = timeline,
+                initialBlurFraction = initialBlurFraction,
+                initialScrimAlpha = initialScrimAlpha,
+                initialUnderlayScale = initialUnderlayScale,
+            )
+            if (frame.phase != StandbyNotificationPhase.EXITING) {
+                acquireDrawWakeLock()
+            } else if (!exitWakeLockAcquired) {
+                exitWakeLockAcquired = true
+                acquireDrawWakeLock()
+            }
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var canceled = false
+
+            override fun onAnimationCancel(animation: Animator) {
+                canceled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                if (notificationAnimator === animation) notificationAnimator = null
+                if (!canceled && !released) {
+                    finishNotificationPlayback()
+                }
+            }
+        })
+        notificationAnimator = animator
+        animator.start()
+    }
+
+    fun cancelNotification() {
+        notificationAnimator?.cancel()
+        notificationAnimator = null
+        finishNotificationPlayback()
+    }
+
+    private fun evaluateAndApplyNotificationFrame(
+        elapsedMs: Float,
+        timeline: StandbyNotificationTimeline,
+        initialBlurFraction: Float,
+        initialScrimAlpha: Float,
+        initialUnderlayScale: Float,
+    ): StandbyNotificationFrame {
+        val (containerW, containerH) = resolveContainerDimensions()
+        val layout = root.notificationLayer.resolveLayoutMetrics(containerW, containerH)
+        val frame = StandbyNotificationPolicy.evaluateFrame(
+            elapsedMs = elapsedMs,
+            timeline = timeline,
+            layout = layout,
+            density = density,
+            initialBlurFraction = initialBlurFraction,
+            initialScrimAlpha = initialScrimAlpha,
+            initialUnderlayScale = initialUnderlayScale,
+        )
+        currentNotificationFrame = frame
+        applyNotificationUnderlayEffects(
+            blurRadiusDp = frame.blurRadiusDp,
+            underlayScale = frame.underlayScale,
+        )
+        root.notificationLayer.applyFrame(frame)
+        return frame
+    }
+
+    private fun applyNotificationUnderlayEffects(
+        blurRadiusDp: Float,
+        underlayScale: Float,
+    ) {
+        notificationUnderlayScale = underlayScale
+        val combinedMorphScale = morphSurfaceBaseScale * notificationUnderlayScale
+        root.morphFrame.scaleX = combinedMorphScale
+        root.morphFrame.scaleY = combinedMorphScale
+        root.heroCoverLayer.scaleX = notificationUnderlayScale
+        root.heroCoverLayer.scaleY = notificationUnderlayScale
+
+        val quantizedPx = StandbyNotificationPolicy.quantizeBlurRadiusPx(blurRadiusDp * density)
+        if (quantizedPx != lastAppliedNotificationBlurPx) {
+            lastAppliedNotificationBlurPx = quantizedPx
+            if (quantizedPx <= 0f) {
+                runCatching {
+                    root.morphFrame.setRenderEffect(null)
+                    isMorphBlurAppliedForTest = false
+                }
+                runCatching {
+                    root.heroCoverLayer.setRenderEffect(null)
+                    isHeroBlurAppliedForTest = false
+                }
+            } else {
+                runCatching {
+                    root.morphFrame.setRenderEffect(
+                        RenderEffect.createBlurEffect(quantizedPx, quantizedPx, Shader.TileMode.CLAMP),
+                    )
+                    isMorphBlurAppliedForTest = true
+                }
+                runCatching {
+                    root.heroCoverLayer.setRenderEffect(
+                        RenderEffect.createBlurEffect(quantizedPx, quantizedPx, Shader.TileMode.DECAL),
+                    )
+                    isHeroBlurAppliedForTest = true
+                }
+            }
+        }
+    }
+
+    private fun finishNotificationPlayback() {
+        currentNotificationFrame = StandbyNotificationFrame.INACTIVE
+        activeNotificationTimeline = null
+        activeNotificationPayload = null
+        applyNotificationUnderlayEffects(blurRadiusDp = 0f, underlayScale = 1f)
+        flowBackground.setNotificationFrozen(false)
+        root.notificationLayer.resetAndHide()
+    }
+
     fun release() {
         if (released) return
+        cancelNotification()
         released = true
         lifetime.dispose()
         mainHandler.removeCallbacks(keepAliveRunnable)
@@ -2969,6 +3153,7 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
     }
     val morphFrame = StandbyMorphFrame(context)
     val heroCoverLayer = StandbyHeroCoverLayer(context)
+    val notificationLayer = StandbyNotificationLayer(context)
     val landscapeCanvas: FrameLayout get() = morphFrame.landscapeCanvas
     var landscapeCutoutInsets = StandbyLandscapeCutoutInsets(0, 0, 0, 0)
         private set
@@ -2986,6 +3171,7 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         addView(backdropScrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(morphFrame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(heroCoverLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(notificationLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     override fun onAttachedToWindow() {
@@ -3052,6 +3238,7 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         if (resolved != landscapeCutoutInsets) {
             landscapeCutoutInsets = resolved
             heroCoverLayer.updateCutoutInsets(resolved)
+            notificationLayer.updateCutoutInsets(resolved)
             onLandscapeCutoutInsetsChanged?.invoke(resolved)
         }
         var maxCornerPx = 0
@@ -4056,6 +4243,7 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
 
     root.heroCoverLayer.attachCoverCard(coverCard, density)
     root.heroCoverLayer.updateCutoutInsets(root.landscapeCutoutInsets)
+    root.notificationLayer.updateCutoutInsets(root.landscapeCutoutInsets)
 
     val contentRow = StandbyContentRow(context, rightPanel, density)
     contentRow.updateCutoutInsets(root.landscapeCutoutInsets)

@@ -478,6 +478,9 @@ internal fun lockScreenAodTextStyle(prefs: SharedPreferences?): AodTextStyleConf
     standbyClockExtraFlags = readStandbyClockExtraFlags(
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS
     ),
+    standbyNotificationMode = readStandbyNotificationMode(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE
+    ),
 ) }
 
 internal fun NotificationMediaAodLyricHooker.classicAodTextStyle(): AodTextStyleConfig =
@@ -671,4 +674,30 @@ internal fun SharedPreferences?.readStandbyClockExtraFlags(key: String): Int =
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
         ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS
     )
+
+internal fun SharedPreferences?.readStandbyNotificationMode(
+    key: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
+): Int {
+    val raw = if (this != null) {
+        IslandRuntimePreferenceReader.getInt(
+            this,
+            key,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
+        )
+    } else {
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE
+    }
+    return StandbyNotificationPolicy.sanitizeMode(raw)
+}
+
+internal fun SharedPreferences?.readStandbyNotificationWhitelist(
+    key: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST,
+): Set<String> {
+    val raw = if (this != null) {
+        IslandRuntimePreferenceReader.getStringSet(this, key, emptySet())
+    } else {
+        emptySet()
+    }
+    return StandbyNotificationPolicy.normalizeWhitelist(raw)
+}
 

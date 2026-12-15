@@ -855,6 +855,17 @@
     <string name="option_aod_standby_clock_extra_month_day">月日</string>
     <string name="option_aod_standby_clock_extra_lunar">农历</string>
     <string name="option_aod_standby_clock_extra_weekday">星期</string>
+    <string name="title_aod_standby_notification_mode">通知提醒</string>
+    <string name="option_aod_standby_notification_off">不显示</string>
+    <string name="option_aod_standby_notification_icon_and_app">仅图标与应用名</string>
+    <string name="option_aod_standby_notification_content">显示通知内容</string>
+    <string name="title_aod_standby_notification_whitelist">应用白名单</string>
+    <string name="value_aod_standby_notification_whitelist_none">未选择</string>
+    <string name="format_aod_standby_notification_whitelist_count">已选 %1$d 个应用</string>
+    <string name="title_aod_standby_notification_preview">预览通知效果</string>
+    <string name="sample_aod_standby_notification_app">信息</string>
+    <string name="sample_aod_standby_notification_title">林间微风</string>
+    <string name="sample_aod_standby_notification_body">今晚一起去听音乐会吗？演出八点半开始，别忘了带耳机。</string>
     <string name="summary_island_pure_music_keywords">整首歌可显示歌词不超过 5 行，且其中任一行包含以下任一关键词（忽略大小写与标点）时，判定为纯音乐</string>
     <string name="action_island_pure_music_keyword_add">添加关键词</string>
     <string name="action_island_pure_music_keywords_reset">恢复预设</string>

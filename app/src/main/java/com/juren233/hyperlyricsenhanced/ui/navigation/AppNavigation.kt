@@ -61,6 +61,7 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.MediaSessionOnlineF
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.media.MediaCardSettingsPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod.ClassicAodSettingsPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod.LockScreenAodSettingsPage
+import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod.StandbyNotificationWhitelistPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.display.LyricDisplayPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.scroll.LyricScrollPage
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.translation.LyricTranslationPage
@@ -219,6 +220,7 @@ fun AppNavigation(startRoute: Route) {
             }
             appEntry<Route.MediaCardSettings>(swipeDismiss = swipeDismiss) { MediaCardSettingsPage() }
             appEntry<Route.LockScreenAodSettings>(swipeDismiss = swipeDismiss) { LockScreenAodSettingsPage() }
+            appEntry<Route.StandbyNotificationWhitelist>(swipeDismiss = swipeDismiss) { StandbyNotificationWhitelistPage() }
             appEntry<Route.ClassicAodSettings>(swipeDismiss = swipeDismiss) { ClassicAodSettingsPage() }
             appEntry<Route.DynamicIslandNotification>(swipeDismiss = swipeDismiss) { DynamicIslandNotificationPage() }
             appEntry<Route.Log>(swipeDismiss = swipeDismiss) { LogPage() }

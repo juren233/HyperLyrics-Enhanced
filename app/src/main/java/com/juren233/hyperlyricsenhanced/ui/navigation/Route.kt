@@ -100,6 +100,8 @@ sealed interface Route : NavKey {
     @Serializable
     data object LockScreenAodSettings : Route
     @Serializable
+    data object StandbyNotificationWhitelist : Route
+    @Serializable
     data object ClassicAodSettings : Route
     @Serializable
     data object Licenses : Route

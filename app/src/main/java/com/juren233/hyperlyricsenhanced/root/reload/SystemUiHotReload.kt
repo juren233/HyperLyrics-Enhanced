@@ -16,6 +16,7 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.island.IslandExpandedMedi
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAmbientFlowHooker
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAodLyricHooker
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaCoverStyleHooker
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationHooker
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.background.MediaBackgroundRendererPool
 import com.juren233.hyperlyricsenhanced.root.source.AppleDirectBridgeHandover
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
@@ -62,6 +63,7 @@ internal object SystemUiHotReload {
             "NotificationMediaCoverStyleHooker.releaseAll" to { NotificationMediaCoverStyleHooker.releaseAll() },
             "NotificationMediaAmbientFlowHooker.releaseAll" to { NotificationMediaAmbientFlowHooker.releaseAll() },
             "NotificationMediaAodLyricHooker.releaseAll" to { NotificationMediaAodLyricHooker.releaseAll() },
+            "StandbyNotificationHooker.releaseAll" to { StandbyNotificationHooker.releaseAll() },
             "IslandRealRhythm.releaseForReload" to {
                 com.juren233.hyperlyricsenhanced.root.island.IslandRealRhythm.releaseForReload()
             },

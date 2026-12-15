@@ -15,8 +15,11 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPolicy
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
+import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
+import com.juren233.hyperlyricsenhanced.ui.navigation.Route
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.CardOptionBlock
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.VisualOptionGrid
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.island.WorkspaceCard
@@ -25,6 +28,7 @@ import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
+import com.juren233.hyperlyricsenhanced.ui.component.preference.BasicComponent
 import com.juren233.hyperlyricsenhanced.ui.component.preference.LyricsBlurRangeValue
 import com.juren233.hyperlyricsenhanced.ui.component.preference.MultiSelectOverlayDropdownPreference
 import com.juren233.hyperlyricsenhanced.ui.component.preference.OverlayDropdownPreference
@@ -86,6 +90,7 @@ internal fun LazyListScope.aodSettingsTabContent(
                         Column {
                             SmallTitle(text = stringResource(R.string.title_aod_standby_section_interface))
                             AodStandbyInterfaceCard(state)
+                            AodStandbyNotificationCard(state)
                         }
                     }
                 }
@@ -470,6 +475,52 @@ private fun AodStandbyInterfaceCard(state: AodSettingsState) {
                             )
                         },
                     ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AodStandbyNotificationCard(state: AodSettingsState) {
+    val navigator = LocalNavigator.current
+    WorkspaceCard {
+        OverlayDropdownPreference(
+            title = stringResource(R.string.title_aod_standby_notification_mode),
+            items = listOf(
+                stringResource(R.string.option_aod_standby_notification_off),
+                stringResource(R.string.option_aod_standby_notification_icon_and_app),
+                stringResource(R.string.option_aod_standby_notification_content),
+            ),
+            selectedIndex = state.standbyNotificationMode,
+            onSelectedIndexChange = state::updateStandbyNotificationMode,
+        )
+        AnimatedVisibility(
+            visible = StandbyNotificationPolicy.isEnabled(state.standbyNotificationMode),
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            Column {
+                val whitelistCount = state.standbyNotificationWhitelist.size
+                val whitelistValue = if (whitelistCount == 0) {
+                    stringResource(R.string.value_aod_standby_notification_whitelist_none)
+                } else {
+                    stringResource(R.string.format_aod_standby_notification_whitelist_count, whitelistCount)
+                }
+                ArrowPreference(
+                    title = stringResource(R.string.title_aod_standby_notification_whitelist),
+                    endActions = {
+                        Text(
+                            text = whitelistValue,
+                            fontSize = MiuixTheme.textStyles.body2.fontSize,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        )
+                    },
+                    onClick = { navigator.navigate(Route.StandbyNotificationWhitelist) },
+                )
+                BasicComponent(
+                    title = stringResource(R.string.title_aod_standby_notification_preview),
+                    onClick = state::triggerStandbyNotificationPreview,
                 )
             }
         }
