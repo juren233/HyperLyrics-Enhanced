@@ -84,6 +84,19 @@ class NotificationMediaAodStandbyTest {
     private lateinit var prefs: SharedPreferences
     private lateinit var rootContainer: FrameLayout
     private lateinit var player: FrameLayout
+    /** 强引用持有注册进 `WeakHashMap` 的测试键，避免 CI GC 提前回收条目。 */
+    private val retainedWeakMapKeys = mutableListOf<Any>()
+
+    private fun registerControllerState(state: ControllerState, key: Any = Any()): Any {
+        retainedWeakMapKeys += key
+        NotificationMediaAodLyricHooker.states[key] = state
+        return key
+    }
+
+    private fun registerAodPluginState(key: Any, state: AodPluginState) {
+        retainedWeakMapKeys += key
+        NotificationMediaAodLyricHooker.aodPluginStates[key] = state
+    }
 
     @Before
     fun setUp() {
@@ -110,6 +123,7 @@ class NotificationMediaAodStandbyTest {
     fun tearDown() {
         AppleLyricsFlowRenderer.onLifecycleForTest = null
         NotificationMediaAodLyricHooker.releaseAll()
+        retainedWeakMapKeys.clear()
         LyriconDataBridge.clearState()
     }
 
@@ -176,14 +190,13 @@ class NotificationMediaAodStandbyTest {
         LyriconDataBridge.updatePosition(2_000)
 
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
-        val controllerKey = Any()
         val state = ControllerState(
             fullAod = true,
             aodActive = true,
             playing = true,
             standbyOverlay = standby,
         )
-        NotificationMediaAodLyricHooker.states[controllerKey] = state
+        registerControllerState(state)
 
         val style = lockScreenAodTextStyle(prefs).copy(
             lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
@@ -265,7 +278,7 @@ class NotificationMediaAodStandbyTest {
         ).apply {
             actionVisibilities[actionView] = View.VISIBLE
         }
-        NotificationMediaAodLyricHooker.states[Any()] = state
+        registerControllerState(state)
 
         // 切到 Standby：卡片覆盖层被移除、actions 还原、原 player 高度未被 Standby 改动。
         NotificationMediaAodLyricHooker.restoreActions(state)
@@ -507,8 +520,8 @@ class NotificationMediaAodStandbyTest {
         val standbyA = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
         val stateA = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standbyA)
         val stateB = ControllerState(fullAod = true, aodActive = true, playing = true)
-        NotificationMediaAodLyricHooker.states[controllerA] = stateA
-        NotificationMediaAodLyricHooker.states[controllerB] = stateB
+        registerControllerState(stateA, controllerA)
+        registerControllerState(stateB, controllerB)
 
         NotificationMediaAodLyricHooker.releaseOtherStandbyOverlaysForHost(stateB, rootContainer)
         val standbyB = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity).also {
@@ -1923,7 +1936,7 @@ class NotificationMediaAodStandbyTest {
         // releaseAll：同步立即释放。
         val standbyC = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
         val stateC = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standbyC)
-        NotificationMediaAodLyricHooker.states[Any()] = stateC
+        registerControllerState(stateC)
         NotificationMediaAodLyricHooker.releaseAll()
         assertNull(stateC.standbyOverlay)
         assertNull(standbyC.root.parent)
@@ -2341,7 +2354,7 @@ class NotificationMediaAodStandbyTest {
     @Test
     fun `full aod transition hook ignores card style so classic lockscreen card timing is untouched`() {
         val state = ControllerState(fullAod = false, aodActive = false, playing = true)
-        NotificationMediaAodLyricHooker.states[Any()] = state
+        registerControllerState(state)
         // 默认样式为卡片模式（非 Standby），收到 NotifiFullAodController 起点信号不得提前改写 fullAod。
         NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
         shadowOf(Looper.getMainLooper()).idle()
@@ -3112,7 +3125,7 @@ class NotificationMediaAodStandbyTest {
             // 验证 removeStandbyOverlay / releaseAll 路径同样幂等恢复
             val standby2 = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
             val state2 = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby2)
-            NotificationMediaAodLyricHooker.states[Any()] = state2
+            registerControllerState(state2)
             val bmp2 = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
             standby2.commitArtworkForTest(bmp2, MediaFlowArtwork.prepare(bmp2, blur = false))
             standby2.animateEnter(anchor = lockAnchor, nativeAlbumView = nativeAlbum)
@@ -3123,7 +3136,7 @@ class NotificationMediaAodStandbyTest {
 
             val standby3 = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
             val state3 = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby3)
-            NotificationMediaAodLyricHooker.states[Any()] = state3
+            registerControllerState(state3)
             val bmp3 = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
             standby3.commitArtworkForTest(bmp3, MediaFlowArtwork.prepare(bmp3, blur = false))
             standby3.animateEnter(anchor = lockAnchor, nativeAlbumView = nativeAlbum)
@@ -3559,7 +3572,7 @@ class NotificationMediaAodStandbyTest {
             .commit()
         val controller = Any()
         val state = ControllerState(fullAod = false, aodActive = false, playing = true)
-        NotificationMediaAodLyricHooker.states[controller] = state
+        registerControllerState(state, controller)
         NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
         val attempts = mutableListOf<Boolean>()
         NotificationMediaAodLyricHooker.safeApplyForTest = { _, st ->
@@ -3745,7 +3758,7 @@ class NotificationMediaAodStandbyTest {
         val controller = Any()
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
         val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
-        NotificationMediaAodLyricHooker.states[controller] = state
+        registerControllerState(state, controller)
 
         try {
             layoutRoot1200()
@@ -5031,9 +5044,12 @@ class NotificationMediaAodStandbyTest {
                     lyrics = listOf(RichLyricLine(begin = 0L, end = 60_000L, text = "纯音乐，请欣赏")),
                 ),
             )
-            NotificationMediaAodLyricHooker.aodPluginStates[aodView] = AodPluginState(
-                attached = true,
-                playing = true,
+            registerAodPluginState(
+                aodView,
+                AodPluginState(
+                    attached = true,
+                    playing = true,
+                ),
             )
 
             // 1. 窗口外：不刷新；且 nextPollBoundaryMs 取到 15s 窗口起点 45_000L。
@@ -5138,14 +5154,13 @@ class NotificationMediaAodStandbyTest {
         ).commit()
         NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
-        val controllerKey = Any()
         val state = ControllerState(
             fullAod = true,
             aodActive = true,
             playing = true,
             standbyOverlay = standby,
         )
-        NotificationMediaAodLyricHooker.states[controllerKey] = state
+        registerControllerState(state)
         val style = lockScreenAodTextStyle(prefs).copy(
             lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
             standbyNotificationMode = notificationMode,
@@ -5448,6 +5463,8 @@ class NotificationMediaAodStandbyTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertFalse(standby.isNotificationActiveForTest)
 
+        // 显式触发 GC，回归验证已注册的 Standby 控制器状态不会因弱引用键失活而被回收。
+        System.gc()
         NotificationMediaAodLyricHooker.dispatchStandbyNotification(sbnThirdParty, null)
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(standby.isNotificationActiveForTest)
