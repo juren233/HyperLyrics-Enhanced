@@ -154,7 +154,11 @@ internal fun checkSummary(result: LogCheckResult): String = when (result.status)
             LogCheck.RUNTIME -> R.string.log_analysis_pass_runtime
             LogCheck.PLUGIN -> R.string.log_analysis_pass_plugin
             LogCheck.FEATURES -> R.string.log_analysis_pass_features
-            LogCheck.NOTIFICATION -> R.string.log_analysis_pass_notification
+            LogCheck.NOTIFICATION -> if (result.optionalNotificationAccess) {
+                R.string.log_analysis_pass_notification_optional
+            } else {
+                R.string.log_analysis_pass_notification
+            }
             LogCheck.LOGS -> R.string.log_analysis_pass_logs
         },
     )
@@ -164,8 +168,9 @@ internal fun checkSummary(result: LogCheckResult): String = when (result.status)
             LogCheckSkipReason.SCOPE_UNKNOWN -> R.string.log_analysis_skip_scope_unknown
             LogCheckSkipReason.LOGS_UNREADABLE -> R.string.log_analysis_skip_logs_unreadable
             LogCheckSkipReason.NOT_PLAYING -> R.string.log_analysis_skip_not_playing
+            LogCheckSkipReason.PLAYBACK_DETECTION_UNAVAILABLE -> R.string.log_analysis_skip_playback_unavailable
             LogCheckSkipReason.PLAYER_HAS_NO_PLUGIN -> R.string.log_analysis_skip_player_no_plugin
-            LogCheckSkipReason.FEATURES_OFF -> R.string.log_analysis_skip_features_off
+            LogCheckSkipReason.NOTIFICATION_LISTENER_OPTIONAL -> R.string.log_analysis_skip_notification_optional
             LogCheckSkipReason.ANALYSIS_FAILED, null -> R.string.log_analysis_skip_failed
         },
     )
@@ -181,6 +186,17 @@ internal fun statusShort(status: LogCheckStatus): String = stringResource(
         LogCheckStatus.SKIPPED -> R.string.log_analysis_status_skip_short
     },
 )
+
+@Composable
+internal fun statusShort(result: LogCheckResult): String =
+    if (
+        result.status == LogCheckStatus.SKIPPED &&
+        result.skipReason == LogCheckSkipReason.NOTIFICATION_LISTENER_OPTIONAL
+    ) {
+        stringResource(R.string.log_analysis_status_not_enabled_short)
+    } else {
+        statusShort(result.status)
+    }
 
 /** 状态图标的底形：警告是圆润三角形，其余（报错、通过、未检查）是圆形。 */
 internal enum class StatusGlyphShape { CIRCLE, ROUNDED_TRIANGLE }
@@ -349,9 +365,7 @@ private fun FixActionButton(
                 LogFixAction.OpenAppNotificationSettings -> context.startSettings(
                     Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
                 )
-                LogFixAction.OpenNotificationListenerSettings -> context.startSettings(
-                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
-                )
+                LogFixAction.OpenNotificationListenerSettings -> context.openNotificationListenerSettings()
                 LogFixAction.RepairPlugins -> navigator.navigate(Route.LyricProvider)
                 LogFixAction.OpenAiTranslationSettings -> navigator.navigate(Route.LyricSettings)
                 LogFixAction.OpenFontSettings -> navigator.navigate(Route.LyricDisplay)
@@ -406,6 +420,10 @@ private fun applyPreferenceFix(context: Context, action: LogFixAction) {
         else -> R.string.log_analysis_turned_off
     }
     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+}
+
+internal fun Context.openNotificationListenerSettings() {
+    startSettings(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
 }
 
 private fun Context.startSettings(intent: Intent) {

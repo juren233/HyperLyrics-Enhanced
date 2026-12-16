@@ -1355,13 +1355,15 @@
     <string name="log_analysis_pass_version">Related processes are running normally</string>
     <string name="log_analysis_pass_plugin">Plugin is running normally</string>
     <string name="log_analysis_pass_notification">Permissions needed by enabled features are granted</string>
+    <string name="log_analysis_pass_notification_optional">Notification access is enabled</string>
     <string name="log_analysis_pass_logs">Readable</string>
     <string name="log_analysis_skip_module_inactive">Module is not active, cannot check yet</string>
     <string name="log_analysis_skip_scope_unknown">Cannot read the scope yet</string>
     <string name="log_analysis_skip_logs_unreadable">Cannot read logs, cannot check yet</string>
     <string name="log_analysis_skip_not_playing">Nothing is playing</string>
     <string name="log_analysis_skip_player_no_plugin">The app that is playing needs no plugin</string>
-    <string name="log_analysis_skip_features_off">Not needed, island and AOD focus notifications are off</string>
+    <string name="log_analysis_skip_notification_optional">Tap here to enable</string>
+    <string name="log_analysis_skip_playback_unavailable">Requires notification access</string>
     <string name="log_analysis_skip_failed">Analysis failed, not checked</string>
     <string name="log_analysis_hero_checking">Checking…</string>
     <string name="log_analysis_hero_clean">All good</string>
@@ -1379,6 +1381,7 @@
     <string name="log_analysis_hero_warnings_detail">Everything works. Fixing these makes it complete</string>
     <string name="log_analysis_status_pass_short">Passed</string>
     <string name="log_analysis_status_skip_short">Not checked</string>
+    <string name="log_analysis_status_not_enabled_short">Not enabled</string>
     <string name="log_analysis_status_warning_short">Suggested</string>
     <string name="log_analysis_status_error_short">Needs fixing</string>
     <string name="log_analysis_section_checks">Checks</string>

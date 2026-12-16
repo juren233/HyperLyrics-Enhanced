@@ -1343,13 +1343,15 @@
     <string name="log_analysis_pass_version">相关进程运行正常</string>
     <string name="log_analysis_pass_plugin">插件运行正常</string>
     <string name="log_analysis_pass_notification">已开功能需要的通知权限都有了</string>
+    <string name="log_analysis_pass_notification_optional">已开启通知使用权</string>
     <string name="log_analysis_pass_logs">能正常读取</string>
     <string name="log_analysis_skip_module_inactive">模块未激活，暂时没法检查</string>
     <string name="log_analysis_skip_scope_unknown">读不到作用域，暂时没法检查</string>
     <string name="log_analysis_skip_logs_unreadable">读不到日志，暂时没法检查</string>
     <string name="log_analysis_skip_not_playing">现在没有在播放</string>
     <string name="log_analysis_skip_player_no_plugin">正在播放的 App 不需要插件</string>
-    <string name="log_analysis_skip_features_off">没开超级岛和息屏焦点通知，不需要</string>
+    <string name="log_analysis_skip_notification_optional">点击此处去开启</string>
+    <string name="log_analysis_skip_playback_unavailable">需要通知使用权</string>
     <string name="log_analysis_skip_failed">分析出错，没有检查</string>
     <string name="log_analysis_hero_checking">正在检查…</string>
     <string name="log_analysis_hero_clean">一切正常</string>
@@ -1365,6 +1367,7 @@
     <string name="log_analysis_hero_warnings_detail">不影响正常使用，处理后体验更完整</string>
     <string name="log_analysis_status_pass_short">通过</string>
     <string name="log_analysis_status_skip_short">未检查</string>
+    <string name="log_analysis_status_not_enabled_short">未开启</string>
     <string name="log_analysis_status_warning_short">建议处理</string>
     <string name="log_analysis_status_error_short">需要处理</string>
     <string name="log_analysis_section_checks">检查项</string>

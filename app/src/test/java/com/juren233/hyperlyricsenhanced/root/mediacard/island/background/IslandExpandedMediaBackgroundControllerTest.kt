@@ -461,6 +461,152 @@ class IslandExpandedMediaBackgroundControllerTest {
         IslandExpandedMediaBackgroundController.restoreFakeTransition(fakeTarget, api)
     }
 
+    @Test
+    fun `mid-collapse re-expand without visibility callback still runs 120ms settle recheck`() {
+        applyInitialAndAwaitRender()
+        val customBg = expandedView.background
+        val prepareAfterInit = api.prepareCount
+
+        // 收起动画尚未结束即重新展开：视图未切回 INVISIBLE/GONE，不会触发 onExpandedViewShown。
+        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
+        api.thirdPartyMaterialActive = true
+        expandedView.background = ColorDrawable(Color.GRAY)
+
+        ShadowLooper.idleMainLooper()
+        assertEquals(prepareAfterInit + 1, api.prepareCount)
+        assertFalse(api.thirdPartyMaterialActive)
+        assertSame(customBg, expandedView.background)
+
+        // 展开后晚到的 HyperIsland 透明/玻璃材质与背景必须由 120ms 收尾复检清理。
+        api.thirdPartyMaterialActive = true
+        expandedView.background = ColorDrawable(Color.MAGENTA)
+        ShadowLooper.idleMainLooper(150, TimeUnit.MILLISECONDS)
+
+        assertEquals(prepareAfterInit + 2, api.prepareCount)
+        assertFalse(api.thirdPartyMaterialActive)
+        assertSame(customBg, expandedView.background)
+        assertEquals(1, renderCount.get())
+    }
+
+    @Test
+    fun `expand with both visibility and skipped-background callbacks coalesces to one settle recheck`() {
+        applyInitialAndAwaitRender()
+        val customBg = expandedView.background
+        val prepareAfterInit = api.prepareCount
+
+        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
+        IslandExpandedMediaBackgroundController.onExpandedViewShown(expandedView)
+
+        ShadowLooper.idleMainLooper()
+        assertEquals("两条入口的首帧重申应合并为一次", prepareAfterInit + 1, api.prepareCount)
+
+        api.thirdPartyMaterialActive = true
+        expandedView.background = ColorDrawable(Color.DKGRAY)
+        ShadowLooper.idleMainLooper(150, TimeUnit.MILLISECONDS)
+
+        assertEquals("两条入口的 120ms 收尾复检应合并为一次", prepareAfterInit + 2, api.prepareCount)
+        assertFalse(api.thirdPartyMaterialActive)
+        assertSame(customBg, expandedView.background)
+        assertEquals(1, renderCount.get())
+    }
+
+    @Test
+    fun `rapid re-expand resets settle recheck timer instead of firing early or stacking`() {
+        applyInitialAndAwaitRender()
+        val customBg = expandedView.background
+        val prepareAfterInit = api.prepareCount
+
+        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
+        ShadowLooper.idleMainLooper()
+        assertEquals(prepareAfterInit + 1, api.prepareCount)
+
+        // 第一次展开后 80ms 再次展开，此时第一次的 120ms 收尾复检尚未触发。
+        ShadowLooper.idleMainLooper(80, TimeUnit.MILLISECONDS)
+        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
+        ShadowLooper.idleMainLooper()
+        assertEquals(prepareAfterInit + 2, api.prepareCount)
+
+        // 距第一次调度已满 120ms，但计时器已重置，不得提前执行收尾复检。
+        api.thirdPartyMaterialActive = true
+        expandedView.background = ColorDrawable(Color.GRAY)
+        ShadowLooper.idleMainLooper(40, TimeUnit.MILLISECONDS)
+        assertEquals(prepareAfterInit + 2, api.prepareCount)
+        assertTrue(api.thirdPartyMaterialActive)
+
+        // 距第二次展开满 120ms 后只执行一次收尾复检，不堆积多个回调。
+        ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+        assertEquals(prepareAfterInit + 3, api.prepareCount)
+        assertFalse(api.thirdPartyMaterialActive)
+        assertSame(customBg, expandedView.background)
+        assertEquals(1, renderCount.get())
+    }
+
+    @Test
+    fun `onExpandedViewHidden cancels settle recheck scheduled by skipped background update`() {
+        applyInitialAndAwaitRender()
+        val customBg = expandedView.background
+        val prepareAfterInit = api.prepareCount
+
+        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
+        expandedView.visibility = View.GONE
+        IslandExpandedMediaBackgroundController.onExpandedViewHidden(expandedView)
+
+        api.thirdPartyMaterialActive = true
+        expandedView.background = ColorDrawable(Color.DKGRAY)
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+
+        assertEquals(prepareAfterInit, api.prepareCount)
+        assertTrue(api.thirdPartyMaterialActive)
+        assertNotSame(customBg, expandedView.background)
+    }
+
+    @Test
+    fun `restore and releaseAll cancel settle recheck scheduled by skipped background update`() {
+        applyInitialAndAwaitRender()
+        val prepareAfterInit = api.prepareCount
+
+        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
+        prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE] =
+            RootConstants.ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE_DEFAULT
+        IslandExpandedMediaBackgroundController.apply(binder, api)
+        val nativeBgAfterRestore = ColorDrawable(Color.BLACK)
+        expandedView.background = nativeBgAfterRestore
+
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        assertEquals(1, api.restoreCount)
+        assertEquals(prepareAfterInit, api.prepareCount)
+        assertSame(nativeBgAfterRestore, expandedView.background)
+
+        prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE] =
+            RootConstants.ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE_LINEAR_GRADIENT
+        applyInitialAndAwaitRender()
+        val prepareAfterSecondInit = api.prepareCount
+        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
+        IslandExpandedMediaBackgroundController.releaseAll()
+        val nativeBgAfterRelease = ColorDrawable(Color.CYAN)
+        expandedView.background = nativeBgAfterRelease
+
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        assertEquals(2, api.restoreCount)
+        assertEquals(prepareAfterSecondInit, api.prepareCount)
+        assertSame(nativeBgAfterRelease, expandedView.background)
+    }
+
+    @Test
+    fun `skipped background update on untracked view has zero extra calls`() {
+        applyInitialAndAwaitRender()
+        val customBg = expandedView.background
+        val prepareAfterInit = api.prepareCount
+
+        val unrelatedView = View(activity)
+        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(unrelatedView)
+        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+
+        assertEquals(prepareAfterInit, api.prepareCount)
+        assertSame(customBg, expandedView.background)
+        assertEquals(1, renderCount.get())
+    }
+
     private class FakeBinder
 
     private inner class FakeBackgroundApi : IslandExpandedMediaBackgroundApi {

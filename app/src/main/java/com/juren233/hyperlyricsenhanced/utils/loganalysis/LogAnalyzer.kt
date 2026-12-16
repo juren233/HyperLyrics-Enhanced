@@ -456,10 +456,16 @@ internal object LogAnalyzer {
         val inactive = findings.any { it is LogFinding.ModuleInactive }
         val logsOk = env.logSource == ModuleLogSourceStatus.Ok
         val player = env.activePlayerPackage?.trim()?.takeIf(String::isNotEmpty)
+        val playbackDetectionAvailable = env.hasNotificationListenerAccess ||
+            env.logSource != ModuleLogSourceStatus.NoRoot
         val pluginSkip = when {
             // 模块没生效时插件根本不会被加载，「插件运行正常」无从谈起；这个原因排在「没在播放」前面。
             inactive -> LogCheckSkipReason.MODULE_INACTIVE
-            player == null -> LogCheckSkipReason.NOT_PLAYING
+            player == null -> if (playbackDetectionAvailable) {
+                LogCheckSkipReason.NOT_PLAYING
+            } else {
+                LogCheckSkipReason.PLAYBACK_DETECTION_UNAVAILABLE
+            }
             OfficialProviderCatalog.definitionForPackage(player)
                 ?.takeIf { OfficialProviderCatalog.shouldShowInDownloadList(it.id) } == null ->
                 LogCheckSkipReason.PLAYER_HAS_NO_PLUGIN
@@ -514,11 +520,24 @@ internal object LogAnalyzer {
                             else -> null
                         },
                     )
-                    LogCheck.NOTIFICATION -> result(
-                        check,
-                        findings.filterIsInstance<LogFinding.NotificationAccessMissing>(),
-                        LogCheckSkipReason.FEATURES_OFF.takeIf { !env.dynamicIslandEnabled && !env.aodFocusNotificationEnabled },
-                    )
+                    LogCheck.NOTIFICATION -> {
+                        val required = env.dynamicIslandEnabled || env.aodFocusNotificationEnabled
+                        when {
+                            required -> result(
+                                check,
+                                findings.filterIsInstance<LogFinding.NotificationAccessMissing>(),
+                                null,
+                            )
+                            env.hasNotificationListenerAccess -> result(check, emptyList(), null)
+                                .copy(optionalNotificationAccess = true)
+                            else -> LogCheckResult(
+                                check = check,
+                                status = LogCheckStatus.SKIPPED,
+                                skipReason = LogCheckSkipReason.NOTIFICATION_LISTENER_OPTIONAL,
+                                optionalNotificationAccess = true,
+                            )
+                        }
+                    }
                     LogCheck.LOGS -> result(
                         check,
                         findings.filter { it is LogFinding.LogsUnreadable || it is LogFinding.UnrecognizedProblems },

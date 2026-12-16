@@ -68,7 +68,10 @@ internal object LogAnalysisRunner {
                 if (!hasRoot) null else pidCache.getOrPut(process) { pidsOf(process) }
             },
             activePlayerPackage = runCatching {
-                LogExportEnvironmentCollector.resolveCurrentMusicPackage(context)
+                LogExportEnvironmentCollector.resolveCurrentMusicPackage(
+                    context,
+                    allowRootFallback = hasRoot,
+                )
             }.getOrNull(),
             installedPluginIds = plugins.filter { it.installed }.mapTo(hashSetOf()) { it.catalog.id },
             enabledPluginIds = plugins.filter { it.installed && it.enabled }.mapTo(hashSetOf()) { it.catalog.id },

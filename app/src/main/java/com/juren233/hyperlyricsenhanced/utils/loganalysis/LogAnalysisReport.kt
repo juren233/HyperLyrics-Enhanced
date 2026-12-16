@@ -19,8 +19,9 @@ internal enum class LogCheckSkipReason {
     SCOPE_UNKNOWN,
     LOGS_UNREADABLE,
     NOT_PLAYING,
+    PLAYBACK_DETECTION_UNAVAILABLE,
     PLAYER_HAS_NO_PLUGIN,
-    FEATURES_OFF,
+    NOTIFICATION_LISTENER_OPTIONAL,
     ANALYSIS_FAILED,
 }
 
@@ -29,6 +30,8 @@ internal data class LogCheckResult(
     val status: LogCheckStatus,
     val findings: List<LogFinding> = emptyList(),
     val skipReason: LogCheckSkipReason? = null,
+    /** 通知型灵动岛与息屏焦点通知都没开时，通知权限检查只是可选项。 */
+    val optionalNotificationAccess: Boolean = false,
 )
 
 /** 卡片头部的总体状态：决定大图标颜色和状态语。 */

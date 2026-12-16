@@ -341,6 +341,7 @@ class LogAnalyzerTest {
         val finding = LogAnalyzer.analyze(scan(afterRestart), env).single<LogFinding.NotificationAccessMissing>()
         assertTrue(finding.aodFocusNotification)
         assertFalse(finding.dynamicIsland)
+        assertEquals(LogFindingSeverity.WARNING, finding.severity)
         assertEquals(listOf<LogFixAction>(LogFixAction.OpenNotificationListenerSettings), finding.actions)
     }
 
@@ -571,6 +572,26 @@ class LogAnalyzerTest {
     fun report_pluginCheck_skipReasons() {
         val notPlaying = report(afterRestart, healthyEnv().copy(activePlayerPackage = null))
         assertEquals(LogCheckSkipReason.NOT_PLAYING, notPlaying[LogCheck.PLUGIN].skipReason)
+        // 有通知使用权或已有 Root（读到日志）都算确实检测过；只有两者都没有才是无条件检测。
+        val listenerOnly = report(
+            afterRestart,
+            healthyEnv().copy(
+                activePlayerPackage = null,
+                hasNotificationListenerAccess = true,
+                logSource = ModuleLogSourceStatus.NoRoot,
+            ),
+        )
+        assertEquals(LogCheckSkipReason.NOT_PLAYING, listenerOnly[LogCheck.PLUGIN].skipReason)
+        val unavailable = report(
+            afterRestart,
+            healthyEnv().copy(
+                activePlayerPackage = null,
+                hasNotificationListenerAccess = false,
+                logSource = ModuleLogSourceStatus.NoRoot,
+            ),
+        )
+        assertEquals(LogCheckSkipReason.PLAYBACK_DETECTION_UNAVAILABLE, unavailable[LogCheck.PLUGIN].skipReason)
+        assertEquals(LogCheckStatus.SKIPPED, unavailable[LogCheck.PLUGIN].status)
         val noPlugin = report(afterRestart, healthyEnv().copy(activePlayerPackage = "com.ss.android.ugc.aweme"))
         assertEquals(LogCheckSkipReason.PLAYER_HAS_NO_PLUGIN, noPlugin[LogCheck.PLUGIN].skipReason)
         val missing = report(afterRestart, healthyEnv().copy(installedPluginIds = setOf("netease"), enabledPluginIds = setOf("netease")))
@@ -578,15 +599,25 @@ class LogAnalyzerTest {
     }
 
     @Test
-    fun report_featuresOff_notificationSkipped() {
-        val env = healthyEnv().copy(
+    fun report_featuresOff_notificationOptionalStates() {
+        val disabledEnv = healthyEnv().copy(
             dynamicIslandEnabled = false,
             aodFocusNotificationEnabled = false,
             hasNotificationListenerAccess = false,
         )
-        val report = report(afterRestart, env)
-        assertEquals(LogCheckSkipReason.FEATURES_OFF, report[LogCheck.NOTIFICATION].skipReason)
-        assertEquals(LogAnalysisHealth.CLEAN, report.health)
+        val disabled = report(afterRestart, disabledEnv)
+        assertEquals(LogCheckStatus.SKIPPED, disabled.statusOf(LogCheck.NOTIFICATION))
+        assertEquals(LogCheckSkipReason.NOTIFICATION_LISTENER_OPTIONAL, disabled[LogCheck.NOTIFICATION].skipReason)
+        assertTrue(disabled[LogCheck.NOTIFICATION].optionalNotificationAccess)
+        assertEquals(LogAnalysisHealth.CLEAN, disabled.health)
+
+        val enabled = report(
+            afterRestart,
+            disabledEnv.copy(hasNotificationListenerAccess = true),
+        )
+        assertEquals(LogCheckStatus.PASS, enabled.statusOf(LogCheck.NOTIFICATION))
+        assertTrue(enabled[LogCheck.NOTIFICATION].optionalNotificationAccess)
+        assertEquals(LogAnalysisHealth.CLEAN, enabled.health)
     }
 
     @Test

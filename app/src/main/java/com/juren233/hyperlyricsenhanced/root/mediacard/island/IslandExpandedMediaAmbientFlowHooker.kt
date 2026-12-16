@@ -577,7 +577,14 @@ object IslandExpandedMediaAmbientFlowHooker {
             val result = chain.proceed()
             if (!SystemUiEnhancementGate.isEnabled()) return result
             if (chain.args.getOrNull(1) == true) {
-                (chain.thisObject as? ViewGroup)?.let(::restoreFakeTransitionTheme)
+                val host = chain.thisObject as? ViewGroup
+                if (BuildConfig.DEBUG && host != null && IslandExpandedMediaBackgroundController.isActive()) {
+                    HookLogger.d(
+                        TAG,
+                        "收起转展开恢复 Fake 背景: fakeView=@${System.identityHashCode(host)}"
+                    )
+                }
+                host?.let(::restoreFakeTransitionTheme)
             }
             return result
         }

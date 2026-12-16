@@ -14,11 +14,14 @@ import android.media.session.PlaybackState
 import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
 import com.juren233.hyperlyricsenhanced.BuildConfig
+import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleThreads
 import com.juren233.hyperlyricsenhanced.lyric.DynamicLyricData
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
 import com.juren233.hyperlyricsenhanced.service.LiveLyricService
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 internal data class LogExportMusicApp(
     val packageName: String,
@@ -74,21 +77,55 @@ internal object LogExportEnvironmentCollector {
         )
     }
 
-    internal fun resolveCurrentMusicPackage(context: Context): String? {
+    internal fun resolveCurrentMusicPackage(
+        context: Context,
+        allowRootFallback: Boolean = false,
+    ): String? {
         DynamicLyricData.currentState.targetPackageName
             .trim()
             .takeIf(String::isNotEmpty)
             ?.let { return it }
 
-        val manager = context.getSystemService(MediaSessionManager::class.java) ?: return null
-        val componentName = ComponentName(context, LiveLyricService::class.java)
-        val controllers = runCatching { manager.getActiveSessions(componentName) }
-            .getOrDefault(emptyList())
-        return controllers.firstOrNull {
-            it.playbackState?.state == PlaybackState.STATE_PLAYING
-        }?.packageName?.takeIf(String::isNotBlank)
-            ?: controllers.firstOrNull()?.packageName?.takeIf(String::isNotBlank)
+        val manager = context.getSystemService(MediaSessionManager::class.java)
+        if (manager != null) {
+            val componentName = ComponentName(context, LiveLyricService::class.java)
+            val controllers = runCatching { manager.getActiveSessions(componentName) }
+                .getOrDefault(emptyList())
+            val packageName = controllers.firstOrNull {
+                it.playbackState?.state == PlaybackState.STATE_PLAYING
+            }?.packageName?.takeIf(String::isNotBlank)
+                ?: controllers.firstOrNull()?.packageName?.takeIf(String::isNotBlank)
+            if (packageName != null) return packageName
+        }
+        if (!allowRootFallback) return null
+        return resolveCurrentMusicPackageViaRoot()
     }
+
+    private fun resolveCurrentMusicPackageViaRoot(): String? = runCatching {
+        val process = ProcessBuilder("su", "-c", "dumpsys media_session")
+            .redirectErrorStream(true)
+            .start()
+        val output = AtomicReference<String?>()
+        val readerThread = ModuleThreads.newThread("hle-dumpsys-media-session") {
+            output.set(
+                runCatching {
+                    process.inputStream.bufferedReader().use { it.readText() }
+                }.getOrNull(),
+            )
+        }.apply {
+            start()
+        }
+        try {
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                return null
+            }
+            readerThread.join(1_000L)
+            output.get()?.let(::parseActiveMediaSessionPackage)
+        } finally {
+            process.destroy()
+        }
+    }.getOrNull()
 
     private fun resolveMusicApp(
         packageManager: PackageManager,
@@ -137,6 +174,86 @@ internal object LogExportEnvironmentCollector {
             }.also { process.waitFor() }
         }.getOrNull()
     }
+}
+
+/**
+ * 从 `dumpsys media_session` 输出中解析正在播放的媒体会话包名。
+ * 只读取 `Sessions Stack` 区块，忽略前面的 `Global priority session`（如通话服务）。
+ * 仅采纳 active=true 的会话，优先级 PLAYING(3) > BUFFERING(6)/PAUSED(2)；
+ * STOPPED/NONE/null 等残留会话直接忽略。
+ */
+internal fun parseActiveMediaSessionPackage(dumpsysOutput: String): String? {
+    data class Session(
+        var packageName: String? = null,
+        var active: Boolean = false,
+        var stateCode: Int? = null,
+    )
+
+    val sessions = mutableListOf<Session>()
+    var current: Session? = null
+    var inSessionsStack = false
+    val stateRegex = Regex("""\bstate=([A-Z_]+)\((\d+)\)""")
+
+    fun finishCurrent() {
+        current?.takeIf { it.packageName != null }?.let(sessions::add)
+        current = null
+    }
+
+    for (rawLine in dumpsysOutput.lineSequence()) {
+        val trimmed = rawLine.trim()
+        if (!inSessionsStack) {
+            if (trimmed.startsWith("Sessions Stack")) inSessionsStack = true
+            continue
+        }
+        if (trimmed.isEmpty()) continue
+        val indent = rawLine.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) 0 else it }
+        if (
+            trimmed.startsWith("Audio playback") ||
+            trimmed.startsWith("Media session config")
+        ) {
+            break
+        }
+        if (indent <= 2 && !trimmed.startsWith("Sessions Stack")) {
+            finishCurrent()
+            inSessionsStack = false
+            continue
+        }
+        when {
+            trimmed.startsWith("package=") -> {
+                val packageName = trimmed.removePrefix("package=").trim()
+                if (current?.packageName != null) finishCurrent()
+                val session = current ?: Session().also { current = it }
+                session.packageName = packageName
+            }
+            trimmed.startsWith("active=") -> {
+                current?.active = trimmed.removePrefix("active=").trim().toBooleanStrictOrNull() ?: false
+            }
+            trimmed.startsWith("state=PlaybackState") -> {
+                current?.stateCode = stateRegex.find(trimmed)?.groupValues?.getOrNull(2)?.toIntOrNull()
+            }
+            trimmed == "state=null" -> {
+                current?.stateCode = null
+            }
+        }
+    }
+    finishCurrent()
+
+    var bestRank = Int.MAX_VALUE
+    var bestPackage: String? = null
+    sessions.forEach { session ->
+        val packageName = session.packageName?.trim()
+        if (!session.active || packageName.isNullOrEmpty() || packageName == "null") return@forEach
+        val rank = when (session.stateCode) {
+            PlaybackState.STATE_PLAYING -> 0
+            PlaybackState.STATE_BUFFERING, PlaybackState.STATE_PAUSED -> 1
+            else -> return@forEach
+        }
+        if (rank < bestRank) {
+            bestRank = rank
+            bestPackage = packageName
+        }
+    }
+    return bestPackage
 }
 
 internal fun selectInstallSourcePackage(

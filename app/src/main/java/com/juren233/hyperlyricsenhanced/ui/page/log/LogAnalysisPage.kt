@@ -1,6 +1,7 @@
 /* Copyright 2026 juren233 */
 package com.juren233.hyperlyricsenhanced.ui.page.log
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -31,7 +33,9 @@ import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.XposedLyricSettingPage
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalysisReport
+import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheck
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheckResult
+import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheckSkipReason
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogCheckStatus
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogFindingSeverity
 import top.yukonga.miuix.kmp.basic.Card
@@ -214,8 +218,22 @@ private fun DetailHeroCard(report: LogAnalysisReport?) {
 /** 检查项一览：一行一项，右侧写状态，不展开。 */
 @Composable
 private fun CheckLine(result: LogCheckResult, inset: Dp) {
+    val context = LocalContext.current
+    val notificationListenerOptional = result.check == LogCheck.NOTIFICATION &&
+        result.status == LogCheckStatus.SKIPPED &&
+        result.skipReason == LogCheckSkipReason.NOTIFICATION_LISTENER_OPTIONAL
+    val rowModifier = if (notificationListenerOptional) {
+        Modifier.fillMaxWidth().clickable(
+            role = Role.Button,
+            onClickLabel = stringResource(R.string.log_analysis_action_listener),
+        ) {
+            context.openNotificationListenerSettings()
+        }
+    } else {
+        Modifier.fillMaxWidth()
+    }
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = inset, vertical = 10.dp),
+        modifier = rowModifier.padding(horizontal = inset, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StatusGlyph(result.status, StatusGlyphDefaults.DefaultSize)
@@ -234,7 +252,7 @@ private fun CheckLine(result: LogCheckResult, inset: Dp) {
         }
         Spacer(Modifier.width(8.dp))
         Text(
-            text = statusShort(result.status),
+            text = statusShort(result),
             fontSize = 13.sp,
             color = if (result.status == LogCheckStatus.SKIPPED) MiuixTheme.colorScheme.onSurfaceVariantActions else toneOf(result.status),
         )
