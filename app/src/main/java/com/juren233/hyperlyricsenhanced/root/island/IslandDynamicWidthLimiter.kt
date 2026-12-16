@@ -46,6 +46,7 @@ internal object IslandDynamicWidthLimiter {
     }
 
     fun apply(native: Any?, candidate: Any?, params: Any?, pad: Boolean, helper: Any?): Any? {
+        if (!IslandWidthHooker.shouldCustomizeMaxWidth()) return candidate
         if (!isEnabled()) return candidate
         val content = calculatingContent ?: return candidate
         if (native == null || candidate == null || params == null || helper == null) return native

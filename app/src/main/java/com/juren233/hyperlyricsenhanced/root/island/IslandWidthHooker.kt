@@ -5,6 +5,7 @@ import android.view.ViewGroup
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.lyric.view.LyricHugMeasureWindow
 import com.juren233.hyperlyricsenhanced.root.HookEntry
+import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.island.IslandTextHookerSupport.TAG
 import com.juren233.hyperlyricsenhanced.root.island.IslandTextHookerSupport.findFieldValue
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
@@ -16,10 +17,25 @@ internal object IslandWidthHooker {
 
     /**
      * calculateBigIslandWidth 的歌词岛计算窗口标记。
-     * 仅在该窗口内降低系统最小岛宽下限，避免影响通知、充电等原生岛。
+     * 仅在该窗口内降低系统最小岛宽下限、启用全岛动态缩宽等，避免影响通知、充电等原生岛。
      */
     @Volatile
     var lyricWidthCalculationActive: Boolean = false
+
+    /**
+     * 岛宽上限改写（解除长度限制 / 动态上限）的作用域标记。
+     * 仅在当前为活跃歌词岛，或当前媒体岛在歌词包名短暂为空期间仍保留可见注入歌词视图时开启，
+     * 防止波及充电、计时器、通知或未注入歌词的媒体岛。
+     */
+    @Volatile
+    var widthLimitCalculationActive: Boolean = false
+
+    internal fun shouldCustomizeMaxWidth(): Boolean =
+        lyricWidthCalculationActive || widthLimitCalculationActive
+
+    internal fun shouldPreserveInjectedWidthWindow(contentView: ViewGroup): Boolean =
+        LyriconDataBridge.currentLyricPackageName.isNullOrEmpty() &&
+            IslandLyricTextInjector.hasVisibleInjectedContent(contentView)
 
     /**
      * 当前进程是否存在平板岛宽路径（`DynamicIslandContentViewPadHelper` 安装成功）。
@@ -36,19 +52,32 @@ internal object IslandWidthHooker {
             var hookedContentView: ViewGroup? = null
             var previousIslandWidth = -1
             var lyricIslandCalculation = false
+            val previousLyricActive = lyricWidthCalculationActive
+            val previousWidthLimitActive = widthLimitCalculationActive
+            val previousCalculatingContent = IslandDynamicWidthLimiter.calculatingContent
+            val previousReportIntrinsicWidth = LyricHugMeasureWindow.reportIntrinsicWidth
+            // 先清空本帧窗口状态，避免重入计算时非歌词岛继承外层歌词岛标记。
+            lyricWidthCalculationActive = false
+            widthLimitCalculationActive = false
+            IslandDynamicWidthLimiter.calculatingContent = null
             runCatching {
                 if (!IslandProbeUtils.isHyperIslandEnabled()) return@runCatching
                 val contentView = chain.thisObject as? ViewGroup ?: return@runCatching
                 hookedContentView = contentView
                 // 旋转后原生必然重算岛宽：先更新方向，本次注入即按「横屏状态」的模式。
                 IslandOrientationState.observe(contentView)
-                // 所有宽度计算路径（含系统自发调用、非歌词态）都必须提供内容视图，
-                // 否则动态上限在窗口外会直接放行未截断结果，出现超长岛。
-                IslandDynamicWidthLimiter.calculatingContent = contentView
                 previousIslandWidth = IslandPadContentAnchor.currentIslandWidth(contentView)
                 val currentData = IslandProbeUtils.getCurrentIslandData(contentView)
                 val mediaInfo = IslandProbeUtils.extractMediaIslandInfo(currentData) ?: return@runCatching
-                if (!IslandTextHookerSupport.isCurrentLyricIsland(mediaInfo)) return@runCatching
+                if (!IslandTextHookerSupport.isCurrentLyricIsland(mediaInfo)) {
+                    // 仅当媒体岛在歌词包名短暂为空的过渡期内仍保留可见注入歌词时继续约束宽度，
+                    // 其他非歌词媒体岛以及充电、通知等非媒体原生岛全部原样放行。
+                    if (shouldPreserveInjectedWidthWindow(contentView)) {
+                        widthLimitCalculationActive = true
+                        IslandDynamicWidthLimiter.calculatingContent = contentView
+                    }
+                    return@runCatching
+                }
                 lyricIslandCalculation = true
                 if (!IslandTextHookerSupport.shouldRenderInjectedIsland()) {
                     IslandTextHookerSupport.clearInjectedIsland(contentView, suppressRelayout = true)
@@ -80,6 +109,8 @@ internal object IslandWidthHooker {
                         IslandViewHelper.forceLayoutIslandAreasIfDynamicWidth(contentView, force = gapChanged)
                     }
                 }
+                IslandDynamicWidthLimiter.calculatingContent = contentView
+                widthLimitCalculationActive = true
                 lyricWidthCalculationActive = true
                 if (BuildConfig.DEBUG) {
                     runCatching { IslandOverlapDiagnostics.beforeWidthCalculation(contentView) }
@@ -94,13 +125,15 @@ internal object IslandWidthHooker {
             HookLogger.e(TAG, "计算大岛宽度前准备歌词视图失败", e)
             }
 
+            val widthCustomized = shouldCustomizeMaxWidth()
             val result = try {
-                LyricHugMeasureWindow.reportIntrinsicWidth = true
+                LyricHugMeasureWindow.reportIntrinsicWidth = lyricWidthCalculationActive
                 traceIslandPerformance("HLE.width.nativeCalculate") { chain.proceed() }
             } finally {
-                LyricHugMeasureWindow.reportIntrinsicWidth = false
-                lyricWidthCalculationActive = false
-                IslandDynamicWidthLimiter.calculatingContent = null
+                LyricHugMeasureWindow.reportIntrinsicWidth = previousReportIntrinsicWidth
+                lyricWidthCalculationActive = previousLyricActive
+                widthLimitCalculationActive = previousWidthLimitActive
+                IslandDynamicWidthLimiter.calculatingContent = previousCalculatingContent
             }
             // 岛宽本身发生实际变化时，状态栏会围绕动画中的岛宽重新排布；记录过渡窗口，
             // 让动态上限不再把这些自激布局变化当作新的状态栏内容去触发第 N 次刷新。
@@ -135,7 +168,9 @@ internal object IslandWidthHooker {
                     "nativeWidth=${(result as? Number)?.toInt() ?: -1}",
                 )
             }
-            hookedContentView?.let { scheduleLayoutDump(it) }
+            if (widthCustomized) {
+                hookedContentView?.let { scheduleLayoutDump(it) }
+            }
             return result
         }
 
@@ -261,6 +296,7 @@ internal object IslandWidthHooker {
         override fun intercept(chain: Chain): Any? {
             if (SystemUiHookLifetime.retired) return chain.proceed()
             val result = chain.proceed()
+            if (!shouldCustomizeMaxWidth()) return result
             val candidate = runCatching {
                 if (!IslandViewHelper.isUnlockIslandLengthEnabled()) {
                     if (lastLoggedState != 0) {
@@ -341,6 +377,7 @@ internal object IslandWidthHooker {
         override fun intercept(chain: Chain): Any? {
             if (SystemUiHookLifetime.retired) return chain.proceed()
             val result = chain.proceed()
+            if (!shouldCustomizeMaxWidth()) return result
             val candidate = runCatching {
                 if (!IslandViewHelper.isUnlockIslandLengthEnabled()) {
                     if (lastLoggedState != 0) {
