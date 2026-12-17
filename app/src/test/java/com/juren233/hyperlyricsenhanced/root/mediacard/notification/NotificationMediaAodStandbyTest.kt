@@ -866,7 +866,7 @@ class NotificationMediaAodStandbyTest {
             rootContainer.layout(0, 0, 1200, 2670)
 
             val density = activity.resources.displayMetrics.density
-            val coverCard = standby.coverImageView.parent as View
+            val coverCard = standby.coverCard
             val rightPanel = standby.rightPanel
             assertEquals("摄像头左右对称整宽应为 140px", 140, coverCard.left)
             assertEquals("封面上边距应等于摄像头区域整宽", 140, coverCard.top)
@@ -1677,7 +1677,7 @@ class NotificationMediaAodStandbyTest {
             val survivors = (0 until 6).map { standby.lyricsColumn.getChildAt(it) }
             val visualsBefore = survivors.map { visualTop(standby, it) }
 
-            val preview = preparedLine("下一首：Song-Artist", preview = true)
+            val preview = preparedLine("下一首：Song - Artist", preview = true)
             bindManual(standby, base + preview, activeIndex = 3)
             assertEquals(7, standby.lyricsColumn.childCount)
             survivors.forEachIndexed { i, v -> assertSame(v, standby.lyricsColumn.getChildAt(i)) }
@@ -2458,7 +2458,7 @@ class NotificationMediaAodStandbyTest {
 
             standby.animateEnter(anchor = anchor)
             assertTrue("入场变形期间流光背景必须冻结以防 CPU 模糊掉帧", standby.flowBackground.isMorphFrozenForTest)
-            assertEquals(View.LAYER_TYPE_HARDWARE, standby.coverCard.layerType)
+            assertEquals("coverCard 禁止挂 LAYER_TYPE_HARDWARE 以免压制渐进模糊 RenderEffect", View.LAYER_TYPE_NONE, standby.coverCard.layerType)
             assertEquals(View.LAYER_TYPE_HARDWARE, standby.lyricsViewport.layerType)
 
             idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
@@ -2468,7 +2468,7 @@ class NotificationMediaAodStandbyTest {
 
             NotificationMediaAodLyricHooker.dismissStandbyOverlay(state, animate = true, anchor = anchor)
             assertTrue("退场变形期间流光背景必须冻结", standby.flowBackground.isMorphFrozenForTest)
-            assertEquals(View.LAYER_TYPE_HARDWARE, standby.coverCard.layerType)
+            assertEquals("退场变形期间 coverCard 同样禁止挂 LAYER_TYPE_HARDWARE", View.LAYER_TYPE_NONE, standby.coverCard.layerType)
             assertEquals(View.LAYER_TYPE_HARDWARE, standby.lyricsViewport.layerType)
 
             idle(StandbyAodPolicy.EXIT_DURATION_MS + 200L)
@@ -4882,7 +4882,7 @@ class NotificationMediaAodStandbyTest {
                 context = activity,
                 packageName = pkg,
             )
-            assertEquals("下一首：淘汰 (國)-陈奕迅", finalEarlyContent.next)
+            assertEquals("下一首：淘汰 (國) - 陈奕迅", finalEarlyContent.next)
 
             // 3. 唱完最后一句进入末尾空白与间奏尾奏区间（186_000ms），依旧保持显示下一首。
             LyriconDataBridge.updatePosition(186_000L)
@@ -4892,7 +4892,7 @@ class NotificationMediaAodStandbyTest {
                 context = activity,
                 packageName = pkg,
             )
-            assertEquals("下一首：淘汰 (國)-陈奕迅", outroContent.next)
+            assertEquals("下一首：淘汰 (國) - 陈奕迅", outroContent.next)
         } finally {
             LyriconDataBridge.configureEarlyNextLinePreview(0, 0)
             shadowOf(manager).clearControllers()
@@ -4966,7 +4966,7 @@ class NotificationMediaAodStandbyTest {
             assertEquals(0, activeIdx)
             assertEquals(3, lyricLines.size)
             assertTrue(lyricLines.last().isNextSongPreview)
-            assertEquals("下一首：Next B-Artist B", lyricLines.last().content.next)
+            assertEquals("下一首：Next B - Artist B", lyricLines.last().content.next)
 
             // 2. 纯音乐隐藏占位歌词：wording duration=-1L 必须回退 mediaInfo.duration(100_000L)，按 15s 窗口控制显隐。
             LyriconDataBridge.updateSong(
@@ -5000,7 +5000,7 @@ class NotificationMediaAodStandbyTest {
             )
             assertEquals(1, insideWindow.size)
             assertTrue(insideWindow.single().isNextSongPreview)
-            assertEquals("下一首：Next B-Artist B", insideWindow.single().content.next)
+            assertEquals("下一首：Next B - Artist B", insideWindow.single().content.next)
         } finally {
             shadowOf(manager).clearControllers()
             session.release()
@@ -5239,8 +5239,44 @@ class NotificationMediaAodStandbyTest {
         assertTrue(standby.isMorphBlurAppliedForTest)
         assertTrue(standby.isHeroBlurAppliedForTest)
         assertTrue(standby.lastAppliedNotificationBlurPxForTest > 0f)
-        assertTrue(standby.root.morphFrame.scaleX < 1f)
+        assertSame(standby.root.landscapeCanvas, standby.flowBackground.parent)
+        assertSame(standby.root.landscapeCanvas, standby.contentUnderlayLayer.parent)
+        assertEquals(1f, standby.root.morphFrame.scaleX, 0.001f)
+        assertEquals(1f, standby.root.morphFrame.scaleY, 0.001f)
+        assertEquals(1f, standby.flowBackground.scaleX, 0.001f)
+        assertEquals(1f, standby.flowBackground.scaleY, 0.001f)
+        assertEquals(
+            StandbyNotificationPolicy.UNDERLAY_MIN_SCALE,
+            standby.contentUnderlayLayer.scaleX,
+            0.001f,
+        )
+        assertEquals(
+            StandbyNotificationPolicy.UNDERLAY_MIN_SCALE,
+            standby.contentUnderlayLayer.scaleY,
+            0.001f,
+        )
+        assertTrue(standby.contentUnderlayLayer.scaleX < 1f)
+        assertEquals(
+            StandbyNotificationPolicy.UNDERLAY_MIN_SCALE,
+            standby.root.heroCoverLayer.scaleX,
+            0.001f,
+        )
+        assertEquals(
+            StandbyNotificationPolicy.UNDERLAY_MIN_SCALE,
+            standby.root.heroCoverLayer.scaleY,
+            0.001f,
+        )
         assertTrue(standby.root.heroCoverLayer.scaleX < 1f)
+        assertEquals(
+            standby.root.landscapeCanvas.width / 2f,
+            standby.contentUnderlayLayer.pivotX,
+            0.5f,
+        )
+        assertEquals(
+            standby.root.landscapeCanvas.height / 2f,
+            standby.contentUnderlayLayer.pivotY,
+            0.5f,
+        )
         assertEquals(
             StandbyNotificationPolicy.STAGE_ONE_SCRIM_ALPHA,
             standby.root.notificationLayer.scrimView.alpha,
@@ -5265,7 +5301,11 @@ class NotificationMediaAodStandbyTest {
         assertFalse(canvas.isStageTwoContentBlurAppliedForTest)
         assertEquals(0f, standby.lastAppliedNotificationBlurPxForTest, 0.001f)
         assertEquals(1f, standby.root.morphFrame.scaleX, 0.001f)
+        assertEquals(1f, standby.root.morphFrame.scaleY, 0.001f)
+        assertEquals(1f, standby.contentUnderlayLayer.scaleX, 0.001f)
+        assertEquals(1f, standby.contentUnderlayLayer.scaleY, 0.001f)
         assertEquals(1f, standby.root.heroCoverLayer.scaleX, 0.001f)
+        assertEquals(1f, standby.root.heroCoverLayer.scaleY, 0.001f)
         assertFalse(standby.flowBackground.isNotificationFrozenForTest)
     }
 
@@ -5348,11 +5388,14 @@ class NotificationMediaAodStandbyTest {
             locale = java.util.Locale.SIMPLIFIED_CHINESE,
         )
 
-        // 1. animateExit 立即同步中断并清理模糊与冻结态。
+        // 1. animateExit 立即同步中断并清理模糊、景深缩放与冻结态。
         val (standbyExit, _) = bindShownStandbyForNotificationTest()
         standbyExit.showNotification(payload, mainIcon = ColorDrawable(Color.CYAN), badgeIcon = null)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyNotificationPolicy.ENTER_DURATION_MS + 100L))
         assertTrue(standbyExit.isMorphBlurAppliedForTest)
+        assertEquals(1f, standbyExit.root.morphFrame.scaleX, 0.001f)
+        assertEquals(StandbyNotificationPolicy.UNDERLAY_MIN_SCALE, standbyExit.contentUnderlayLayer.scaleX, 0.001f)
+        assertEquals(StandbyNotificationPolicy.UNDERLAY_MIN_SCALE, standbyExit.root.heroCoverLayer.scaleX, 0.001f)
         val exitCanvas = standbyExit.root.notificationLayer.notificationCanvas
         standbyExit.animateExit(onFinished = {})
         assertFalse(standbyExit.isNotificationActiveForTest)
@@ -5363,14 +5406,21 @@ class NotificationMediaAodStandbyTest {
         assertFalse(exitCanvas.isStageOneTextBlurAppliedForTest)
         assertFalse(exitCanvas.isStageTwoContentBlurAppliedForTest)
         assertFalse(standbyExit.flowBackground.isNotificationFrozenForTest)
+        assertEquals(1f, standbyExit.contentUnderlayLayer.scaleX, 0.001f)
+        assertEquals(1f, standbyExit.contentUnderlayLayer.scaleY, 0.001f)
+        assertEquals(1f, standbyExit.root.heroCoverLayer.scaleX, 0.001f)
+        assertEquals(1f, standbyExit.root.heroCoverLayer.scaleY, 0.001f)
         NotificationMediaAodLyricHooker.releaseAll()
 
-        // 2. release() 立即清理（含前景退场移焦）。
+        // 2. release() 立即清理（含前景退场移焦与景深缩放）。
         val (standbyRelease, _) = bindShownStandbyForNotificationTest()
         standbyRelease.showNotification(payload, mainIcon = ColorDrawable(Color.CYAN), badgeIcon = null)
         val releaseTimeline = StandbyNotificationPolicy.buildTimeline(supportsStageTwo = true)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(releaseTimeline.exitStartMs + 260L))
         assertTrue(standbyRelease.isMorphBlurAppliedForTest)
+        assertEquals(1f, standbyRelease.root.morphFrame.scaleX, 0.001f)
+        assertTrue(standbyRelease.contentUnderlayLayer.scaleX < 1f)
+        assertTrue(standbyRelease.root.heroCoverLayer.scaleX < 1f)
         val releaseCanvas = standbyRelease.root.notificationLayer.notificationCanvas
         assertTrue(releaseCanvas.isIconBlurAppliedForTest)
         assertTrue(releaseCanvas.isStageTwoContentBlurAppliedForTest)
@@ -5382,13 +5432,21 @@ class NotificationMediaAodStandbyTest {
         assertFalse(releaseCanvas.isStageOneTextBlurAppliedForTest)
         assertFalse(releaseCanvas.isStageTwoContentBlurAppliedForTest)
         assertFalse(standbyRelease.flowBackground.isNotificationFrozenForTest)
+        assertEquals(1f, standbyRelease.root.morphFrame.scaleX, 0.001f)
+        assertEquals(1f, standbyRelease.contentUnderlayLayer.scaleX, 0.001f)
+        assertEquals(1f, standbyRelease.contentUnderlayLayer.scaleY, 0.001f)
+        assertEquals(1f, standbyRelease.root.heroCoverLayer.scaleX, 0.001f)
+        assertEquals(1f, standbyRelease.root.heroCoverLayer.scaleY, 0.001f)
         NotificationMediaAodLyricHooker.releaseAll()
 
-        // 3. 指纹直进解锁立即硬撤除并清零通知覆盖层。
+        // 3. 指纹直进解锁立即硬撤除并清零通知覆盖层与景深缩放。
         val (standbyUnlock, _) = bindShownStandbyForNotificationTest()
         standbyUnlock.showNotification(payload, mainIcon = ColorDrawable(Color.CYAN), badgeIcon = null)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyNotificationPolicy.ENTER_DURATION_MS + 100L))
         assertTrue(standbyUnlock.isNotificationActiveForTest)
+        assertEquals(1f, standbyUnlock.root.morphFrame.scaleX, 0.001f)
+        assertEquals(StandbyNotificationPolicy.UNDERLAY_MIN_SCALE, standbyUnlock.contentUnderlayLayer.scaleX, 0.001f)
+        assertEquals(StandbyNotificationPolicy.UNDERLAY_MIN_SCALE, standbyUnlock.root.heroCoverLayer.scaleX, 0.001f)
         val unlockCanvas = standbyUnlock.root.notificationLayer.notificationCanvas
         NotificationMediaAodLyricHooker.onDirectUnlockDetected("biometric")
         shadowOf(Looper.getMainLooper()).idle()
@@ -5398,6 +5456,30 @@ class NotificationMediaAodStandbyTest {
         assertFalse(unlockCanvas.isIconBlurAppliedForTest)
         assertFalse(unlockCanvas.isStageOneTextBlurAppliedForTest)
         assertFalse(unlockCanvas.isStageTwoContentBlurAppliedForTest)
+        assertEquals(1f, standbyUnlock.root.morphFrame.scaleX, 0.001f)
+        assertEquals(1f, standbyUnlock.contentUnderlayLayer.scaleX, 0.001f)
+        assertEquals(1f, standbyUnlock.contentUnderlayLayer.scaleY, 0.001f)
+        assertEquals(1f, standbyUnlock.root.heroCoverLayer.scaleX, 0.001f)
+        assertEquals(1f, standbyUnlock.root.heroCoverLayer.scaleY, 0.001f)
+
+        // 4. cancelNotification() 同步中断并归位全部景深缩放与模糊。
+        val (standbyCancel, _) = bindShownStandbyForNotificationTest()
+        standbyCancel.showNotification(payload, mainIcon = ColorDrawable(Color.CYAN), badgeIcon = null)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyNotificationPolicy.ENTER_DURATION_MS + 100L))
+        assertEquals(1f, standbyCancel.root.morphFrame.scaleX, 0.001f)
+        assertEquals(StandbyNotificationPolicy.UNDERLAY_MIN_SCALE, standbyCancel.contentUnderlayLayer.scaleX, 0.001f)
+        assertEquals(StandbyNotificationPolicy.UNDERLAY_MIN_SCALE, standbyCancel.root.heroCoverLayer.scaleX, 0.001f)
+        standbyCancel.cancelNotification()
+        assertFalse(standbyCancel.isNotificationActiveForTest)
+        assertFalse(standbyCancel.isMorphBlurAppliedForTest)
+        assertFalse(standbyCancel.isHeroBlurAppliedForTest)
+        assertEquals(0f, standbyCancel.lastAppliedNotificationBlurPxForTest, 0.001f)
+        assertEquals(1f, standbyCancel.root.morphFrame.scaleX, 0.001f)
+        assertEquals(1f, standbyCancel.contentUnderlayLayer.scaleX, 0.001f)
+        assertEquals(1f, standbyCancel.contentUnderlayLayer.scaleY, 0.001f)
+        assertEquals(1f, standbyCancel.root.heroCoverLayer.scaleX, 0.001f)
+        assertEquals(1f, standbyCancel.root.heroCoverLayer.scaleY, 0.001f)
+        NotificationMediaAodLyricHooker.releaseAll()
     }
 
     @Test
@@ -5520,5 +5602,818 @@ class NotificationMediaAodStandbyTest {
         assertEquals("postNotification", fallback!!.name)
         assertEquals(NotificationListenerService.Ranking::class.java, fallback.parameterTypes[0])
         assertEquals(StatusBarNotification::class.java, fallback.parameterTypes[1])
+    }
+
+    @Test
+    fun `standby full-height fade style activates by mode and cached animated cover and lays out flush square`() {
+        val appleProvider = com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
+            .OFFICIAL_PROVIDER_PACKAGE_PREFIX + "applemusic"
+        val applePkg = com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
+            .APPLE_MUSIC_PACKAGE_NAME
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "anim-song-1",
+                    name = "Animated Song",
+                    artist = "Artist",
+                    lyrics = listOf(RichLyricLine(begin = 0L, end = 10_000L, text = "Line 1")),
+                ),
+            )
+            com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.clearPlayers(setOf(applePkg))
+
+            fun bindWithMode(mode: Int, playing: Boolean = true) {
+                val style = lockScreenAodTextStyle(prefs).copy(
+                    lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+                    standbyAnimatedCoverMode = mode,
+                )
+                val timeline = LyriconDataBridge.timelineSnapshot()
+                standby.bind(
+                    title = "Animated Song",
+                    artist = "Artist",
+                    packageName = applePkg,
+                    artworkIcon = null,
+                    fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                    timeline = timeline,
+                    preparedLines = emptyList(),
+                    activeIndex = -1,
+                    style = style,
+                    simplifyTraditional = false,
+                    removeCjkSpaces = false,
+                    playing = playing,
+                    aodActive = true,
+                    mainTypeface = null,
+                    secondaryTypeface = null,
+                )
+                rootContainer.measure(
+                    View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+                )
+                rootContainer.layout(0, 0, 1080, 2400)
+            }
+
+            // Mode ON without animated cover -> classic rounded square
+            bindWithMode(RootConstants.AOD_STANDBY_ANIMATED_COVER_ON)
+            assertFalse(standby.isFullHeightCoverActiveForTest)
+            assertEquals(0f, standby.coverFadeFractionForTest, 0.001f)
+            assertEquals(0f, standby.fullHeightCoverFractionForTest, 0.001f)
+            val standardCardHeight = standby.coverCard.height
+
+            // Mode ALWAYS without animated cover -> smoothly transitions over FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS
+            bindWithMode(RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS)
+            assertTrue(standby.isFullHeightCoverActiveForTest)
+            assertTrue(standby.isFullHeightStyleAnimatingForTest)
+
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS / 3L),
+            )
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            val midFraction = standby.fullHeightCoverFractionForTest
+            assertTrue("过渡中进度应在 (0, 1) 之间: $midFraction", midFraction > 0.05f && midFraction < 0.99f)
+            assertTrue(
+                "过渡中封面尺寸应连续增大 (${standby.coverCard.height} vs $standardCardHeight..1080)",
+                standby.coverCard.height > standardCardHeight && standby.coverCard.height < 1080,
+            )
+
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS + 300L),
+            )
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            assertEquals(1f, standby.fullHeightCoverFractionForTest, 0.001f)
+            assertEquals(1f, standby.coverFadeFractionForTest, 0.001f)
+            assertEquals(0, standby.coverCard.left)
+            assertEquals(0, standby.coverCard.top)
+            assertEquals(1080, standby.coverCard.height)
+            val expectedSquareMetrics = StandbyAodPolicy.resolveLayoutMetrics(
+                canvasWidth = 2400f,
+                canvasHeight = 1080f,
+                cutoutLeft = standby.root.landscapeCutoutInsets.left.toFloat(),
+                cutoutRight = standby.root.landscapeCutoutInsets.right.toFloat(),
+                density = activity.resources.displayMetrics.density,
+                fullHeightCover = true,
+                coverAspectRatio = 1f,
+            )
+            assertEquals(kotlin.math.round(expectedSquareMetrics.coverWidth).toInt(), standby.coverCard.width)
+            assertEquals(kotlin.math.round(expectedSquareMetrics.coverCoreLeftOffset).toInt(), standby.staticCoverContainer.left)
+            assertEquals(kotlin.math.round(expectedSquareMetrics.coverCoreWidth).toInt(), standby.staticCoverContainer.width)
+            assertTrue(standby.staticCoverContainer.left > 0)
+            assertEquals(0f, standby.coverCard.elevation, 0.001f)
+            assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
+            val fadeCard = standby.coverCard as StandbyCoverFadeFrameLayout
+            assertTrue(
+                "硬件渐进模糊 RenderEffect 应成功挂载",
+                standby.isProgressiveRenderEffectAttachedForTest,
+            )
+            assertFalse(
+                "硬件加速路径挂载 RenderEffect 后禁止再走 software saveLayer+DST_IN，防止 alpha²",
+                fadeCard.shouldDrawSoftwareFadeMask(isHardwareAccelerated = true),
+            )
+
+            // Back to OFF -> smooth return to rounded square
+            bindWithMode(RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF)
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS + 300L),
+            )
+            assertFalse(standby.isFullHeightCoverActiveForTest)
+            assertEquals(0f, standby.fullHeightCoverFractionForTest, 0.001f)
+            assertFalse(standby.isProgressiveRenderEffectAttachedForTest)
+
+            // Mode ON with animated cover cached -> smooth full-height + TextureView stays alpha=1f below staticCoverContainer
+            val frame = com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
+                .decodeAnimatedArtwork(
+                    com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
+                        .encodeAnimatedArtwork(
+                            currentId = "anim-song-1",
+                            currentTitle = "Animated Song",
+                            currentArtist = "Artist",
+                            albumId = "alb-1",
+                            videoUrl = "https://127.0.0.1/mock.m3u8",
+                            aspectRatio = 1f,
+                        ),
+                )!!
+            com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.accept(
+                providerPackageName = appleProvider,
+                playerPackageName = applePkg,
+                frame = frame,
+            )
+            bindWithMode(RootConstants.AOD_STANDBY_ANIMATED_COVER_ON)
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS + 300L),
+            )
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            assertTrue(standby.isFullHeightCoverActiveForTest)
+            assertEquals(1f, standby.coverFadeFractionForTest, 0.001f)
+            assertEquals(View.VISIBLE, standby.textureViewVisibilityForTest)
+            assertEquals(kotlin.math.round(expectedSquareMetrics.coverCoreLeftOffset).toInt(), standby.coverTextureView?.left)
+            assertEquals(kotlin.math.round(expectedSquareMetrics.coverCoreWidth).toInt(), standby.coverTextureView?.width)
+            assertEquals(1f, standby.coverTextureView?.alpha ?: -1f, 0.001f)
+            assertEquals(1f, standby.staticCoverAlphaForTest, 0.001f)
+
+            // Verify TextureView sits below staticCoverContainer in coverCard child Z-order
+            val cardGroup = standby.coverCard as android.view.ViewGroup
+            val texIndex = cardGroup.indexOfChild(standby.coverTextureView)
+            val staticIndex = cardGroup.indexOfChild(standby.staticCoverContainer)
+            assertTrue("TextureView ($texIndex) 应位于 staticCoverContainer ($staticIndex) 下方", texIndex in 0 until staticIndex)
+
+            // 切换为 3:4 竖屏动态封面：总宽度与右栏位置完全不变，仅核心画面区（staticCoverContainer & TextureView）收至 0.86H
+            val widthBeforeTall = standby.coverCard.width
+            val rightPanelLeftBeforeTall = standby.rightPanel.left
+            val tallFrame = com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
+                .decodeAnimatedArtwork(
+                    com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
+                        .encodeAnimatedArtwork(
+                            currentId = "anim-song-1",
+                            currentTitle = "Animated Song",
+                            currentArtist = "Artist",
+                            albumId = "alb-1-tall",
+                            videoUrl = "https://127.0.0.1/mock_tall.m3u8",
+                            aspectRatio = 0.75f,
+                        ),
+                )!!
+            com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.accept(
+                providerPackageName = appleProvider,
+                playerPackageName = applePkg,
+                frame = tallFrame,
+            )
+            bindWithMode(RootConstants.AOD_STANDBY_ANIMATED_COVER_ON)
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS + 300L),
+            )
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            val expectedTallCore = kotlin.math.round(1080f * StandbyAodPolicy.FULL_HEIGHT_TALL_CORE_WIDTH_HEIGHT_RATIO).toInt()
+            assertEquals(widthBeforeTall, standby.coverCard.width)
+            assertEquals(rightPanelLeftBeforeTall, standby.rightPanel.left)
+            assertEquals(expectedTallCore, standby.staticCoverContainer.width)
+            assertEquals(expectedTallCore, standby.coverTextureView?.width)
+
+            // Pause & exit leave no leaked state or active exit crash
+            bindWithMode(RootConstants.AOD_STANDBY_ANIMATED_COVER_ON, playing = false)
+            assertTrue(standby.isFullHeightCoverActiveForTest)
+        } finally {
+            com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.clearPlayers(setOf(applePkg))
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `animated cover player keeps textureView opaque on start and retries fetch after stopAndResetSurfaceState`() {
+        val textureView = android.view.TextureView(activity)
+        val staticContainer = FrameLayout(activity)
+        val player = StandbyAnimatedCoverPlayer(
+            context = activity,
+            textureView = textureView,
+            staticCoverContainer = staticContainer,
+        )
+        try {
+            val art = com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtwork(
+                currentId = "song-retry",
+                currentTitle = "Retry Song",
+                currentArtist = "Artist",
+                albumId = "alb-retry",
+                videoUrl = "https://127.0.0.1:1/never-reachable.m3u8",
+                previewImageUrl = "",
+                aspectRatio = 1f,
+            )
+            player.update(art, playbackActive = true, targetSidePx = 720)
+            assertEquals(View.VISIBLE, textureView.visibility)
+            assertEquals(1f, textureView.alpha, 0.001f)
+            assertEquals(1f, staticContainer.alpha, 0.001f)
+            assertTrue("首次拉流请求应已发起", player.hasActiveRequestForTest)
+
+            // 模拟 StandBy 隐藏 / 视图 detach 取消在途请求
+            player.stopAndResetSurfaceState()
+            assertEquals(View.GONE, textureView.visibility)
+            assertEquals(1f, staticContainer.alpha, 0.001f)
+            assertFalse(player.hasActiveRequestForTest)
+            assertFalse(player.hasActiveSourceForTest)
+
+            // 同曲目重新进入活跃播放，必须重新触发拉流（不再因 !urlChanged 永久卡死）
+            player.update(art, playbackActive = true, targetSidePx = 720)
+            assertEquals(View.VISIBLE, textureView.visibility)
+            assertEquals(1f, textureView.alpha, 0.001f)
+            assertTrue("取消后同曲目重新 update 必须重启拉流请求", player.hasActiveRequestForTest)
+        } finally {
+            player.release()
+        }
+    }
+
+    @Test
+    fun `animated cover player uses MediaDataSource falls back to RemoteUrl on sync prepareAsync failure and locks failedTrackUrl`() {
+        val textureView = android.view.TextureView(activity)
+        val staticContainer = FrameLayout(activity)
+        val videoUrl = "https://127.0.0.1/selinux-repro.m3u8"
+        val seeded = StandbyAnimatedCoverRepository.seedCachedFileForTest(
+            context = activity,
+            videoUrl = videoUrl,
+            targetSidePx = 720,
+            payload = ByteArray(1024) { 0x5A },
+        )
+        assertNotNull(seeded)
+
+        var dataSourceBindings = 0
+        var urlBindings = 0
+        var prepareCalls = 0
+        var dsBeforeSurface = false
+        val player = StandbyAnimatedCoverPlayer(
+            context = activity,
+            textureView = textureView,
+            staticCoverContainer = staticContainer,
+            playerFactory = {
+                object : StandbyVideoPlayerHandle {
+                    private var boundDataSource = false
+                    override val videoWidth: Int = 720
+                    override val videoHeight: Int = 720
+                    override val isPlaying: Boolean = false
+
+                    override fun setDataSource(dataSource: android.media.MediaDataSource) {
+                        assertTrue(dataSource is FileChannelMediaDataSource)
+                        dataSourceBindings++
+                        boundDataSource = true
+                    }
+
+                    override fun setDataSource(path: String) {
+                        assertEquals(videoUrl, path)
+                        urlBindings++
+                        boundDataSource = true
+                    }
+
+                    override fun setSurface(surface: android.view.Surface?) {
+                        if (surface != null && boundDataSource) {
+                            dsBeforeSurface = true
+                        }
+                    }
+
+                    override fun setLooping(looping: Boolean) = Unit
+                    override fun setVolume(left: Float, right: Float) = Unit
+                    override fun setOnVideoSizeChangedListener(listener: (Int, Int) -> Unit) = Unit
+                    override fun setOnInfoListener(listener: (Int) -> Boolean) = Unit
+                    override fun setOnCompletionListener(listener: () -> Unit) = Unit
+                    override fun setOnPreparedListener(listener: () -> Unit) = Unit
+                    override fun setOnErrorListener(listener: (Int, Int) -> Boolean) = Unit
+                    override fun start() = Unit
+                    override fun pause() = Unit
+                    override fun seekToStart() = Unit
+                    override fun reset() = Unit
+                    override fun release() = Unit
+
+                    override fun prepareAsync() {
+                        prepareCalls++
+                        throw IllegalStateException("Prepare Async failed.: status=0x80000000")
+                    }
+                }
+            },
+        )
+        try {
+            textureView.surfaceTextureListener!!.onSurfaceTextureAvailable(
+                android.graphics.SurfaceTexture(0),
+                720,
+                720,
+            )
+            val art = com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtwork(
+                currentId = "song-fallback",
+                currentTitle = "Fallback Song",
+                currentArtist = "Artist",
+                albumId = "alb-fallback",
+                videoUrl = videoUrl,
+                previewImageUrl = "",
+                aspectRatio = 1f,
+            )
+            player.update(art, playbackActive = true, targetSidePx = 720)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+
+            assertEquals("本地缓存应通过 FileChannelMediaDataSource 供数", 1, dataSourceBindings)
+            assertTrue("状态机顺序必须先 setDataSource 再 setSurface", dsBeforeSurface)
+            assertEquals("LocalFile prepareAsync 同步抛错后应立即回退 RemoteUrl 重试一次", 1, urlBindings)
+            assertEquals(2, prepareCalls)
+            assertEquals(videoUrl, player.failedTrackUrlForTest)
+            assertEquals(1f, staticContainer.alpha, 0.001f)
+            assertEquals(View.GONE, textureView.visibility)
+
+            // 同曲目后续高频 update 不得再反复创建失败 MediaPlayer 空转
+            repeat(3) {
+                player.update(art, playbackActive = true, targetSidePx = 720)
+            }
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("同曲目全失败锁定后不得空转重建播放器", 2, prepareCalls)
+
+            // 切到下一首歌后重置 failedTrackUrl 锁定
+            val nextArt = art.copy(currentId = "song-next", videoUrl = "https://127.0.0.1/next-song.m3u8")
+            player.update(nextArt, playbackActive = true, targetSidePx = 720)
+            assertNull(player.failedTrackUrlForTest)
+        } finally {
+            StandbyAnimatedCoverRepository.invalidateCachedFile(activity, videoUrl, 720)
+            player.release()
+        }
+    }
+
+    @Test
+    fun `animated cover pauseForExit keeps current frame alive until exit ends and coverCard avoids layerTypeHardware during morph`() {
+        val textureView = android.view.TextureView(activity)
+        val staticContainer = FrameLayout(activity)
+        var onInfoListener: ((Int) -> Boolean)? = null
+        var onPreparedListener: (() -> Unit)? = null
+        var pauseCalls = 0
+        var releaseCalls = 0
+        val player = StandbyAnimatedCoverPlayer(
+            context = activity,
+            textureView = textureView,
+            staticCoverContainer = staticContainer,
+            playerFactory = {
+                object : StandbyVideoPlayerHandle {
+                    override val videoWidth: Int = 810
+                    override val videoHeight: Int = 1080
+                    override val isPlaying: Boolean = true
+                    override fun setDataSource(dataSource: android.media.MediaDataSource) = Unit
+                    override fun setDataSource(path: String) = Unit
+                    override fun setSurface(surface: android.view.Surface?) = Unit
+                    override fun setLooping(looping: Boolean) = Unit
+                    override fun setVolume(left: Float, right: Float) = Unit
+                    override fun setOnVideoSizeChangedListener(listener: (Int, Int) -> Unit) = Unit
+                    override fun setOnInfoListener(listener: (Int) -> Boolean) {
+                        onInfoListener = listener
+                    }
+                    override fun setOnCompletionListener(listener: () -> Unit) = Unit
+                    override fun setOnPreparedListener(listener: () -> Unit) {
+                        onPreparedListener = listener
+                    }
+                    override fun setOnErrorListener(listener: (Int, Int) -> Boolean) = Unit
+                    override fun start() = Unit
+                    override fun pause() {
+                        pauseCalls++
+                    }
+                    override fun seekToStart() = Unit
+                    override fun reset() = Unit
+                    override fun release() {
+                        releaseCalls++
+                    }
+                    override fun prepareAsync() {
+                        onPreparedListener?.invoke()
+                        onInfoListener?.invoke(android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)
+                    }
+                }
+            },
+        )
+        try {
+            val videoUrl = "https://127.0.0.1/pause-exit-test.m3u8"
+            StandbyAnimatedCoverRepository.seedCachedFileForTest(
+                context = activity,
+                videoUrl = videoUrl,
+                targetSidePx = 720,
+                payload = ByteArray(512) { 0x11 },
+            )
+            textureView.surfaceTextureListener!!.onSurfaceTextureAvailable(
+                android.graphics.SurfaceTexture(0),
+                720,
+                720,
+            )
+            val art = com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtwork(
+                currentId = "song-exit-frame",
+                currentTitle = "Exit Frame Song",
+                currentArtist = "Artist",
+                albumId = "alb-exit",
+                videoUrl = videoUrl,
+                previewImageUrl = "",
+                aspectRatio = 0.75f,
+            )
+            player.update(art, playbackActive = true, targetSidePx = 720)
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS + 100L),
+            )
+            assertEquals(View.VISIBLE, textureView.visibility)
+            assertEquals(0f, staticContainer.alpha, 0.001f)
+
+            // 退场期间冻结最后画面，不得立刻隐藏 TextureView 或切回静态封面
+            player.pauseForExit()
+            assertEquals(1, pauseCalls)
+            assertEquals(0, releaseCalls)
+            assertEquals(View.VISIBLE, textureView.visibility)
+            assertEquals(0f, staticContainer.alpha, 0.001f)
+
+            // 退场结束后再彻底清理播放器与表面状态
+            player.stopAndResetSurfaceState()
+            assertEquals(1, releaseCalls)
+            assertEquals(View.GONE, textureView.visibility)
+            assertEquals(1f, staticContainer.alpha, 0.001f)
+        } finally {
+            StandbyAnimatedCoverRepository.invalidateCachedFile(activity, "https://127.0.0.1/pause-exit-test.m3u8", 720)
+            player.release()
+        }
+
+        // 同时验证 StandbyOverlay 进/退场 morph 期间 coverCard 不挂 LAYER_TYPE_HARDWARE（防止压制 RenderEffect）
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "morph-layer-song",
+                    name = "Morph Song",
+                    artist = "Artist",
+                    lyrics = listOf(RichLyricLine(begin = 0L, end = 5_000L, text = "Line")),
+                ),
+            )
+            standby.bind(
+                title = "Morph Song",
+                artist = "Artist",
+                packageName = "com.example.player",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.DKGRAY),
+                timeline = LyriconDataBridge.timelineSnapshot(),
+                preparedLines = emptyList(),
+                activeIndex = -1,
+                style = lockScreenAodTextStyle(prefs).copy(
+                    lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+                    standbyAnimatedCoverMode = RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
+                ),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            standby.animateEnter()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
+            assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
+
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(900))
+            assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
+
+            standby.animateExit {}
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
+            assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `notification underlay keeps full-height cover at 1x scale with CLAMP blur while shrinking right panel and keeping standard card unclipped`() {
+        val (fullStandby, fullState) = bindShownStandbyForNotificationTest(
+            notificationMode = RootConstants.STANDBY_NOTIFICATION_MODE_ICON_AND_APP,
+        )
+        try {
+            val fullStyle = lockScreenAodTextStyle(prefs).copy(
+                lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+                standbyAnimatedCoverMode = RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
+            )
+            fullStandby.bind(
+                title = "Notif Full Height",
+                artist = "Artist",
+                packageName = "com.example.player",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                timeline = LyriconDataBridge.timelineSnapshot(),
+                preparedLines = emptyList(),
+                activeIndex = -1,
+                style = fullStyle,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS + 300L),
+            )
+            assertEquals(1f, fullStandby.fullHeightCoverFractionForTest, 0.001f)
+
+            val payload = StandbyNotificationPolicy.buildPayload(
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+                candidate = StandbyNotificationCandidate(
+                    key = "notif-full-clamp",
+                    packageName = "com.example.chat",
+                    appName = "Chat",
+                    title = "测试",
+                    text = "正文",
+                ),
+                locale = java.util.Locale.SIMPLIFIED_CHINESE,
+            )
+            fullStandby.showNotification(
+                payload = payload,
+                mainIcon = ColorDrawable(Color.GREEN),
+                badgeIcon = null,
+            )
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyNotificationPolicy.ENTER_DURATION_MS + 40L),
+            )
+            assertTrue(fullStandby.isNotificationActiveForTest)
+            assertEquals("全高贴边态底层封面严禁内缩撕边", 1f, fullStandby.root.heroCoverLayer.scaleX, 0.001f)
+            assertEquals(1f, fullStandby.root.heroCoverLayer.scaleY, 0.001f)
+            assertTrue("右侧信息区仍需保持景深退远", fullStandby.contentUnderlayLayer.scaleX < 0.99f)
+            assertTrue(fullStandby.isHeroBlurAppliedForTest)
+            assertTrue("全高贴边态必须使用 TileMode.CLAMP 封住屏幕三边", fullStandby.isHeroBlurClampForTest)
+            assertTrue("全高通知模糊必须链在 coverCard 单一链路末尾", fullStandby.isCoverCardNotificationBlurAttachedForTest)
+            assertTrue("全高态父容器 heroCoverLayer 严禁叠挂第二层 RenderEffect", fullStandby.isHeroLayerRenderEffectNullForTest)
+
+            // 切回标准圆角卡模式后，仍在通知态下平滑同步成退远 + DECAL
+            fullStandby.bind(
+                title = "Notif Full Height",
+                artist = "Artist",
+                packageName = "com.example.player",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                timeline = LyriconDataBridge.timelineSnapshot(),
+                preparedLines = emptyList(),
+                activeIndex = -1,
+                style = fullStyle.copy(standbyAnimatedCoverMode = RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS + 60L),
+            )
+            assertTrue(fullStandby.isNotificationActiveForTest)
+            assertTrue("标准态恢复退远缩放", fullStandby.root.heroCoverLayer.scaleX < 0.99f)
+            assertFalse("标准态恢复 TileMode.DECAL", fullStandby.isHeroBlurClampForTest)
+            assertFalse("标准态清空 coverCard 链尾通知模糊", fullStandby.isCoverCardNotificationBlurAttachedForTest)
+            assertFalse("标准态恢复挂载在 heroCoverLayer 上的 DECAL 模糊", fullStandby.isHeroLayerRenderEffectNullForTest)
+        } finally {
+            NotificationMediaAodLyricHooker.releaseAll()
+            fullStandby.release()
+        }
+    }
+
+    @Test
+    fun `animated cover defers start and reveal during enter morph until settle then immediately fades in`() {
+        val textureView = android.view.TextureView(activity)
+        val staticContainer = FrameLayout(activity)
+        var onPreparedListener: (() -> Unit)? = null
+        var onInfoListener: ((Int) -> Boolean)? = null
+        var startCalls = 0
+        val player = StandbyAnimatedCoverPlayer(
+            context = activity,
+            textureView = textureView,
+            staticCoverContainer = staticContainer,
+            playerFactory = {
+                object : StandbyVideoPlayerHandle {
+                    override val videoWidth: Int = 830
+                    override val videoHeight: Int = 1106
+                    override val isPlaying: Boolean get() = startCalls > 0
+                    override fun setDataSource(dataSource: android.media.MediaDataSource) = Unit
+                    override fun setDataSource(path: String) = Unit
+                    override fun setSurface(surface: android.view.Surface?) = Unit
+                    override fun setLooping(looping: Boolean) = Unit
+                    override fun setVolume(left: Float, right: Float) = Unit
+                    override fun setOnVideoSizeChangedListener(listener: (Int, Int) -> Unit) = Unit
+                    override fun setOnInfoListener(listener: (Int) -> Boolean) {
+                        onInfoListener = listener
+                    }
+                    override fun setOnCompletionListener(listener: () -> Unit) = Unit
+                    override fun setOnPreparedListener(listener: () -> Unit) {
+                        onPreparedListener = listener
+                    }
+                    override fun setOnErrorListener(listener: (Int, Int) -> Boolean) = Unit
+                    override fun start() {
+                        startCalls++
+                        onInfoListener?.invoke(android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)
+                    }
+                    override fun pause() = Unit
+                    override fun seekToStart() = Unit
+                    override fun reset() = Unit
+                    override fun release() = Unit
+                    override fun prepareAsync() {
+                        onPreparedListener?.invoke()
+                    }
+                }
+            },
+        )
+        val videoUrl = "https://127.0.0.1/enter-defer-test.m3u8"
+        try {
+            StandbyAnimatedCoverRepository.seedCachedFileForTest(
+                context = activity,
+                videoUrl = videoUrl,
+                targetSidePx = 720,
+                payload = ByteArray(512) { 0x22 },
+            )
+            textureView.surfaceTextureListener!!.onSurfaceTextureAvailable(
+                android.graphics.SurfaceTexture(0),
+                720,
+                720,
+            )
+            val art = com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtwork(
+                currentId = "song-enter-defer",
+                currentTitle = "Defer Song",
+                currentArtist = "Artist",
+                albumId = "alb-defer",
+                videoUrl = videoUrl,
+                previewImageUrl = "",
+                aspectRatio = 0.75f,
+            )
+
+            // 进场飞行期间：允许提前 prepareAsync，但严禁起播与淡出静态封面
+            player.setRevealAllowed(false)
+            player.update(art, playbackActive = true, targetSidePx = 720)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(350))
+            assertEquals("进场未落位时不得调用 start()", 0, startCalls)
+            assertEquals("进场未落位时静态封面必须保持 1.0f", 1f, staticContainer.alpha, 0.001f)
+            assertFalse(player.isFirstFrameShownForTest)
+
+            // 封面落位瞬间（setRevealAllowed(true)）：立即起播并平滑淡出静态封面
+            player.setRevealAllowed(true)
+            assertEquals("落位后应立即 start()", 1, startCalls)
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS + 60L),
+            )
+            assertTrue(player.isFirstFrameShownForTest)
+            assertEquals(0f, staticContainer.alpha, 0.001f)
+        } finally {
+            StandbyAnimatedCoverRepository.invalidateCachedFile(activity, videoUrl, 720)
+            player.release()
+        }
+
+        // 同时验证 StandbyOverlay.animateEnter 飞行期间 revealAllowed=false，动画结束后立刻解锁为 true
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            layoutRoot1200()
+            standby.bind(
+                title = "Enter Defer Overlay",
+                artist = "Artist",
+                packageName = "com.example.player",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.DKGRAY),
+                timeline = LyriconDataBridge.timelineSnapshot(),
+                preparedLines = emptyList(),
+                activeIndex = -1,
+                style = lockScreenAodTextStyle(prefs).copy(
+                    lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+                    standbyAnimatedCoverMode = RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
+                ),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            val anchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(48f, 920f, 1152f, 1420f),
+                albumRect = StandbyRect(96f, 968f, 280f, 1152f),
+                cardCornerRadiusPx = 84f,
+            )
+            standby.animateEnter(anchor = anchor)
+            assertFalse("animateEnter 启动后未落位前必须禁止渐入动态封面", standby.isRevealAllowedForTest)
+            idle(150L)
+            assertFalse("进场飞行中途仍应保持禁止渐入", standby.isRevealAllowedForTest)
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            assertTrue("进场落位完成后必须立刻允许渐入动态封面", standby.isRevealAllowedForTest)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `same-track update during first-frame fade-out never freezes static cover alpha half-transparent`() {
+        val textureView = android.view.TextureView(activity)
+        val staticContainer = FrameLayout(activity)
+        var onPreparedListener: (() -> Unit)? = null
+        var onInfoListener: ((Int) -> Boolean)? = null
+        val player = StandbyAnimatedCoverPlayer(
+            context = activity,
+            textureView = textureView,
+            staticCoverContainer = staticContainer,
+            playerFactory = {
+                object : StandbyVideoPlayerHandle {
+                    override val videoWidth: Int = 830
+                    override val videoHeight: Int = 1106
+                    override val isPlaying: Boolean = true
+                    override fun setDataSource(dataSource: android.media.MediaDataSource) = Unit
+                    override fun setDataSource(path: String) = Unit
+                    override fun setSurface(surface: android.view.Surface?) = Unit
+                    override fun setLooping(looping: Boolean) = Unit
+                    override fun setVolume(left: Float, right: Float) = Unit
+                    override fun setOnVideoSizeChangedListener(listener: (Int, Int) -> Unit) = Unit
+                    override fun setOnInfoListener(listener: (Int) -> Boolean) {
+                        onInfoListener = listener
+                    }
+                    override fun setOnCompletionListener(listener: () -> Unit) = Unit
+                    override fun setOnPreparedListener(listener: () -> Unit) {
+                        onPreparedListener = listener
+                    }
+                    override fun setOnErrorListener(listener: (Int, Int) -> Boolean) = Unit
+                    override fun start() {
+                        onInfoListener?.invoke(android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)
+                    }
+                    override fun pause() = Unit
+                    override fun seekToStart() = Unit
+                    override fun reset() = Unit
+                    override fun release() = Unit
+                    override fun prepareAsync() {
+                        onPreparedListener?.invoke()
+                    }
+                }
+            },
+        )
+        val videoUrl = "https://127.0.0.1/no-overlap-race-test.m3u8"
+        try {
+            StandbyAnimatedCoverRepository.seedCachedFileForTest(
+                context = activity,
+                videoUrl = videoUrl,
+                targetSidePx = 720,
+                payload = ByteArray(512) { 0x33 },
+            )
+            textureView.surfaceTextureListener!!.onSurfaceTextureAvailable(
+                android.graphics.SurfaceTexture(0),
+                720,
+                720,
+            )
+            val art = com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtwork(
+                currentId = "song-no-overlap",
+                currentTitle = "No Overlap",
+                currentArtist = "Artist",
+                albumId = "alb-no-overlap",
+                videoUrl = videoUrl,
+                previewImageUrl = "",
+                aspectRatio = 0.75f,
+            )
+
+            player.update(art, playbackActive = true, targetSidePx = 720)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80))
+            assertTrue("首帧就绪后应处于淡出静态封面阶段", player.isFirstFrameShownForTest)
+
+            // 模拟 280ms 淡出中途收到同曲目歌词/播放态刷新：绝不可打断淡出动画造成半透明双封面叠加
+            player.update(art, playbackActive = true, targetSidePx = 720)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80))
+            player.update(art, playbackActive = true, targetSidePx = 720)
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS + 60L),
+            )
+            assertEquals("淡出完成后静态封面 alpha 必须彻底归零", 0f, staticContainer.alpha, 0.001f)
+
+            // 模拟半途 pauseForExit 也绝不能停留在半透明叠加态
+            staticContainer.alpha = 0.42f
+            player.pauseForExit()
+            assertTrue(
+                "pauseForExit 必须收敛至 0f 或 1f，避免半透明叠加: alpha=${staticContainer.alpha}",
+                staticContainer.alpha <= 0.001f || staticContainer.alpha >= 0.999f,
+            )
+        } finally {
+            StandbyAnimatedCoverRepository.invalidateCachedFile(activity, videoUrl, 720)
+            player.release()
+        }
     }
 }

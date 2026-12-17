@@ -97,6 +97,7 @@ import com.juren233.hyperlyricsenhanced.common.IslandSystemColors
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.color.PerceptualGradient
 import com.juren233.hyperlyricsenhanced.root.island.IslandCoverEdgeDiffusion
+import com.juren233.hyperlyricsenhanced.root.island.NextSongPreviewPolicy
 import com.juren233.hyperlyricsenhanced.ui.component.HeroTone
 import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphDefaults
 import com.juren233.hyperlyricsenhanced.ui.component.animateToggleWeights
@@ -1647,12 +1648,8 @@ internal fun NextSongPreviewSchematic(
     val label = stringResource(R.string.sample_island_next_song_label)
     val nextTitle = liveNext?.nextSongTitle ?: stringResource(R.string.sample_island_next_song_title)
     val nextArtist = liveNext?.nextSongArtist ?: stringResource(R.string.sample_island_next_song_artist)
-    // 与真机一致：歌名或歌手缺一个时只写有的那个，不留孤零零的「-」。
-    val nextSongInfo = when {
-        nextTitle.isBlank() -> nextArtist
-        nextArtist.isBlank() -> nextTitle
-        else -> "$nextTitle-$nextArtist"
-    }
+    // 与真机共用单一格式化逻辑：歌名或歌手缺一个时只写有的那个，不留孤零零的「 - 」。
+    val nextSongInfo = NextSongPreviewPolicy.formatSongInfo(nextTitle, nextArtist)
     MiniIslandCanvas(modifier, NEXT_SONG_ISLAND_WIDTH) {
         capsule(NEXT_SONG_ISLAND_WIDTH)
         cover()
@@ -1664,7 +1661,7 @@ internal fun NextSongPreviewSchematic(
                 rightText(nextArtist, LOWER_BASELINE, secondSize, DIMMED_ALPHA, fixedSize = liveNext != null)
             }
             else -> {
-                // 默认权重：「歌名-歌手」在上，「下一首」在下。
+                // 默认权重：「歌名 - 歌手」在上，「下一首」在下。
                 leftText(lyricStart, fixedSize = liveLyrics != null)
                 rightText(nextSongInfo, UPPER_BASELINE, fixedSize = liveNext != null)
                 rightText(label, LOWER_BASELINE, secondSize, DIMMED_ALPHA)

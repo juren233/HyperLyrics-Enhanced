@@ -22,6 +22,7 @@ import com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationContentPol
 import com.juren233.hyperlyricsenhanced.common.lyric.TraditionalLyricsSimplifier
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.common.media.NextTrackMetadataCache
+import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache
 import com.juren233.hyperlyricsenhanced.lyric.LrcLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song as LocalSong
 import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
@@ -1199,6 +1200,16 @@ private fun createActivePlayerListener(generation: Long): ActivePlayerListener =
             val providerPackage = activeProviderPackageName
             val playerPackage = activeCentralPlayerPackageName
             val result = if (
+                controlFrame.animatedArtworkFrame != null &&
+                !providerPackage.isNullOrBlank() &&
+                !playerPackage.isNullOrBlank()
+            ) {
+                StandbyAnimatedArtworkCache.accept(
+                    providerPackageName = providerPackage,
+                    playerPackageName = playerPackage,
+                    frame = controlFrame.animatedArtworkFrame,
+                ).name
+            } else if (
                 controlFrame.frame != null &&
                 !providerPackage.isNullOrBlank() &&
                 !playerPackage.isNullOrBlank()

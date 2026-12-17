@@ -83,6 +83,7 @@ import com.juren233.hyperlyricsenhanced.common.IslandRealRhythmConfig
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.common.media.NextTrackMetadataCache
+import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
@@ -696,6 +697,7 @@ class HookEntry : XposedModule() {
             val officialProviderPlayers = OfficialProviderCatalog.definitions
                 .flatMapTo(linkedSetOf()) { definition -> definition.targetPackages }
             NextTrackMetadataCache.clearPlayers(officialProviderPlayers)
+            StandbyAnimatedArtworkCache.clearPlayers(officialProviderPlayers)
             startupStage = "sources"
             lyriconSource.initialize(
                 app = app,
@@ -842,6 +844,7 @@ class HookEntry : XposedModule() {
                     OfficialProviderPreferencePolicy.affectedPlayerPackages(key)
                 if (affectedOfficialProviderPlayers.isNotEmpty()) {
                     NextTrackMetadataCache.clearPlayers(affectedOfficialProviderPlayers)
+                    StandbyAnimatedArtworkCache.clearPlayers(affectedOfficialProviderPlayers)
                     val affectsSystemMediaProvider = affectedOfficialProviderPlayers.any { packageName ->
                         OfficialProviderCatalog.definitionForPackage(packageName)
                             ?.systemMediaRuntime == true
@@ -934,6 +937,7 @@ class HookEntry : XposedModule() {
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_INTERLUDE_DOTS,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_LYRIC_SCROLL,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE,
+                    RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NATIVE_BLUR_MIN_RADIUS_DP,
@@ -1435,7 +1439,8 @@ class HookEntry : XposedModule() {
                 if (key == RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES ||
                     key == RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS ||
                     key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE ||
-                    key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST
+                    key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST ||
+                    key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
                 ) {
                     NotificationMediaAodLyricHooker.refresh()
                 }

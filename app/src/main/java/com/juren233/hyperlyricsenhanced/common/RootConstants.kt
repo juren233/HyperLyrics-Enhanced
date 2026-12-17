@@ -69,7 +69,9 @@ object RootConstants {
     const val KEY_HOOK_LOCK_SCREEN_AOD_LYRIC_SCROLL =
         "key_hook_lock_screen_aod_lyric_scroll"
     const val KEY_HOOK_LOCK_SCREEN_AOD_STYLE =
-        "key_hook_lock_screen_aod_style"
+        AppleMusicPreferenceKeys.KEY_HOOK_LOCK_SCREEN_AOD_STYLE
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER =
+        AppleMusicPreferenceKeys.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT =
         "key_hook_lock_screen_aod_standby_blur_effect"
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION =
@@ -580,9 +582,18 @@ object RootConstants {
     const val DEFAULT_HOOK_AOD_INTERLUDE_DOTS = false
     /** 「动态效果」类的「歌词滚动」：无翻译无发音且显示下一句歌词时，换句按超级岛的「下一句上浮」滚动。 */
     const val DEFAULT_HOOK_AOD_LYRIC_SCROLL = false
-    const val LOCK_SCREEN_AOD_STYLE_CARD = 0
-    const val LOCK_SCREEN_AOD_STYLE_STANDBY = 1
-    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE = LOCK_SCREEN_AOD_STYLE_CARD
+    const val LOCK_SCREEN_AOD_STYLE_CARD = AppleMusicPreferenceKeys.LOCK_SCREEN_AOD_STYLE_CARD
+    const val LOCK_SCREEN_AOD_STYLE_STANDBY = AppleMusicPreferenceKeys.LOCK_SCREEN_AOD_STYLE_STANDBY
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE =
+        AppleMusicPreferenceKeys.DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE
+    const val AOD_STANDBY_ANIMATED_COVER_OFF =
+        AppleMusicPreferenceKeys.AOD_STANDBY_ANIMATED_COVER_OFF
+    const val AOD_STANDBY_ANIMATED_COVER_ON =
+        AppleMusicPreferenceKeys.AOD_STANDBY_ANIMATED_COVER_ON
+    const val AOD_STANDBY_ANIMATED_COVER_ALWAYS =
+        AppleMusicPreferenceKeys.AOD_STANDBY_ANIMATED_COVER_ALWAYS
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER =
+        AppleMusicPreferenceKeys.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
     const val AOD_NEXT_SONG_PREVIEW_POSITION_LEFT = 0
     const val AOD_NEXT_SONG_PREVIEW_POSITION_CENTER = 1
     const val AOD_NEXT_SONG_PREVIEW_POSITION_RIGHT = 2

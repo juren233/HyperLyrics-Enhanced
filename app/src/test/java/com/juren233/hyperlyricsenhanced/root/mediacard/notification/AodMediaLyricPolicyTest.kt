@@ -172,7 +172,7 @@ class AodMediaLyricPolicyTest {
     @Test
     fun `formats next song title and artist`() {
         assertEquals(
-            "下一首：Song-Artist",
+            "下一首：Song - Artist",
             AodMediaLyricPolicy.formatNextSongPreview("Song", "Artist")
         )
         assertEquals(

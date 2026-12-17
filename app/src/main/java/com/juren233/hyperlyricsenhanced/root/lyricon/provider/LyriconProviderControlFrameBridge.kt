@@ -38,7 +38,7 @@ internal object LyriconProviderControlFrameBridge {
     internal const val PLAYER_GETTER_METHOD_NAME = "getPlayer"
 
     private const val TAG = "LyriconControlBridge"
-    private val controlFrames = WeakHashMap<Any, String>()
+    private val controlFrames = WeakHashMap<Any, LinkedHashMap<String, String>>()
     private val firstControlFrameHit = AtomicBoolean(false)
     private val firstReconnectReplayHit = AtomicBoolean(false)
 
@@ -67,12 +67,16 @@ internal object LyriconProviderControlFrameBridge {
     internal fun shouldUseIndependentChannel(text: String?): Boolean =
         OfficialProviderControlProtocol.isReservedFrame(text)
 
-    private fun remember(owner: Any, frame: String) = synchronized(controlFrames) {
-        controlFrames[owner] = frame
+    private fun remember(owner: Any, frame: String) {
+        val channel = OfficialProviderControlProtocol.frameChannelKey(frame) ?: "default"
+        synchronized(controlFrames) {
+            val byChannel = controlFrames.getOrPut(owner) { LinkedHashMap() }
+            byChannel[channel] = frame
+        }
     }
 
-    private fun remembered(owner: Any): String? = synchronized(controlFrames) {
-        controlFrames[owner]
+    private fun rememberedFrames(owner: Any): List<String> = synchronized(controlFrames) {
+        controlFrames[owner]?.values?.toList().orEmpty()
     }
 
     private fun delegate(owner: Any, getter: Method): RemotePlayer? =
@@ -104,15 +108,19 @@ internal object LyriconProviderControlFrameBridge {
     ) : Hooker {
         override fun intercept(chain: Chain): Any? {
             val result = chain.proceed()
-            val frame = remembered(chain.thisObject) ?: return result
+            val frames = rememberedFrames(chain.thisObject)
+            if (frames.isEmpty()) return result
             if (BuildConfig.DEBUG && firstReconnectReplayHit.compareAndSet(false, true)) {
                 HookLogger.i(TAG, "Lyricon 控制帧重连补发首次命中")
             }
-            runCatching {
-                delegate(chain.thisObject, playerGetter)?.sendText(frame)
-            }.onFailure { error ->
-                if (BuildConfig.DEBUG) {
-                    HookLogger.e(TAG, "重连后补发 Lyricon 控制帧失败", error)
+            val player = delegate(chain.thisObject, playerGetter) ?: return result
+            frames.forEach { frame ->
+                runCatching {
+                    player.sendText(frame)
+                }.onFailure { error ->
+                    if (BuildConfig.DEBUG) {
+                        HookLogger.e(TAG, "重连后补发 Lyricon 控制帧失败", error)
+                    }
                 }
             }
             return result

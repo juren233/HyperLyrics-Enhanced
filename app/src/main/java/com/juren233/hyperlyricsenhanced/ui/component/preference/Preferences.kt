@@ -96,10 +96,12 @@ fun OverlayDropdownPreference(
     entry: DropdownEntry,
     title: String,
     modifier: Modifier = Modifier,
+    summary: String? = null,
 ) = MiuixOverlayDropdownPreference(
     entry = entry,
     title = title,
     modifier = modifier.settingsAnchor(title),
+    summary = summary,
 )
 
 /**

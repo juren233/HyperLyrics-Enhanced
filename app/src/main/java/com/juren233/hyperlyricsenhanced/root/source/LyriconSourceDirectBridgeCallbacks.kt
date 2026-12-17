@@ -7,6 +7,8 @@
 package com.juren233.hyperlyricsenhanced.root.source
 
 import android.os.SystemClock
+import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache
+import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.root.utils.AppleMetadataFlowDiagnostics
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
@@ -136,6 +138,17 @@ internal fun LyriconSource.isBuiltInAppleCentralProviderActive(): Boolean =
     centralAppleProviderActive && activeProviderPackageName == LyriconSource.BUILT_IN_PROVIDER_PACKAGE
 
 internal fun LyriconSource.onDirectText(text: String?) {
+    val controlFrame = OfficialProviderSubscriberControlFrame.inspect(text)
+    if (controlFrame.consumed) {
+        val animatedArtworkFrame = controlFrame.animatedArtworkFrame ?: return
+        val providerPackage = activeProviderPackageName ?: OfficialProviderCatalog.CORE_PACKAGE_NAME
+        StandbyAnimatedArtworkCache.accept(
+            providerPackageName = providerPackage,
+            playerPackageName = OfficialProviderCatalog.APPLE_MUSIC_PACKAGE_NAME,
+            frame = animatedArtworkFrame,
+        )
+        return
+    }
     diagnostic("忽略来源侧纯文本帧；统一时间轴只接受完整 Song")
 }
 

@@ -687,11 +687,7 @@ internal object IslandSlotContentAssembler {
         label: String,
         weight: Int
     ): RichLyricLine {
-        val songInfo = when {
-            title.isBlank() -> artist
-            artist.isBlank() -> title
-            else -> "$title-$artist"
-        }
+        val songInfo = NextSongPreviewPolicy.formatSongInfo(title, artist)
         return if (weight == RootConstants.ISLAND_NEXT_SONG_PREVIEW_WEIGHT_BOTTOM) {
             RichLyricLine(
                 metadata = staticContentMetadata,

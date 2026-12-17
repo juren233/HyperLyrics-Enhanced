@@ -279,6 +279,11 @@ class StandbyNotificationPolicyTest {
         assertTrue(layout.stageTwoIconCenterX > 40f)
         assertTrue(layout.stageTwoTextLeft > layout.stageTwoIconCenterX + layout.stageTwoIconSide / 2f)
         assertTrue(layout.stageTwoIconSide < layout.stageOneIconSide)
+        assertEquals(StandbyNotificationPolicy.STAGE_TWO_META_SIZE_SP, layout.stageTwoMetaSizeSp, 0.01f)
+        assertEquals(StandbyNotificationPolicy.STAGE_TWO_HEADLINE_SIZE_SP, layout.stageTwoHeadlineSizeSp, 0.01f)
+        assertEquals(StandbyNotificationPolicy.STAGE_TWO_BODY_SIZE_SP, layout.stageTwoBodySizeSp, 0.01f)
+        assertEquals(layout.stageTwoHeadlineSizeSp, layout.stageTwoBodySizeSp, 0.01f)
+        assertTrue(layout.stageTwoHeadlineSizeSp > layout.stageTwoMetaSizeSp)
 
         // 1. 灵动且不急促的物理弹簧曲线：起点 0、终点 1，明显柔弹（~10%~13%）带极柔微缓冲落定，Y 与缩放解耦。
         assertEquals(0f, StandbyNotificationPolicy.springBounceEase(0f), 0.0001f)

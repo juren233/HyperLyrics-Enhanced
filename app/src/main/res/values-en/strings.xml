@@ -865,6 +865,12 @@
     <string name="option_aod_standby_clock_extra_month_day">Date</string>
     <string name="option_aod_standby_clock_extra_lunar">Lunar Date</string>
     <string name="option_aod_standby_clock_extra_weekday">Weekday</string>
+    <string name="title_aod_standby_animated_cover">Animated Cover</string>
+    <string name="summary_aod_standby_animated_cover">Currently supports Apple Music only</string>
+    <string name="option_aod_standby_animated_cover_off">Off</string>
+    <string name="option_aod_standby_animated_cover_on">On</string>
+    <string name="option_aod_standby_animated_cover_always">Always</string>
+    <string name="summary_aod_standby_animated_cover_always">Apply this style to static covers too</string>
     <string name="title_aod_standby_notification_mode">Notification Alerts</string>
     <string name="option_aod_standby_notification_off">Off</string>
     <string name="option_aod_standby_notification_icon_and_app">Icon &amp; App Name</string>

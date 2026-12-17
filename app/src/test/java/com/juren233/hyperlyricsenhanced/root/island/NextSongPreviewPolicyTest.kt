@@ -1,11 +1,21 @@
 package com.juren233.hyperlyricsenhanced.root.island
 
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NextSongPreviewPolicyTest {
+    @Test
+    fun `formatSongInfo joins non-blank title and artist with spaced hyphen`() {
+        assertEquals("Song - Artist", NextSongPreviewPolicy.formatSongInfo("Song", "Artist"))
+        assertEquals("Song - Artist", NextSongPreviewPolicy.formatSongInfo("  Song  ", "  Artist  "))
+        assertEquals("Song", NextSongPreviewPolicy.formatSongInfo("Song", ""))
+        assertEquals("Artist", NextSongPreviewPolicy.formatSongInfo("", "Artist"))
+        assertEquals("", NextSongPreviewPolicy.formatSongInfo("   ", ""))
+    }
+
     @Test
     fun `full preview reserves both island text slots`() {
         assertTrue(

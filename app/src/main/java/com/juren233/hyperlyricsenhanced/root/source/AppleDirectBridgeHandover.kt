@@ -21,6 +21,7 @@ internal object AppleDirectBridgeHandover {
     private const val KEY_POSITION = "position"
     private const val KEY_HAS_TEXT = "hasText"
     private const val KEY_TEXT = "text"
+    private const val KEY_ANIMATED_ARTWORK_FRAME = "animatedArtworkFrame"
 
     /** Last Apple state a retiring bridge passes on; JDK and framework types only. */
     class State(
@@ -30,6 +31,7 @@ internal object AppleDirectBridgeHandover {
         val position: Long?,
         val hasText: Boolean,
         val text: String?,
+        val animatedArtworkFrame: String? = null,
     )
 
     @Volatile
@@ -67,6 +69,7 @@ internal object AppleDirectBridgeHandover {
         target[KEY_POSITION] = state.position
         target[KEY_HAS_TEXT] = state.hasText
         target[KEY_TEXT] = state.text
+        target[KEY_ANIMATED_ARTWORK_FRAME] = state.animatedArtworkFrame
         return true
     }
 
@@ -85,6 +88,7 @@ internal object AppleDirectBridgeHandover {
             position = map[KEY_POSITION] as? Long,
             hasText = map[KEY_HAS_TEXT] == true,
             text = map[KEY_TEXT] as? String,
+            animatedArtworkFrame = map[KEY_ANIMATED_ARTWORK_FRAME] as? String,
         )
     }
 

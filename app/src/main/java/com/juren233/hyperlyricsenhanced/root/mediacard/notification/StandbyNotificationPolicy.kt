@@ -327,8 +327,8 @@ internal object StandbyNotificationPolicy {
     const val STAGE_ONE_TITLE_SIZE_SP = 26f
     const val STAGE_ONE_SUBTITLE_SIZE_SP = 16f
     const val STAGE_TWO_META_SIZE_SP = 14f
-    const val STAGE_TWO_HEADLINE_SIZE_SP = 28f
-    const val STAGE_TWO_BODY_SIZE_SP = 18f
+    const val STAGE_TWO_HEADLINE_SIZE_SP = 24f
+    const val STAGE_TWO_BODY_SIZE_SP = 24f
     const val STAGE_TWO_BODY_MAX_LINES = 3
     const val STAGE_TWO_BODY_LINE_MULTIPLIER = 1.2f
 

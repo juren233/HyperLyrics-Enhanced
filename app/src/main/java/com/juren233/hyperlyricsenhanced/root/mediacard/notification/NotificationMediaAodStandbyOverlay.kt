@@ -41,6 +41,7 @@ import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.RoundedCorner
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -62,6 +63,8 @@ import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricDisplayTextPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
+import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtwork
+import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache
 import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.IRichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
 import com.juren233.hyperlyricsenhanced.lyric.view.line.InterludeDotsFrame
@@ -102,6 +105,10 @@ internal class StandbyOverlay(
     val coverCard: View,
     val coverUnderlayView: ImageView,
     val coverImageView: ImageView,
+    val coverTextureView: TextureView? = null,
+    val staticCoverContainer: View = coverImageView,
+    private val contentRowView: StandbyContentRow? = null,
+    val contentUnderlayLayer: FrameLayout,
     val rightPanel: View,
     val titleRow: View,
     val artistRow: View,
@@ -117,7 +124,30 @@ internal class StandbyOverlay(
 ) {
     private val density = root.resources.displayMetrics.density
     private val blurController = StandbyBlurController()
+    private val animatedCoverPlayer: StandbyAnimatedCoverPlayer? = coverTextureView?.let { textureView ->
+        StandbyAnimatedCoverPlayer(
+            context = root.context.applicationContext ?: root.context,
+            textureView = textureView,
+            staticCoverContainer = staticCoverContainer,
+            mainHandler = mainHandler,
+        )
+    }
     private val itemViews = ArrayList<StandbyLyricItemView>()
+
+    private var fullHeightCoverActive: Boolean = false
+    private var fullHeightCoverFraction: Float = 0f
+    private var fullHeightStyleTargetFraction: Float = 0f
+    private var hasBoundCoverStyle: Boolean = false
+    private var fullHeightStyleAnimator: ValueAnimator? = null
+    private var lastBindTitle: String = ""
+    private var lastBindArtist: String = ""
+    private var lastBindPackageName: String? = null
+    private var lastBindAnimatedCoverMode: Int =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
+    private var animatedArtworkCacheListenerRegistered: Boolean = false
+    private val animatedArtworkCacheListener: () -> Unit = {
+        mainHandler.post { refreshAnimatedArtworkFromCache() }
+    }
 
     private var appliedLinesSignature: List<StandbyLineIdentity> = emptyList()
     private var appliedStyle: AodTextStyleConfig? = null
@@ -185,9 +215,9 @@ internal class StandbyOverlay(
     private var activeNotificationPayload: StandbyNotificationPayload? = null
     private var currentNotificationFrame: StandbyNotificationFrame = StandbyNotificationFrame.INACTIVE
     private var lastAppliedNotificationBlurPx: Float = 0f
-    private var morphSurfaceBaseScale: Float = 1f
-    private var notificationUnderlayScale: Float = 1f
+    private var lastAppliedNotificationHeroClamp: Boolean = false
     private var notificationFrameRefresh: (() -> Unit)? = null
+    private var currentCoverAspectRatio: Float = 1f
 
     internal val isNotificationActiveForTest: Boolean get() = currentNotificationFrame.active
     internal val currentNotificationFrameForTest: StandbyNotificationFrame get() = currentNotificationFrame
@@ -197,12 +227,29 @@ internal class StandbyOverlay(
         private set
     internal var isHeroBlurAppliedForTest: Boolean = false
         private set
+    internal var isHeroBlurClampForTest: Boolean = false
+        private set
+    internal val isCoverCardNotificationBlurAttachedForTest: Boolean
+        get() = (coverCard as? StandbyCoverFadeFrameLayout)?.isNotificationBlurAttachedForTest == true
+    internal var isHeroLayerRenderEffectNullForTest: Boolean = true
+        private set
+    internal val isRevealAllowedForTest: Boolean
+        get() = animatedCoverPlayer?.isRevealAllowedForTest ?: true
 
     /** 正在退场（唤醒类退出）：忽略后续 [bind]，不再被视为活跃 AOD 覆盖层。 */
     var isExiting: Boolean = false
         private set
 
     internal val isEnterPendingLayoutForTest: Boolean get() = pendingEnterPreDraw != null
+    internal val isFullHeightCoverActiveForTest: Boolean get() = fullHeightCoverActive
+    internal val fullHeightCoverFractionForTest: Float get() = fullHeightCoverFraction
+    internal val isFullHeightStyleAnimatingForTest: Boolean get() = fullHeightStyleAnimator?.isRunning == true
+    internal val isProgressiveRenderEffectAttachedForTest: Boolean
+        get() = (coverCard as? StandbyCoverFadeFrameLayout)?.isProgressiveRenderEffectAttachedForTest == true
+    internal val staticCoverAlphaForTest: Float get() = staticCoverContainer.alpha
+    internal val textureViewVisibilityForTest: Int get() = coverTextureView?.visibility ?: View.GONE
+    internal val coverFadeFractionForTest: Float
+        get() = (coverCard as? StandbyCoverFadeFrameLayout)?.horizontalFadeFraction ?: 0f
 
     private data class InsertedItemSpec(
         val targetAlpha: Float,
@@ -358,6 +405,21 @@ internal class StandbyOverlay(
 
         updateHeader(title, artist, mainTypeface, secondaryTypeface)
         val clockChanged = updateClockHeader(style, mainTypeface, secondaryTypeface)
+        lastBindTitle = title
+        lastBindArtist = artist
+        lastBindPackageName = packageName
+        lastBindAnimatedCoverMode = StandbyAodPolicy.sanitizeAnimatedCoverMode(style.standbyAnimatedCoverMode)
+        ensureAnimatedArtworkListenerRegistered()
+        applyAnimatedCoverState(
+            artwork = resolveCurrentAnimatedArtwork(
+                mode = lastBindAnimatedCoverMode,
+                packageName = packageName,
+                title = title,
+                artist = artist,
+            ),
+            animatedMode = lastBindAnimatedCoverMode,
+            playbackActive = activePlayback,
+        )
         val artworkChanged = updateArtwork(
             title = title,
             artist = artist,
@@ -656,6 +718,7 @@ internal class StandbyOverlay(
         requestFrameRefresh: () -> Unit = {},
     ) {
         if (released) return
+        if (currentNotificationFrame.active) cancelNotification()
         enteredFromDesktop = fromDesktop
         transitionAnchor = if (fromDesktop) null else anchor
         setNativeAlbumView(nativeAlbumView)
@@ -776,8 +839,9 @@ internal class StandbyOverlay(
         if (morphLayersActive == active) return
         morphLayersActive = active
         flowBackground.setMorphFrozen(active)
+        // 不对 coverCard 设置 LAYER_TYPE_HARDWARE，避免压制其渐进模糊 RenderEffect 导致首末帧硬切；
+        // coverCard 由 RenderEffect 自主管理 RenderNode 离屏层。
         val layerType = if (active) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
-        coverCard.setLayerType(layerType, null)
         lyricsViewport.setLayerType(layerType, null)
     }
 
@@ -804,10 +868,12 @@ internal class StandbyOverlay(
         runCatching(requestFrameRefresh)
         val remaining = (1f - fromProgress).coerceIn(0f, 1f)
         if (remaining <= 0.001f) {
+            animatedCoverPlayer?.setRevealAllowed(true)
             applyMorphFrame(1f, entering = true)
             setMorphHardwareLayers(false)
             return
         }
+        animatedCoverPlayer?.setRevealAllowed(false)
         setMorphHardwareLayers(true)
         val durationMs = (StandbyAodPolicy.ENTER_MORPH_DURATION_MS * remaining)
             .roundToInt()
@@ -858,6 +924,7 @@ internal class StandbyOverlay(
                 if (!canceled && !released) {
                     applyMorphFrame(1f, entering = true)
                     setMorphHardwareLayers(false)
+                    animatedCoverPlayer?.setRevealAllowed(true)
                 }
             }
         })
@@ -917,6 +984,10 @@ internal class StandbyOverlay(
     ) {
         if (released || isExiting) return
         isExiting = true
+        unregisterAnimatedArtworkListener()
+        fullHeightStyleAnimator?.cancel()
+        fullHeightStyleAnimator = null
+        animatedCoverPlayer?.pauseForExit()
         cancelNotification()
         clearPendingEnterStart()
         enterAnimator?.cancel()
@@ -932,6 +1003,7 @@ internal class StandbyOverlay(
             this.liveAnchorProvider = liveAnchorProvider
         }
         if (!root.isShown) {
+            animatedCoverPlayer?.stopAndResetSurfaceState()
             restoreNativeAlbumAlpha()
             setMorphHardwareLayers(false)
             onFinished()
@@ -954,6 +1026,7 @@ internal class StandbyOverlay(
                 transitionAnchor = snapped
             }
             applyMorphFrame(0f, entering = false)
+            animatedCoverPlayer?.stopAndResetSurfaceState()
             restoreNativeAlbumAlpha()
             setMorphHardwareLayers(false)
             onFinished()
@@ -1043,6 +1116,7 @@ internal class StandbyOverlay(
                         }
                     }
                     applyMorphFrame(0f, entering = false)
+                    animatedCoverPlayer?.stopAndResetSurfaceState()
                     restoreNativeAlbumAlpha()
                     setMorphHardwareLayers(false)
                 }
@@ -1077,28 +1151,40 @@ internal class StandbyOverlay(
         return w to h
     }
 
-    private fun resolveCoverRectInCanvas(containerW: Int, containerH: Int): StandbyRect {
-        if (coverCard.width > 0 && coverCard.height > 0) {
-            return StandbyRect(
-                left = coverCard.left.toFloat(),
-                top = coverCard.top.toFloat(),
-                right = coverCard.right.toFloat(),
-                bottom = coverCard.bottom.toFloat(),
-            )
-        }
+    private fun resolveCoverMetrics(containerW: Int, containerH: Int): StandbyLayoutMetrics {
         val geometry = StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
         val insets = root.landscapeCutoutInsets
-        val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+        return StandbyAodPolicy.resolveLayoutMetrics(
             canvasWidth = geometry.canvasWidth.toFloat(),
             canvasHeight = geometry.canvasHeight.toFloat(),
             cutoutLeft = insets.left.toFloat(),
             cutoutRight = insets.right.toFloat(),
             density = density,
+            fullHeightFraction = fullHeightCoverFraction,
+            coverAspectRatio = currentCoverAspectRatio,
         )
+    }
+
+    private fun resolveCoverRectInCanvas(containerW: Int, containerH: Int): StandbyRect {
+        val fadeLayout = coverCard as? StandbyCoverFadeFrameLayout
+        if (coverCard.width > 0 && coverCard.height > 0) {
+            val coreLeft = fadeLayout?.resolvedCoreLeftPx(coverCard.width)?.toFloat() ?: 0f
+            val coreW = fadeLayout?.resolvedCoreWidthPx(coverCard.width)?.toFloat()
+                ?: coverCard.width.toFloat()
+            val left = coverCard.left.toFloat() + coreLeft
+            return StandbyRect(
+                left = left,
+                top = coverCard.top.toFloat(),
+                right = left + coreW,
+                bottom = coverCard.bottom.toFloat(),
+            )
+        }
+        val metrics = resolveCoverMetrics(containerW, containerH)
+        val left = metrics.coverLeft + metrics.coverCoreLeftOffset
         return StandbyRect(
-            left = metrics.coverLeft,
+            left = left,
             top = metrics.coverTop,
-            right = metrics.coverLeft + metrics.coverSide,
+            right = left + metrics.coverCoreWidth,
             bottom = metrics.coverTop + metrics.coverSide,
         )
     }
@@ -1108,11 +1194,24 @@ internal class StandbyOverlay(
         transitionProgress = clamped
         val (containerW, containerH) = resolveContainerDimensions()
         val coverRect = resolveCoverRectInCanvas(containerW, containerH)
+        val fadeLayout = coverCard as? StandbyCoverFadeFrameLayout
+        val metrics = resolveCoverMetrics(containerW, containerH)
+        val totalW = if (coverCard.width > 0) {
+            coverCard.width.toFloat()
+        } else {
+            metrics.coverWidth
+        }
+        val coreLeft = if (coverCard.width > 0) {
+            fadeLayout?.resolvedCoreLeftPx(coverCard.width)?.toFloat() ?: 0f
+        } else {
+            metrics.coverCoreLeftOffset
+        }
+        val coreW = coverRect.width.coerceAtLeast(1f)
         if (coverCard.width > 0 && coverCard.height > 0) {
-            coverCard.pivotX = coverCard.width / 2f
+            coverCard.pivotX = coreLeft + coreW / 2f
             coverCard.pivotY = coverCard.height / 2f
         } else {
-            coverCard.pivotX = coverRect.width / 2f
+            coverCard.pivotX = coreLeft + coreW / 2f
             coverCard.pivotY = coverRect.height / 2f
         }
         val coverHasArtwork = ownedCoverBitmap != null || coverImageView.drawable != null
@@ -1126,14 +1225,13 @@ internal class StandbyOverlay(
             coverRectInCanvas = coverRect,
             coverHasArtwork = coverHasArtwork,
             screenCornerRadiusPx = root.screenCornerRadiusPx,
+            fullHeightFraction = fullHeightCoverFraction,
         )
         root.alpha = 1f
         root.backdropScrim.alpha = frame.backdropAlpha
         root.morphFrame.alpha = frame.morphSurfaceAlpha
-        morphSurfaceBaseScale = frame.morphSurfaceScale
-        val combinedMorphScale = morphSurfaceBaseScale * notificationUnderlayScale
-        root.morphFrame.scaleX = combinedMorphScale
-        root.morphFrame.scaleY = combinedMorphScale
+        root.morphFrame.scaleX = frame.morphSurfaceScale
+        root.morphFrame.scaleY = frame.morphSurfaceScale
         root.morphFrame.updateMorphClip(frame.morphClipRect, frame.morphCornerRadiusPx)
 
         if (flowBackground.width > 0 && flowBackground.height > 0) {
@@ -1162,7 +1260,37 @@ internal class StandbyOverlay(
             coverCard.elevation = targetElevation
         }
 
-        val targetCorner = if (clamped >= 0.999f) null else frame.coverCornerRadiusPx
+        val targetCorner = if (clamped >= 0.999f) {
+            if (fullHeightCoverFraction > 0.001f && fullHeightCoverFraction < 0.999f) {
+                val sidePx = (coverCard.height.takeIf { it > 0 } ?: coverCard.width.takeIf { it > 0 })
+                    ?.toFloat() ?: coverRect.height
+                StandbyAodPolicy.resolveCoverCornerRadiusPx(sidePx, fullHeightCoverFraction)
+            } else {
+                null
+            }
+        } else {
+            frame.coverCornerRadiusPx
+        }
+        val targetOutlineLeft = if (fullHeightCoverFraction > 0.001f) {
+            StandbyAodPolicy.lerp(coreLeft, 0f, frame.coverFadeFraction)
+        } else {
+            null
+        }
+        val targetOutlineRight = if (fullHeightCoverFraction > 0.001f) {
+            StandbyAodPolicy.lerp(coreLeft + coreW, totalW, frame.coverFadeFraction)
+        } else {
+            null
+        }
+        val targetOutlineWidth = if (targetOutlineLeft != null && targetOutlineRight != null) {
+            (targetOutlineRight - targetOutlineLeft).coerceAtLeast(1f)
+        } else {
+            null
+        }
+        fadeLayout?.setFullHeightAppearance(
+            fullHeightFraction = fullHeightCoverFraction,
+            fadeFraction = frame.coverFadeFraction,
+            morphCornerRadiusPx = targetCorner,
+        )
         val coverOutlineProvider = coverCard.outlineProvider as? StandbyCoverOutlineProvider
         if (coverOutlineProvider != null) {
             val previousCorner = coverOutlineProvider.cornerRadiusPx
@@ -1171,8 +1299,22 @@ internal class StandbyOverlay(
                 previousCorner == null || targetCorner == null -> true
                 else -> abs(targetCorner - previousCorner) > 0.5f
             }
-            if (cornerChanged) {
+            val previousLeft = coverOutlineProvider.outlineLeftPx
+            val leftChanged = when {
+                previousLeft == null && targetOutlineLeft == null -> false
+                previousLeft == null || targetOutlineLeft == null -> true
+                else -> abs(targetOutlineLeft - previousLeft) > 0.5f
+            }
+            val previousWidth = coverOutlineProvider.outlineWidthPx
+            val widthChanged = when {
+                previousWidth == null && targetOutlineWidth == null -> false
+                previousWidth == null || targetOutlineWidth == null -> true
+                else -> abs(targetOutlineWidth - previousWidth) > 0.5f
+            }
+            if (cornerChanged || leftChanged || widthChanged) {
                 coverOutlineProvider.cornerRadiusPx = targetCorner
+                coverOutlineProvider.outlineLeftPx = targetOutlineLeft
+                coverOutlineProvider.outlineWidthPx = targetOutlineWidth
                 coverCard.invalidateOutline()
             }
         }
@@ -1332,37 +1474,84 @@ internal class StandbyOverlay(
         blurRadiusDp: Float,
         underlayScale: Float,
     ) {
-        notificationUnderlayScale = underlayScale
-        val combinedMorphScale = morphSurfaceBaseScale * notificationUnderlayScale
-        root.morphFrame.scaleX = combinedMorphScale
-        root.morphFrame.scaleY = combinedMorphScale
-        root.heroCoverLayer.scaleX = notificationUnderlayScale
-        root.heroCoverLayer.scaleY = notificationUnderlayScale
+        if (contentUnderlayLayer.width > 0 && contentUnderlayLayer.height > 0) {
+            contentUnderlayLayer.pivotX = contentUnderlayLayer.width / 2f
+            contentUnderlayLayer.pivotY = contentUnderlayLayer.height / 2f
+        } else {
+            val (containerW, containerH) = resolveContainerDimensions()
+            val geometry = StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
+            contentUnderlayLayer.pivotX = geometry.canvasWidth / 2f
+            contentUnderlayLayer.pivotY = geometry.canvasHeight / 2f
+        }
+        contentUnderlayLayer.scaleX = underlayScale
+        contentUnderlayLayer.scaleY = underlayScale
+
+        if (root.heroCoverLayer.width > 0 && root.heroCoverLayer.height > 0) {
+            root.heroCoverLayer.pivotX = root.heroCoverLayer.width / 2f
+            root.heroCoverLayer.pivotY = root.heroCoverLayer.height / 2f
+        } else {
+            val (containerW, containerH) = resolveContainerDimensions()
+            root.heroCoverLayer.pivotX = containerW / 2f
+            root.heroCoverLayer.pivotY = containerH / 2f
+        }
+        val heroScale = StandbyAodPolicy.resolveNotificationHeroScale(
+            underlayScale = underlayScale,
+            fullHeightFraction = fullHeightCoverFraction,
+        )
+        root.heroCoverLayer.scaleX = heroScale
+        root.heroCoverLayer.scaleY = heroScale
 
         val quantizedPx = StandbyNotificationPolicy.quantizeBlurRadiusPx(blurRadiusDp * density)
-        if (quantizedPx != lastAppliedNotificationBlurPx) {
+        val heroClamp = StandbyAodPolicy.shouldUseClampNotificationHeroBlur(fullHeightCoverFraction)
+        val fadeCard = coverCard as? StandbyCoverFadeFrameLayout
+        val blurChanged = quantizedPx != lastAppliedNotificationBlurPx
+        if (blurChanged || (quantizedPx > 0f && heroClamp != lastAppliedNotificationHeroClamp)) {
             lastAppliedNotificationBlurPx = quantizedPx
             if (quantizedPx <= 0f) {
-                runCatching {
-                    root.morphFrame.setRenderEffect(null)
-                    isMorphBlurAppliedForTest = false
+                lastAppliedNotificationHeroClamp = false
+                if (blurChanged) {
+                    runCatching {
+                        root.morphFrame.setRenderEffect(null)
+                        isMorphBlurAppliedForTest = false
+                    }
                 }
+                fadeCard?.setNotificationBlurPx(0f)
                 runCatching {
                     root.heroCoverLayer.setRenderEffect(null)
+                    isHeroLayerRenderEffectNullForTest = true
                     isHeroBlurAppliedForTest = false
+                    isHeroBlurClampForTest = false
                 }
             } else {
-                runCatching {
-                    root.morphFrame.setRenderEffect(
-                        RenderEffect.createBlurEffect(quantizedPx, quantizedPx, Shader.TileMode.CLAMP),
-                    )
-                    isMorphBlurAppliedForTest = true
+                lastAppliedNotificationHeroClamp = heroClamp
+                if (blurChanged) {
+                    runCatching {
+                        root.morphFrame.setRenderEffect(
+                            RenderEffect.createBlurEffect(quantizedPx, quantizedPx, Shader.TileMode.CLAMP),
+                        )
+                        isMorphBlurAppliedForTest = true
+                    }
                 }
-                runCatching {
-                    root.heroCoverLayer.setRenderEffect(
-                        RenderEffect.createBlurEffect(quantizedPx, quantizedPx, Shader.TileMode.DECAL),
-                    )
-                    isHeroBlurAppliedForTest = true
+                if (heroClamp && fadeCard != null) {
+                    // 全高态直接把 CLAMP 通知模糊链到 coverCard 单一 RenderEffect 末尾，
+                    // 避免对已挂载 4-Pass AGSL 的 coverCard 再包第二层嵌套 FBO 引发 TextureView 右缘渗黑竖线。
+                    runCatching {
+                        root.heroCoverLayer.setRenderEffect(null)
+                        isHeroLayerRenderEffectNullForTest = true
+                    }
+                    fadeCard.setNotificationBlurPx(quantizedPx)
+                    isHeroBlurAppliedForTest = fadeCard.isNotificationBlurAttachedForTest
+                    isHeroBlurClampForTest = fadeCard.isNotificationBlurAttachedForTest
+                } else {
+                    fadeCard?.setNotificationBlurPx(0f)
+                    runCatching {
+                        root.heroCoverLayer.setRenderEffect(
+                            RenderEffect.createBlurEffect(quantizedPx, quantizedPx, Shader.TileMode.DECAL),
+                        )
+                        isHeroLayerRenderEffectNullForTest = false
+                        isHeroBlurAppliedForTest = true
+                        isHeroBlurClampForTest = false
+                    }
                 }
             }
         }
@@ -1381,6 +1570,11 @@ internal class StandbyOverlay(
         if (released) return
         cancelNotification()
         released = true
+        unregisterAnimatedArtworkListener()
+        fullHeightStyleAnimator?.cancel()
+        fullHeightStyleAnimator = null
+        root.onOverlayVisibilityChanged = null
+        animatedCoverPlayer?.release()
         lifetime.dispose()
         mainHandler.removeCallbacks(keepAliveRunnable)
         stopClockUpdates()
@@ -1423,6 +1617,285 @@ internal class StandbyOverlay(
         }
         underlayBitmap = null
         (root.parent as? ViewGroup)?.removeView(root)
+    }
+
+    private fun ensureAnimatedArtworkListenerRegistered() {
+        if (animatedArtworkCacheListenerRegistered) return
+        animatedArtworkCacheListenerRegistered = true
+        StandbyAnimatedArtworkCache.addListener(animatedArtworkCacheListener)
+    }
+
+    private fun unregisterAnimatedArtworkListener() {
+        if (!animatedArtworkCacheListenerRegistered) return
+        animatedArtworkCacheListenerRegistered = false
+        StandbyAnimatedArtworkCache.removeListener(animatedArtworkCacheListener)
+    }
+
+    private fun refreshAnimatedArtworkFromCache() {
+        if (released || isExiting || !lifetime.allowsUpdates) return
+        val mode = lastBindAnimatedCoverMode
+        val resolved = resolveCurrentAnimatedArtwork(
+            mode = mode,
+            packageName = lastBindPackageName,
+            title = lastBindTitle,
+            artist = lastBindArtist,
+        )
+        applyAnimatedCoverState(
+            artwork = resolved,
+            animatedMode = mode,
+            playbackActive = appliedPlaying,
+        )
+    }
+
+    private fun resolveCurrentAnimatedArtwork(
+        mode: Int,
+        packageName: String?,
+        title: String,
+        artist: String,
+    ): StandbyAnimatedArtwork? {
+        if (StandbyAodPolicy.sanitizeAnimatedCoverMode(mode) == RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF) {
+            return null
+        }
+        val pkg = packageName?.takeIf { it.isNotBlank() } ?: return null
+        val lyricSong = LyriconDataBridge.currentSong?.takeIf {
+            LyriconDataBridge.currentLyricPackageName == pkg
+        }
+        val keys = StandbyAnimatedArtworkCache.currentTrackKeys(
+            mediaId = lyricSong?.id,
+            title = title,
+            artist = artist,
+            lyricTitle = lyricSong?.name,
+            lyricArtist = lyricSong?.artist,
+        )
+        return StandbyAnimatedArtworkCache.find(pkg, keys)
+    }
+
+    private fun applyAnimatedCoverState(
+        artwork: StandbyAnimatedArtwork?,
+        animatedMode: Int,
+        playbackActive: Boolean,
+    ) {
+        val useFullHeight = StandbyAodPolicy.shouldUseFullHeightFadeStyle(
+            mode = animatedMode,
+            hasAnimatedCover = artwork != null,
+        )
+        val targetFraction = if (useFullHeight) 1f else 0f
+        val targetAspectRatio = artwork?.aspectRatio?.takeIf {
+            useFullHeight && it.isFinite() && it >= 0.01f
+        } ?: 1f
+        val styleChanged = fullHeightCoverActive != useFullHeight || !hasBoundCoverStyle
+        val aspectChanged = abs(currentCoverAspectRatio - targetAspectRatio) > 0.001f
+        currentCoverAspectRatio = targetAspectRatio
+        root.heroCoverLayer.setCoverAspectRatio(targetAspectRatio)
+        fullHeightCoverActive = useFullHeight
+        if (!hasBoundCoverStyle || !root.isShown || !hasInitializedFocus) {
+            hasBoundCoverStyle = true
+            fullHeightStyleAnimator?.cancel()
+            fullHeightStyleAnimator = null
+            if (styleChanged || aspectChanged || abs(fullHeightCoverFraction - targetFraction) > 0.001f) {
+                applyFullHeightVisualState(targetFraction, requestRelayout = true)
+            }
+        } else if (styleChanged || abs(fullHeightCoverFraction - targetFraction) > 0.001f) {
+            animateFullHeightStyleTo(targetFraction)
+        } else if (aspectChanged) {
+            applyFullHeightVisualState(targetFraction, requestRelayout = true)
+        }
+
+        val canPlayVideo = !released &&
+            !isExiting &&
+            lifetime.allowsUpdates &&
+            playbackActive &&
+            StandbyAodPolicy.sanitizeAnimatedCoverMode(animatedMode) !=
+                RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF &&
+            artwork != null &&
+            (!coverCard.isAttachedToWindow || root.isShown)
+        val targetSidePx = (coverCard as? StandbyCoverFadeFrameLayout)?.resolvedCoreWidthPx(
+            coverCard.width.coerceAtLeast(1),
+        )?.takeIf { coverCard.width > 0 && coverCard.height > 0 }
+            ?: coverCard.height.takeIf { it > 0 }
+            ?: root.landscapeCanvas.height.takeIf { it > 0 }
+            ?: minOf(
+                root.resources.displayMetrics.widthPixels,
+                root.resources.displayMetrics.heightPixels,
+            )
+        val enterInProgress = !isExiting && (
+            enterAnimator != null ||
+                pendingEnterPreDraw != null ||
+                transitionProgress < 0.999f
+            )
+        animatedCoverPlayer?.setRevealAllowed(!enterInProgress)
+        if (artwork != null &&
+            StandbyAodPolicy.sanitizeAnimatedCoverMode(animatedMode) !=
+                RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF
+        ) {
+            animatedCoverPlayer?.update(
+                artwork = artwork,
+                playbackActive = canPlayVideo,
+                targetSidePx = targetSidePx,
+            )
+        } else {
+            animatedCoverPlayer?.update(
+                artwork = null,
+                playbackActive = false,
+                targetSidePx = targetSidePx,
+            )
+        }
+    }
+
+    private fun animateFullHeightStyleTo(targetFraction: Float) {
+        val clampedTarget = targetFraction.coerceIn(0f, 1f)
+        val startFraction = fullHeightCoverFraction
+        if (abs(startFraction - clampedTarget) <= 0.001f) {
+            fullHeightStyleAnimator?.cancel()
+            fullHeightStyleAnimator = null
+            applyFullHeightVisualState(clampedTarget, requestRelayout = true)
+            return
+        }
+        val running = fullHeightStyleAnimator
+        if (running != null && running.isRunning &&
+            abs(fullHeightStyleTargetFraction - clampedTarget) <= 0.001f
+        ) {
+            return
+        }
+        fullHeightStyleAnimator?.cancel()
+        fullHeightStyleTargetFraction = clampedTarget
+        val animator = ValueAnimator.ofFloat(0f, 1f)
+        animator.duration = StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS
+        animator.interpolator = LinearInterpolator()
+        animator.addUpdateListener { anim ->
+            if (released) return@addUpdateListener
+            val p = StandbyAodPolicy.easeOut(anim.animatedValue as Float)
+            val next = StandbyAodPolicy.lerp(startFraction, clampedTarget, p)
+            applyFullHeightVisualState(next, requestRelayout = true)
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var canceled = false
+            override fun onAnimationCancel(animation: Animator) {
+                canceled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                if (fullHeightStyleAnimator === animator) {
+                    fullHeightStyleAnimator = null
+                }
+                if (!canceled && !released) {
+                    applyFullHeightVisualState(clampedTarget, requestRelayout = true)
+                }
+            }
+        })
+        fullHeightStyleAnimator = animator
+        acquireDrawWakeLock()
+        animator.start()
+    }
+
+    private fun applyFullHeightVisualState(fraction: Float, requestRelayout: Boolean) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        fullHeightCoverFraction = clamped
+        root.heroCoverLayer.setFullHeightFraction(clamped)
+        contentRowView?.setFullHeightFraction(clamped)
+
+        if (transitionProgress < 0.999f) {
+            applyMorphFrame(transitionProgress, entering = !isExiting)
+        } else {
+            val (containerW, containerH) = resolveContainerDimensions()
+            val geometry = StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
+            val insets = root.landscapeCutoutInsets
+            val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+                canvasWidth = geometry.canvasWidth.toFloat(),
+                canvasHeight = geometry.canvasHeight.toFloat(),
+                cutoutLeft = insets.left.toFloat(),
+                cutoutRight = insets.right.toFloat(),
+                density = density,
+                fullHeightFraction = clamped,
+                coverAspectRatio = currentCoverAspectRatio,
+            )
+            val elevationFraction = StandbyAodPolicy.resolveCoverElevationFraction(clamped, 1f)
+            coverCard.elevation = StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP * density * elevationFraction
+            val fadeFraction = StandbyAodPolicy.resolveCoverFadeFraction(clamped, 1f)
+            val cornerPx = if (clamped <= 0.001f) {
+                null
+            } else {
+                StandbyAodPolicy.resolveCoverCornerRadiusPx(metrics.coverSide, clamped)
+            }
+            val outlineLeftPx = if (clamped > 0.001f) {
+                StandbyAodPolicy.lerp(metrics.coverCoreLeftOffset, 0f, fadeFraction)
+            } else {
+                null
+            }
+            val outlineRightPx = if (clamped > 0.001f) {
+                StandbyAodPolicy.lerp(
+                    metrics.coverCoreLeftOffset + metrics.coverCoreWidth,
+                    metrics.coverWidth,
+                    fadeFraction,
+                )
+            } else {
+                null
+            }
+            val outlineWidthPx = if (outlineLeftPx != null && outlineRightPx != null) {
+                (outlineRightPx - outlineLeftPx).coerceAtLeast(1f)
+            } else {
+                null
+            }
+            (coverCard as? StandbyCoverFadeFrameLayout)?.apply {
+                setCoreLayoutMetrics(
+                    coreLeftOffsetPx = metrics.coverCoreLeftOffset,
+                    coreWidthPx = metrics.coverCoreWidth,
+                    leftBlurWidthPx = metrics.leftBlurWidth,
+                )
+                setFullHeightAppearance(
+                    fullHeightFraction = clamped,
+                    fadeFraction = fadeFraction,
+                    morphCornerRadiusPx = cornerPx,
+                )
+            }
+            val outlineProvider = coverCard.outlineProvider as? StandbyCoverOutlineProvider
+            if (outlineProvider != null) {
+                val prev = outlineProvider.cornerRadiusPx
+                val cornerChanged = when {
+                    prev == null && cornerPx == null -> false
+                    prev == null || cornerPx == null -> true
+                    else -> abs(prev - cornerPx) > 0.5f
+                }
+                val prevLeft = outlineProvider.outlineLeftPx
+                val leftChanged = when {
+                    prevLeft == null && outlineLeftPx == null -> false
+                    prevLeft == null || outlineLeftPx == null -> true
+                    else -> abs(prevLeft - outlineLeftPx) > 0.5f
+                }
+                val prevWidth = outlineProvider.outlineWidthPx
+                val widthChanged = when {
+                    prevWidth == null && outlineWidthPx == null -> false
+                    prevWidth == null || outlineWidthPx == null -> true
+                    else -> abs(prevWidth - outlineWidthPx) > 0.5f
+                }
+                if (cornerChanged || leftChanged || widthChanged) {
+                    outlineProvider.cornerRadiusPx = cornerPx
+                    outlineProvider.outlineLeftPx = outlineLeftPx
+                    outlineProvider.outlineWidthPx = outlineWidthPx
+                    coverCard.invalidateOutline()
+                }
+            }
+        }
+        if (currentNotificationFrame.active) {
+            applyNotificationUnderlayEffects(
+                blurRadiusDp = currentNotificationFrame.blurRadiusDp,
+                underlayScale = currentNotificationFrame.underlayScale,
+            )
+        }
+        if (requestRelayout && coverCard.isAttachedToWindow) {
+            coverCard.requestLayout()
+            root.heroCoverLayer.heroCanvas.requestLayout()
+            contentRowView?.requestLayout()
+        }
+    }
+
+    internal fun onHostVisibilityChanged(visible: Boolean) {
+        if (released || isExiting) return
+        if (!visible) {
+            animatedCoverPlayer?.stopAndResetSurfaceState()
+        } else if (appliedPlaying) {
+            refreshAnimatedArtworkFromCache()
+        }
     }
 
     private fun updateHeader(
@@ -3027,6 +3500,8 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
     private var cutoutInsets = StandbyLandscapeCutoutInsets(0, 0, 0, 0)
     private var coverCard: View? = null
     private var density: Float = context.resources.displayMetrics.density
+    private var fullHeightFraction: Float = 0f
+    private var coverAspectRatio: Float = 1f
     private var lastMetrics: StandbyLayoutMetrics? = null
 
     init {
@@ -3048,6 +3523,33 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
     fun updateCutoutInsets(insets: StandbyLandscapeCutoutInsets) {
         if (cutoutInsets == insets) return
         cutoutInsets = insets
+        lastMetrics = null
+        requestLayout()
+    }
+
+    fun setFullHeightCover(enabled: Boolean) {
+        setFullHeightFraction(if (enabled) 1f else 0f)
+    }
+
+    fun setFullHeightFraction(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        if (clamped == fullHeightFraction ||
+            (clamped > 0f && clamped < 1f && abs(fullHeightFraction - clamped) <= 0.001f)
+        ) {
+            return
+        }
+        fullHeightFraction = clamped
+        lastMetrics = null
+        requestLayout()
+    }
+
+    fun setCoverAspectRatio(aspectRatio: Float) {
+        val safe = aspectRatio.takeIf { it.isFinite() && it >= 0.01f } ?: 1f
+        if (abs(coverAspectRatio - safe) <= 0.001f) {
+            return
+        }
+        coverAspectRatio = safe
+        lastMetrics = null
         requestLayout()
     }
 
@@ -3062,12 +3564,20 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
                 cutoutLeft = cutoutInsets.left.toFloat(),
                 cutoutRight = cutoutInsets.right.toFloat(),
                 density = density,
+                fullHeightFraction = fullHeightFraction,
+                coverAspectRatio = coverAspectRatio,
             )
             lastMetrics = metrics
-            val coverSidePx = metrics.coverSide.roundToInt().coerceAtLeast(1)
+            (card as? StandbyCoverFadeFrameLayout)?.setCoreLayoutMetrics(
+                coreLeftOffsetPx = metrics.coverCoreLeftOffset,
+                coreWidthPx = metrics.coverCoreWidth,
+                leftBlurWidthPx = metrics.leftBlurWidth,
+            )
+            val coverWidthPx = metrics.coverWidth.roundToInt().coerceAtLeast(1)
+            val coverHeightPx = metrics.coverSide.roundToInt().coerceAtLeast(1)
             card.measure(
-                MeasureSpec.makeMeasureSpec(coverSidePx, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(coverSidePx, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(coverWidthPx, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(coverHeightPx, MeasureSpec.EXACTLY),
             )
         }
         setMeasuredDimension(width, height)
@@ -3083,11 +3593,19 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
             cutoutLeft = cutoutInsets.left.toFloat(),
             cutoutRight = cutoutInsets.right.toFloat(),
             density = density,
+            fullHeightFraction = fullHeightFraction,
+            coverAspectRatio = coverAspectRatio,
+        )
+        (card as? StandbyCoverFadeFrameLayout)?.setCoreLayoutMetrics(
+            coreLeftOffsetPx = metrics.coverCoreLeftOffset,
+            coreWidthPx = metrics.coverCoreWidth,
+            leftBlurWidthPx = metrics.leftBlurWidth,
         )
         val coverLeft = metrics.coverLeft.roundToInt()
         val coverTop = metrics.coverTop.roundToInt()
-        val coverSidePx = metrics.coverSide.roundToInt().coerceAtLeast(1)
-        card.layout(coverLeft, coverTop, coverLeft + coverSidePx, coverTop + coverSidePx)
+        val coverWidthPx = metrics.coverWidth.roundToInt().coerceAtLeast(1)
+        val coverHeightPx = metrics.coverSide.roundToInt().coerceAtLeast(1)
+        card.layout(coverLeft, coverTop, coverLeft + coverWidthPx, coverTop + coverHeightPx)
     }
 }
 
@@ -3112,6 +3630,18 @@ internal class StandbyHeroCoverLayer(context: Context) : FrameLayout(context) {
 
     fun updateCutoutInsets(insets: StandbyLandscapeCutoutInsets) {
         heroCanvas.updateCutoutInsets(insets)
+    }
+
+    fun setFullHeightCover(enabled: Boolean) {
+        heroCanvas.setFullHeightCover(enabled)
+    }
+
+    fun setFullHeightFraction(fraction: Float) {
+        heroCanvas.setFullHeightFraction(fraction)
+    }
+
+    fun setCoverAspectRatio(aspectRatio: Float) {
+        heroCanvas.setCoverAspectRatio(aspectRatio)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -3160,6 +3690,7 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
     var screenCornerRadiusPx: Float? = null
         private set
     var onLandscapeCutoutInsetsChanged: ((StandbyLandscapeCutoutInsets) -> Unit)? = null
+    var onOverlayVisibilityChanged: ((Boolean) -> Unit)? = null
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
@@ -3178,6 +3709,16 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         super.onAttachedToWindow()
         rootWindowInsets?.let(::applyInsetsFromWindowInsets)
         requestApplyInsets()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        onOverlayVisibilityChanged?.invoke(isShown && windowVisibility == VISIBLE)
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        onOverlayVisibilityChanged?.invoke(visibility == VISIBLE && isShown)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -3465,12 +4006,13 @@ internal class StandbyLyricsColumn(
     }
 }
 
-private class StandbyContentRow(
+internal class StandbyContentRow(
     context: Context,
     private val rightPanel: LinearLayout,
     private val density: Float,
 ) : ViewGroup(context) {
     private var cutoutInsets = StandbyLandscapeCutoutInsets(0, 0, 0, 0)
+    private var fullHeightFraction: Float = 0f
     private var lastMetrics: StandbyLayoutMetrics? = null
 
     init {
@@ -3482,6 +4024,23 @@ private class StandbyContentRow(
     fun updateCutoutInsets(insets: StandbyLandscapeCutoutInsets) {
         if (cutoutInsets == insets) return
         cutoutInsets = insets
+        lastMetrics = null
+        requestLayout()
+    }
+
+    fun setFullHeightCover(enabled: Boolean) {
+        setFullHeightFraction(if (enabled) 1f else 0f)
+    }
+
+    fun setFullHeightFraction(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        if (clamped == fullHeightFraction ||
+            (clamped > 0f && clamped < 1f && abs(fullHeightFraction - clamped) <= 0.001f)
+        ) {
+            return
+        }
+        fullHeightFraction = clamped
+        lastMetrics = null
         requestLayout()
     }
 
@@ -3494,6 +4053,7 @@ private class StandbyContentRow(
             cutoutLeft = cutoutInsets.left.toFloat(),
             cutoutRight = cutoutInsets.right.toFloat(),
             density = density,
+            fullHeightFraction = fullHeightFraction,
         )
         lastMetrics = metrics
         val rightLeft = metrics.rightPanelLeft.roundToInt()
@@ -3516,6 +4076,7 @@ private class StandbyContentRow(
             cutoutLeft = cutoutInsets.left.toFloat(),
             cutoutRight = cutoutInsets.right.toFloat(),
             density = density,
+            fullHeightFraction = fullHeightFraction,
         )
         val rightLeft = metrics.rightPanelLeft.roundToInt()
         val rightTop = metrics.rightPanelTop.roundToInt()
@@ -4087,11 +4648,8 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
     val coverUnderlayView = ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
     }
-    val coverCard = FrameLayout(context).apply {
+    val staticCoverContainer = FrameLayout(context).apply {
         setBackgroundColor(0xFF1C1C1E.toInt())
-        clipToOutline = true
-        elevation = StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP * density
-        outlineProvider = StandbyCoverOutlineProvider()
         addView(
             coverUnderlayView,
             FrameLayout.LayoutParams(
@@ -4101,6 +4659,31 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         )
         addView(
             coverImageView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+    }
+    val coverTextureView = TextureView(context).apply {
+        isOpaque = false
+        alpha = 1f
+        visibility = View.GONE
+    }
+    val coverCard = StandbyCoverFadeFrameLayout(context).apply {
+        setBackgroundColor(Color.TRANSPARENT)
+        clipToOutline = true
+        elevation = StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP * density
+        outlineProvider = StandbyCoverOutlineProvider()
+        addView(
+            coverTextureView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        addView(
+            staticCoverContainer,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -4245,11 +4828,30 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
     root.heroCoverLayer.updateCutoutInsets(root.landscapeCutoutInsets)
     root.notificationLayer.updateCutoutInsets(root.landscapeCutoutInsets)
 
+    val contentUnderlayLayer = object : FrameLayout(context) {
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            super.onLayout(changed, left, top, right, bottom)
+            pivotX = (right - left) / 2f
+            pivotY = (bottom - top) / 2f
+        }
+    }.apply {
+        clipChildren = false
+        clipToPadding = false
+        isClickable = false
+        isFocusable = false
+    }
     val contentRow = StandbyContentRow(context, rightPanel, density)
     contentRow.updateCutoutInsets(root.landscapeCutoutInsets)
     root.onLandscapeCutoutInsetsChanged = contentRow::updateCutoutInsets
-    root.landscapeCanvas.addView(
+    contentUnderlayLayer.addView(
         contentRow,
+        FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        ),
+    )
+    root.landscapeCanvas.addView(
+        contentUnderlayLayer,
         FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -4285,6 +4887,10 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         coverCard = coverCard,
         coverUnderlayView = coverUnderlayView,
         coverImageView = coverImageView,
+        coverTextureView = coverTextureView,
+        staticCoverContainer = staticCoverContainer,
+        contentRowView = contentRow,
+        contentUnderlayLayer = contentUnderlayLayer,
         rightPanel = rightPanel,
         titleRow = titleRow,
         artistRow = artistRow,
@@ -4296,7 +4902,9 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         lyricsColumn = lyricsColumn,
         drawWakeLock = drawWakeLock,
         mainHandler = mainHandler,
-    )
+    ).also { created ->
+        root.onOverlayVisibilityChanged = created::onHostVisibilityChanged
+    }
 }
 
 internal fun NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
@@ -4495,12 +5103,307 @@ internal fun formatStandbyAnchorDebug(anchor: StandbyTransitionAnchor?): String 
 
 internal class StandbyCoverOutlineProvider : ViewOutlineProvider() {
     var cornerRadiusPx: Float? = null
+    var outlineLeftPx: Float? = null
+    var outlineWidthPx: Float? = null
 
     override fun getOutline(view: View, outline: Outline) {
-        val fallback = minOf(view.width, view.height) * StandbyAodPolicy.COVER_CORNER_FRACTION
+        val viewW = view.width.coerceAtLeast(1)
+        val left = outlineLeftPx?.roundToInt()?.coerceIn(0, (viewW - 1).coerceAtLeast(0)) ?: 0
+        val width = outlineWidthPx?.takeIf { it > 0f }
+            ?.roundToInt()
+            ?.coerceIn(1, (viewW - left).coerceAtLeast(1))
+            ?: (viewW - left).coerceAtLeast(1)
+        val fallback = minOf(width, view.height) * StandbyAodPolicy.COVER_CORNER_FRACTION
         val radius = cornerRadiusPx?.takeIf { it >= 0f }
-            ?.coerceAtMost(minOf(view.width, view.height) / 2f)
+            ?.coerceAtMost(minOf(width, view.height) / 2f)
             ?: fallback
-        outline.setRoundRect(0, 0, view.width, view.height, radius)
+        outline.setRoundRect(left, 0, left + width, view.height, radius)
+    }
+}
+
+internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(context) {
+    private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
+    private var cachedWidth: Int = -1
+    private var cachedCoreLeft: Int = -1
+    private var cachedCoreWidth: Int = -1
+    private var cachedFadeFraction: Float = -1f
+    private var cachedEffectWidth: Int = -1
+    private var cachedEffectHeight: Int = -1
+    private var cachedEffectCoreLeft: Int = -1
+    private var cachedEffectCoreWidth: Int = -1
+    private var cachedEffectLeftBlur: Float = -1f
+    private var cachedEffectFade: Float = -1f
+    private var cachedEffectNotificationBlur: Float = -1f
+    private var coreLeftOffsetPx: Float = 0f
+    private var coreWidthPx: Float = 0f
+    private var leftBlurWidthPx: Float = 0f
+    private var notificationBlurPx: Float = 0f
+    private var fullHeightFraction: Float = 0f
+    private var progressiveRenderEffectAttached: Boolean = false
+    private var notificationBlurAttached: Boolean = false
+
+    var horizontalFadeFraction: Float = 0f
+        private set
+
+    internal val isProgressiveRenderEffectAttachedForTest: Boolean
+        get() = progressiveRenderEffectAttached
+    internal val isNotificationBlurAttachedForTest: Boolean
+        get() = notificationBlurAttached
+
+    internal fun resolvedCoreLeftPx(totalWidthPx: Int): Int {
+        val safeTotal = totalWidthPx.coerceAtLeast(1)
+        return (coreLeftOffsetPx.takeIf { it > 0.5f }?.roundToInt() ?: 0)
+            .coerceIn(0, (safeTotal - 1).coerceAtLeast(0))
+    }
+
+    internal fun resolvedCoreWidthPx(totalWidthPx: Int): Int {
+        val safeTotal = totalWidthPx.coerceAtLeast(1)
+        val left = resolvedCoreLeftPx(safeTotal)
+        val maxW = (safeTotal - left).coerceAtLeast(1)
+        return if (coreWidthPx > 0.5f) {
+            coreWidthPx.roundToInt().coerceIn(1, maxW)
+        } else {
+            maxW
+        }
+    }
+
+    internal fun setCoreLayoutMetrics(
+        coreLeftOffsetPx: Float = 0f,
+        coreWidthPx: Float,
+        leftBlurWidthPx: Float,
+    ) {
+        val safeCoreLeft = coreLeftOffsetPx.coerceAtLeast(0f)
+        val safeCore = coreWidthPx.coerceAtLeast(0f)
+        val safeLeftBlur = leftBlurWidthPx.coerceAtLeast(0f)
+        val coreLeftChanged = abs(this.coreLeftOffsetPx - safeCoreLeft) > 0.5f
+        val coreChanged = abs(this.coreWidthPx - safeCore) > 0.5f
+        val leftChanged = abs(this.leftBlurWidthPx - safeLeftBlur) > 0.5f
+        if (!coreLeftChanged && !coreChanged && !leftChanged) return
+        this.coreLeftOffsetPx = safeCoreLeft
+        this.coreWidthPx = safeCore
+        this.leftBlurWidthPx = safeLeftBlur
+        if (coreLeftChanged || coreChanged) {
+            cachedWidth = -1
+            requestLayout()
+        }
+        updateRenderEffectChain()
+    }
+
+    internal fun setNotificationBlurPx(blurPx: Float) {
+        val quantized = StandbyNotificationPolicy.quantizeBlurRadiusPx(blurPx.coerceAtLeast(0f))
+        if (abs(notificationBlurPx - quantized) <= 0.01f &&
+            (quantized <= 0f) == (!notificationBlurAttached)
+        ) {
+            return
+        }
+        notificationBlurPx = quantized
+        updateRenderEffectChain()
+    }
+
+    internal fun shouldDrawSoftwareFadeMask(isHardwareAccelerated: Boolean): Boolean =
+        horizontalFadeFraction > 0.001f && !(progressiveRenderEffectAttached && isHardwareAccelerated)
+
+    fun setFullHeightAppearance(
+        fullHeightFraction: Float,
+        fadeFraction: Float,
+        morphCornerRadiusPx: Float? = null,
+    ) {
+        val clampedStyle = fullHeightFraction.coerceIn(0f, 1f)
+        val clampedFade = if (clampedStyle > 0.001f) fadeFraction.coerceIn(0f, 1f) else 0f
+        this.fullHeightFraction = clampedStyle
+        val shouldClipOutline = clampedStyle <= 0.001f ||
+            (morphCornerRadiusPx != null && morphCornerRadiusPx > 0.5f)
+        if (clipToOutline != shouldClipOutline) {
+            clipToOutline = shouldClipOutline
+        }
+        val fadeChanged = horizontalFadeFraction != clampedFade && (
+            clampedFade == 0f ||
+                clampedFade == 1f ||
+                abs(horizontalFadeFraction - clampedFade) > 0.002f
+            )
+        if (fadeChanged) {
+            horizontalFadeFraction = clampedFade
+            cachedFadeFraction = -1f
+            updateRenderEffectChain()
+            invalidate()
+        } else {
+            updateRenderEffectChain()
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val totalW = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        val totalH = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
+        val childCoreW = resolvedCoreWidthPx(totalW)
+        val childWSpec = MeasureSpec.makeMeasureSpec(childCoreW, MeasureSpec.EXACTLY)
+        val childHSpec = MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility != View.GONE) {
+                child.measure(childWSpec, childHSpec)
+            }
+        }
+        setMeasuredDimension(totalW, totalH)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val totalW = (right - left).coerceAtLeast(1)
+        val totalH = (bottom - top).coerceAtLeast(1)
+        val childCoreLeft = resolvedCoreLeftPx(totalW)
+        val childCoreW = resolvedCoreWidthPx(totalW)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility != View.GONE) {
+                child.layout(childCoreLeft, 0, childCoreLeft + childCoreW, totalH)
+            }
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw || h != oldh) {
+            cachedWidth = -1
+            updateRenderEffectChain()
+        }
+    }
+
+    private fun updateRenderEffectChain() {
+        val w = width
+        val h = height
+        val quantizedFade = StandbyCoverFadeEffect.quantizeFadeFraction(horizontalFadeFraction)
+        val childCoreLeft = resolvedCoreLeftPx(w.coerceAtLeast(1))
+        val childCoreW = resolvedCoreWidthPx(w.coerceAtLeast(1))
+        val leftBlur = leftBlurWidthPx.coerceIn(0f, w.coerceAtLeast(1).toFloat())
+        val wantProgressive = quantizedFade > 0.001f && w > 1 && h > 1
+        val wantNotifBlur = notificationBlurPx > 0.1f && w > 0 && h > 0
+        if (!wantProgressive && !wantNotifBlur) {
+            if (progressiveRenderEffectAttached ||
+                notificationBlurAttached ||
+                cachedEffectWidth != -1 ||
+                cachedEffectHeight != -1 ||
+                cachedEffectNotificationBlur > 0f
+            ) {
+                runCatching { setRenderEffect(null) }
+                progressiveRenderEffectAttached = false
+                notificationBlurAttached = false
+                cachedEffectWidth = -1
+                cachedEffectHeight = -1
+                cachedEffectCoreLeft = -1
+                cachedEffectCoreWidth = -1
+                cachedEffectLeftBlur = -1f
+                cachedEffectFade = -1f
+                cachedEffectNotificationBlur = -1f
+            }
+            return
+        }
+        if (cachedEffectWidth == w &&
+            cachedEffectHeight == h &&
+            cachedEffectCoreLeft == childCoreLeft &&
+            cachedEffectCoreWidth == childCoreW &&
+            abs(cachedEffectLeftBlur - leftBlur) <= 0.5f &&
+            cachedEffectFade == quantizedFade &&
+            abs(cachedEffectNotificationBlur - notificationBlurPx) <= 0.01f
+        ) {
+            return
+        }
+        val progressiveEffect = if (wantProgressive) {
+            StandbyCoverFadeEffect.buildHardwareProgressiveFadeEffect(
+                widthPx = w.toFloat(),
+                heightPx = h.toFloat(),
+                coreLeftPx = childCoreLeft.toFloat(),
+                coreWidthPx = childCoreW.toFloat(),
+                leftBlurWidthPx = leftBlur,
+                fadeFraction = quantizedFade,
+            )
+        } else {
+            null
+        }
+        val notifBlurEffect = if (wantNotifBlur) {
+            runCatching {
+                RenderEffect.createBlurEffect(
+                    notificationBlurPx,
+                    notificationBlurPx,
+                    Shader.TileMode.CLAMP,
+                )
+            }.getOrNull()
+        } else {
+            null
+        }
+        val combinedEffect = when {
+            progressiveEffect != null && notifBlurEffect != null ->
+                runCatching { RenderEffect.createChainEffect(notifBlurEffect, progressiveEffect) }
+                    .getOrNull() ?: notifBlurEffect
+            progressiveEffect != null -> progressiveEffect
+            else -> notifBlurEffect
+        }
+        val attached = if (combinedEffect != null) {
+            runCatching {
+                setRenderEffect(combinedEffect)
+                true
+            }.getOrDefault(false)
+        } else {
+            runCatching { setRenderEffect(null) }
+            false
+        }
+        progressiveRenderEffectAttached = attached && progressiveEffect != null
+        notificationBlurAttached = attached && notifBlurEffect != null
+        cachedEffectWidth = w
+        cachedEffectHeight = h
+        cachedEffectCoreLeft = childCoreLeft
+        cachedEffectCoreWidth = childCoreW
+        cachedEffectLeftBlur = leftBlur
+        cachedEffectFade = quantizedFade
+        cachedEffectNotificationBlur = notificationBlurPx
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val fade = horizontalFadeFraction
+        val w = width
+        val h = height
+        if (fade <= 0.001f || w <= 0 || h <= 0) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        if (!shouldDrawSoftwareFadeMask(canvas.isHardwareAccelerated)) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        val childCoreLeft = resolvedCoreLeftPx(w)
+        val childCoreW = resolvedCoreWidthPx(w)
+        if (cachedWidth != w ||
+            cachedCoreLeft != childCoreLeft ||
+            cachedCoreWidth != childCoreW ||
+            abs(cachedFadeFraction - fade) > 0.002f
+        ) {
+            val (positions, alphas) = StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
+                fadeFraction = fade,
+                totalWidthPx = w.toFloat(),
+                coreWidthPx = childCoreW.toFloat(),
+                coreLeftPx = childCoreLeft.toFloat(),
+            )
+            val colors = IntArray(alphas.size) { index ->
+                val alphaByte = (alphas[index] * 255f).roundToInt().coerceIn(0, 255)
+                alphaByte shl 24 or 0x00FFFFFF
+            }
+            maskPaint.shader = LinearGradient(
+                0f,
+                0f,
+                w.toFloat(),
+                0f,
+                colors,
+                positions,
+                Shader.TileMode.CLAMP,
+            )
+            cachedWidth = w
+            cachedCoreLeft = childCoreLeft
+            cachedCoreWidth = childCoreW
+            cachedFadeFraction = fade
+        }
+        val saveCount = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
+        super.dispatchDraw(canvas)
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
+        canvas.restoreToCount(saveCount)
     }
 }

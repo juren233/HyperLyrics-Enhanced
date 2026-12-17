@@ -855,6 +855,12 @@
     <string name="option_aod_standby_clock_extra_month_day">月日</string>
     <string name="option_aod_standby_clock_extra_lunar">农历</string>
     <string name="option_aod_standby_clock_extra_weekday">星期</string>
+    <string name="title_aod_standby_animated_cover">动态封面</string>
+    <string name="summary_aod_standby_animated_cover">现仅支持 Apple Music</string>
+    <string name="option_aod_standby_animated_cover_off">不开启</string>
+    <string name="option_aod_standby_animated_cover_on">开启</string>
+    <string name="option_aod_standby_animated_cover_always">始终</string>
+    <string name="summary_aod_standby_animated_cover_always">非动态封面也使用该样式</string>
     <string name="title_aod_standby_notification_mode">通知提醒</string>
     <string name="option_aod_standby_notification_off">不显示</string>
     <string name="option_aod_standby_notification_icon_and_app">仅图标与应用名</string>

@@ -17,6 +17,16 @@ object AppleMusicPreferenceKeys {
     const val DEBUG_APPLE_PRONUNCIATION_DIAGNOSTIC_METHOD =
         "debug_apple_pronunciation_diagnostic"
     const val KEY_HOOK_ENABLE_AOD_LYRICS = "key_hook_enable_aod_lyrics"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STYLE = "key_hook_lock_screen_aod_style"
+    const val LOCK_SCREEN_AOD_STYLE_CARD = 0
+    const val LOCK_SCREEN_AOD_STYLE_STANDBY = 1
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE = LOCK_SCREEN_AOD_STYLE_CARD
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER =
+        "key_hook_lock_screen_aod_standby_animated_cover"
+    const val AOD_STANDBY_ANIMATED_COVER_OFF = 0
+    const val AOD_STANDBY_ANIMATED_COVER_ON = 1
+    const val AOD_STANDBY_ANIMATED_COVER_ALWAYS = 2
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER = AOD_STANDBY_ANIMATED_COVER_OFF
     const val KEY_HOOK_APPLE_MUSIC_MATCH_ONLINE_TRANSLATION =
         "key_hook_apple_music_match_online_translation"
     const val KEY_HOOK_APPLE_MUSIC_CONTENT_UI_LANGUAGE =

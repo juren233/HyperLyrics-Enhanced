@@ -1,0 +1,332 @@
+/*
+ * Copyright 2026 juren233
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+package com.juren233.hyperlyricsenhanced.root.mediacard.notification
+
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import com.juren233.hyperlyricsenhanced.BuildConfig
+import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
+
+/**
+ * 全屏 StandBy 方案 C 左右边缘解耦 AGSL 渐进模糊构造器：
+ * - 左侧摄像头区（`0..uLeftBlurPx`）：纯渐进模糊且保持完全不透明（`alpha ≡ 1.0`，绝不透出背景流光）；
+ * - 右侧外扩出血区（`uCoreRightPx..widthPx`）：Pass H1 对超核心区横坐标做镜像钳位采样生成真实色彩外扩，
+ *   并通过 `rightBlurStartSteady = 0.70 * coreWidth` 领先 `rightAlphaStartSteady = 0.77 * coreWidth`
+ *   形成模糊先行、后段 `smootherStep` C² 溶解的大气云雾效果；
+ * - 使用 `ThreadLocal` 缓存预编译 4 个 `RuntimeShader`（H1/V1/H2/V2），避免进退场 60fps 逐帧重编译 SkSL。
+ */
+internal object StandbyCoverFadeEffect {
+
+    private const val FADE_QUANTIZE_STEPS = 256f
+    private val loggedInitialBuild = AtomicBoolean(false)
+
+    private val AGSL_PASS_H1 = buildPassAgsl(stage = 1, vertical = false, applyFinalAlpha = false)
+    private val AGSL_PASS_V1 = buildPassAgsl(stage = 1, vertical = true, applyFinalAlpha = false)
+    private val AGSL_PASS_H2 = buildPassAgsl(stage = 2, vertical = false, applyFinalAlpha = false)
+    private val AGSL_PASS_V2 = buildPassAgsl(stage = 2, vertical = true, applyFinalAlpha = true)
+
+    private class ShaderBundle(
+        val h1: RuntimeShader,
+        val v1: RuntimeShader,
+        val h2: RuntimeShader,
+        val v2: RuntimeShader,
+    )
+
+    private val shaderCache = ThreadLocal<ShaderBundle>()
+
+    fun quantizeFadeFraction(fadeFraction: Float): Float {
+        val clamped = fadeFraction.coerceIn(0f, 1f)
+        if (clamped <= 0.001f) return 0f
+        if (clamped >= 0.999f) return 1f
+        return (clamped * FADE_QUANTIZE_STEPS).roundToInt() / FADE_QUANTIZE_STEPS
+    }
+
+    fun buildHardwareProgressiveFadeEffect(
+        widthPx: Float,
+        heightPx: Float,
+        coreLeftPx: Float = 0f,
+        coreWidthPx: Float = widthPx,
+        leftBlurWidthPx: Float = 0f,
+        fadeFraction: Float,
+    ): RenderEffect? {
+        if (!widthPx.isFinite() || widthPx <= 1f || !heightPx.isFinite() || heightPx <= 1f) {
+            return null
+        }
+        val clampedFade = fadeFraction.coerceIn(0f, 1f)
+        if (clampedFade <= 0.001f) return null
+
+        val safeCoreLeft = coreLeftPx.coerceIn(0f, (widthPx - 1f).coerceAtLeast(0f))
+        val safeCoreWidth = coreWidthPx.coerceIn(1f, (widthPx - safeCoreLeft).coerceAtLeast(1f))
+        val safeCoreRight = (safeCoreLeft + safeCoreWidth).coerceIn(safeCoreLeft + 1f, widthPx)
+        val safeLeftBlur = leftBlurWidthPx.coerceIn(0f, widthPx)
+        val leftMaxSigma = heightPx * StandbyAodPolicy.FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION
+        val rightMaxSigma = heightPx * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
+        val stage1Cap = heightPx * StandbyAodPolicy.FULL_HEIGHT_PROGRESSIVE_BLUR_STAGE1_CAP_FRACTION
+
+        val outcome = runCatching {
+            val bundle = shaderCache.get() ?: ShaderBundle(
+                h1 = RuntimeShader(AGSL_PASS_H1),
+                v1 = RuntimeShader(AGSL_PASS_V1),
+                h2 = RuntimeShader(AGSL_PASS_H2),
+                v2 = RuntimeShader(AGSL_PASS_V2),
+            ).also { shaderCache.set(it) }
+
+            val h1 = configurePassEffect(
+                shader = bundle.h1,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                coreLeftPx = safeCoreLeft,
+                coreRightPx = safeCoreRight,
+                leftBlurPx = safeLeftBlur,
+                leftMaxSigma = leftMaxSigma,
+                rightMaxSigma = rightMaxSigma,
+                stage1Cap = stage1Cap,
+                fadeFraction = clampedFade,
+            )
+            val v1 = configurePassEffect(
+                shader = bundle.v1,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                coreLeftPx = safeCoreLeft,
+                coreRightPx = safeCoreRight,
+                leftBlurPx = safeLeftBlur,
+                leftMaxSigma = leftMaxSigma,
+                rightMaxSigma = rightMaxSigma,
+                stage1Cap = stage1Cap,
+                fadeFraction = clampedFade,
+            )
+            val h2 = configurePassEffect(
+                shader = bundle.h2,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                coreLeftPx = safeCoreLeft,
+                coreRightPx = safeCoreRight,
+                leftBlurPx = safeLeftBlur,
+                leftMaxSigma = leftMaxSigma,
+                rightMaxSigma = rightMaxSigma,
+                stage1Cap = stage1Cap,
+                fadeFraction = clampedFade,
+            )
+            val v2 = configurePassEffect(
+                shader = bundle.v2,
+                widthPx = widthPx,
+                heightPx = heightPx,
+                coreLeftPx = safeCoreLeft,
+                coreRightPx = safeCoreRight,
+                leftBlurPx = safeLeftBlur,
+                leftMaxSigma = leftMaxSigma,
+                rightMaxSigma = rightMaxSigma,
+                stage1Cap = stage1Cap,
+                fadeFraction = clampedFade,
+            )
+
+            val chainV1 = RenderEffect.createChainEffect(v1, h1)
+            val chainH2 = RenderEffect.createChainEffect(h2, chainV1)
+            RenderEffect.createChainEffect(v2, chainH2)
+        }
+        if (BuildConfig.DEBUG && loggedInitialBuild.compareAndSet(false, true)) {
+            outcome.onSuccess {
+                HookLogger.i(
+                    "StandbyAnimatedCover",
+                    "AGSL 4-Pass 方案 C 渐进模糊构建成功: ${widthPx.toInt()}x${heightPx.toInt()}, core=[${safeCoreLeft.toInt()}..${safeCoreRight.toInt()}], leftBlur=${safeLeftBlur.toInt()}, leftSigma=$leftMaxSigma, rightSigma=$rightMaxSigma",
+                )
+            }.onFailure { err ->
+                HookLogger.i(
+                    "StandbyAnimatedCover",
+                    "AGSL 渐进模糊不可用，回退软件 C² 渐隐: ${err.javaClass.simpleName}: ${err.message}",
+                )
+            }
+        }
+        return outcome.getOrNull()
+    }
+
+    private fun configurePassEffect(
+        shader: RuntimeShader,
+        widthPx: Float,
+        heightPx: Float,
+        coreLeftPx: Float,
+        coreRightPx: Float,
+        leftBlurPx: Float,
+        leftMaxSigma: Float,
+        rightMaxSigma: Float,
+        stage1Cap: Float,
+        fadeFraction: Float,
+    ): RenderEffect {
+        shader.setFloatUniform("uSize", widthPx, heightPx)
+        shader.setFloatUniform("uCoreLeftPx", coreLeftPx)
+        shader.setFloatUniform("uCoreRightPx", coreRightPx)
+        shader.setFloatUniform("uLeftBlurPx", leftBlurPx)
+        shader.setFloatUniform("uLeftMaxSigma", leftMaxSigma)
+        shader.setFloatUniform("uRightMaxSigma", rightMaxSigma)
+        shader.setFloatUniform("uStage1Cap", stage1Cap)
+        shader.setFloatUniform("uFade", fadeFraction)
+        return RenderEffect.createRuntimeShaderEffect(shader, "contents")
+    }
+
+    private fun buildPassAgsl(
+        stage: Int,
+        vertical: Boolean,
+        applyFinalAlpha: Boolean,
+    ): String {
+        val sampleExpr = when {
+            stage == 1 && !vertical -> """
+                float2 samplePos = float2(mirrorX(coord.x + offset, cMin, cMax), clamp(coord.y, 0.5, yMax));
+            """.trimIndent()
+            vertical -> "float2 samplePos = float2(clamp(coord.x, 0.5, xMax), clamp(coord.y + offset, 0.5, yMax));"
+            else -> "float2 samplePos = float2(clamp(coord.x + offset, 0.5, xMax), clamp(coord.y, 0.5, yMax));"
+        }
+
+        val blurLoop = """
+            float stepPx = max(0.5, (2.0 * s) / 8.0);
+            float invTwoSigmaSq = 1.0 / max(2.0 * s * s, 0.0001);
+            float4 accum = float4(0.0, 0.0, 0.0, 0.0);
+            float wSum = 0.0;
+            for (int i = -8; i <= 8; i++) {
+                float offset = float(i) * stepPx;
+                float w = exp(-(offset * offset) * invTwoSigmaSq);
+                $sampleExpr
+                accum += float4(contents.eval(samplePos)) * w;
+                wSum += w;
+            }
+        """.trimIndent()
+
+        val boundsSetup = """
+            float coreWidth = max(1.0, uCoreRightPx - uCoreLeftPx);
+            float blurStartX = mix(uCoreRightPx - 1.0, uCoreLeftPx + coreWidth * ${StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION}, uFade);
+            float blurEndX = mix(uCoreRightPx, uSize.x, uFade);
+        """.trimIndent()
+
+        val body = when {
+            stage == 1 && !vertical -> """
+                float x = coord.x;
+                float xMax = max(0.5, uSize.x - 0.5);
+                float cMin = min(uCoreLeftPx + 2.5, xMax);
+                float cMax = max(cMin, uCoreRightPx - 2.5);
+                float yMax = max(0.5, uSize.y - 0.5);
+                $boundsSetup
+                float targetSigma = computeSigma(x, blurStartX, blurEndX);
+                if (targetSigma < 0.12 && x >= uLeftBlurPx && x >= cMin && x <= cMax) {
+                    return contents.eval(coord);
+                }
+                float s = min(targetSigma, uStage1Cap);
+                if (s < 0.12) {
+                    return contents.eval(float2(mirrorX(x, cMin, cMax), clamp(coord.y, 0.5, yMax)));
+                }
+                $blurLoop
+                return half4(accum / max(wSum, 0.0001));
+            """.trimIndent()
+            stage == 1 && vertical -> """
+                float x = coord.x;
+                float xMax = max(0.5, uSize.x - 0.5);
+                float yMax = max(0.5, uSize.y - 0.5);
+                $boundsSetup
+                float targetSigma = computeSigma(x, blurStartX, blurEndX);
+                if (targetSigma < 0.12) {
+                    return contents.eval(coord);
+                }
+                float s = min(targetSigma, uStage1Cap);
+                if (s < 0.12) {
+                    return contents.eval(coord);
+                }
+                $blurLoop
+                return half4(accum / max(wSum, 0.0001));
+            """.trimIndent()
+            applyFinalAlpha -> """
+                float x = coord.x;
+                float xMax = max(0.5, uSize.x - 0.5);
+                float yMax = max(0.5, uSize.y - 0.5);
+                $boundsSetup
+                float alphaStartX = mix(uCoreRightPx - 1.0, uCoreLeftPx + coreWidth * ${StandbyAodPolicy.FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION}, uFade);
+                float alphaEndX = mix(uCoreRightPx, uSize.x, uFade);
+                float targetSigma = computeSigma(x, blurStartX, blurEndX);
+                if (targetSigma <= uStage1Cap + 0.05 && x <= alphaStartX) {
+                    return contents.eval(coord);
+                }
+                float4 blurColor;
+                if (targetSigma <= uStage1Cap + 0.05) {
+                    blurColor = float4(contents.eval(coord));
+                } else {
+                    float s = sqrt(max(0.0, targetSigma * targetSigma - uStage1Cap * uStage1Cap));
+                    if (s < 0.12) {
+                        blurColor = float4(contents.eval(coord));
+                    } else {
+                        $blurLoop
+                        blurColor = accum / max(wSum, 0.0001);
+                    }
+                }
+                float dRightAlpha = clamp((x - alphaStartX) / max(alphaEndX - alphaStartX, 1.0), 0.0, 1.0);
+                float invD = 1.0 - dRightAlpha;
+                float finalAlpha = clamp(invD * invD * invD * (invD * (6.0 * invD - 15.0) + 10.0), 0.0, 1.0);
+                return half4(blurColor * finalAlpha);
+            """.trimIndent()
+            else -> """
+                float x = coord.x;
+                float xMax = max(0.5, uSize.x - 0.5);
+                float yMax = max(0.5, uSize.y - 0.5);
+                $boundsSetup
+                float targetSigma = computeSigma(x, blurStartX, blurEndX);
+                if (targetSigma <= uStage1Cap + 0.05) {
+                    return contents.eval(coord);
+                }
+                float s = sqrt(max(0.0, targetSigma * targetSigma - uStage1Cap * uStage1Cap));
+                if (s < 0.12) {
+                    return contents.eval(coord);
+                }
+                $blurLoop
+                return half4(accum / max(wSum, 0.0001));
+            """.trimIndent()
+        }
+
+        return """
+            uniform shader contents;
+            uniform float2 uSize;
+            uniform float uCoreLeftPx;
+            uniform float uCoreRightPx;
+            uniform float uLeftBlurPx;
+            uniform float uLeftMaxSigma;
+            uniform float uRightMaxSigma;
+            uniform float uStage1Cap;
+            uniform float uFade;
+
+            float mirrorX(float rawX, float cMin, float cMax) {
+                float mx = rawX;
+                if (mx < cMin) {
+                    mx = cMin + (cMin - mx) * 0.5;
+                } else if (mx > cMax) {
+                    mx = cMax - (mx - cMax) * 0.5;
+                }
+                return clamp(mx, cMin, cMax);
+            }
+
+            float computeSigma(float xPx, float blurStartX, float blurEndX) {
+                float dLeft = uLeftBlurPx > 0.5
+                    ? clamp((uLeftBlurPx - xPx) / max(uLeftBlurPx, 1.0), 0.0, 1.0)
+                    : 0.0;
+                float sigmaLeft = uLeftMaxSigma * uFade * (dLeft * sqrt(max(dLeft, 0.0)));
+                float dRightBlur = clamp((xPx - blurStartX) / max(blurEndX - blurStartX, 1.0), 0.0, 1.0);
+                float sigmaRight = uRightMaxSigma * uFade * (dRightBlur * sqrt(max(dRightBlur, 0.0)));
+                return max(sigmaLeft, sigmaRight);
+            }
+
+            half4 main(float2 coord) {
+                $body
+            }
+        """.trimIndent()
+    }
+}

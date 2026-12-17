@@ -2,8 +2,13 @@ package com.juren233.hyperlyricsenhanced.root.island
 
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 
-/** Pure timing policy for the end-of-song next-track preview. */
+/** Pure timing and formatting policy for the end-of-song next-track preview. */
 internal object NextSongPreviewPolicy {
+    fun formatSongInfo(title: String, artist: String): String =
+        listOf(title.trim(), artist.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" - ")
+
     fun reservesSlot(
         previewStyle: Int,
         targetIsLeft: Boolean?,

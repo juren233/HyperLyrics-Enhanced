@@ -755,6 +755,17 @@ data class OfficialProviderNextTrackFrame(
     val nextDurationMs: Long,
 )
 
+data class OfficialProviderAnimatedArtworkFrame(
+    val clear: Boolean,
+    val currentId: String,
+    val currentTitle: String,
+    val currentArtist: String,
+    val albumId: String,
+    val videoUrl: String,
+    val previewImageUrl: String,
+    val aspectRatio: Float,
+)
+
 /**
  * Additive control channel transported through Lyricon's existing sendText call.
  * Reserved frames are consumed by Central and must never reach plain-text lyrics.
@@ -762,12 +773,18 @@ data class OfficialProviderNextTrackFrame(
 object OfficialProviderControlProtocol {
     const val CONTROL_ONLY_METADATA_KEY = "hle.control_only"
     const val NEXT_TRACK_PREFIX = "\u001eHLE_OFFICIAL_NEXT_TRACK_V1|"
+    const val ANIMATED_ARTWORK_PREFIX = "\u001eHLE_OFFICIAL_ANIMATED_ARTWORK_V1|"
+
+    const val CHANNEL_NEXT_TRACK = "next_track"
+    const val CHANNEL_ANIMATED_ARTWORK = "animated_artwork"
 
     private const val UPDATE_OPERATION = "U"
     private const val CLEAR_OPERATION = "C"
     private const val FIELD_COUNT = 9
+    private const val ANIMATED_ARTWORK_FIELD_COUNT = 8
     private const val MAX_FRAME_LENGTH = 16 * 1024
     private const val MAX_FIELD_LENGTH = 1024
+    private const val MAX_URL_FIELD_LENGTH = 2048
 
     fun encodeNextTrack(
         currentId: String,
@@ -806,10 +823,54 @@ object OfficialProviderControlProtocol {
         nextDurationMs = -1L,
     )
 
-    fun isReservedFrame(text: String?): Boolean = text?.startsWith(NEXT_TRACK_PREFIX) == true
+    fun encodeAnimatedArtwork(
+        currentId: String,
+        currentTitle: String,
+        currentArtist: String,
+        albumId: String = "",
+        videoUrl: String,
+        previewImageUrl: String = "",
+        aspectRatio: Float = 1f,
+    ): String = encodeAnimatedArtworkInternal(
+        operation = UPDATE_OPERATION,
+        currentId = currentId,
+        currentTitle = currentTitle,
+        currentArtist = currentArtist,
+        albumId = albumId,
+        videoUrl = videoUrl,
+        previewImageUrl = previewImageUrl,
+        aspectRatio = aspectRatio.takeIf { it.isFinite() && it > 0f } ?: 1f,
+    )
+
+    fun encodeAnimatedArtworkClear(
+        currentId: String = "",
+        currentTitle: String = "",
+        currentArtist: String = "",
+    ): String = encodeAnimatedArtworkInternal(
+        operation = CLEAR_OPERATION,
+        currentId = currentId,
+        currentTitle = currentTitle,
+        currentArtist = currentArtist,
+        albumId = "",
+        videoUrl = "",
+        previewImageUrl = "",
+        aspectRatio = 0f,
+    )
+
+    fun isReservedFrame(text: String?): Boolean =
+        text?.startsWith(NEXT_TRACK_PREFIX) == true ||
+            text?.startsWith(ANIMATED_ARTWORK_PREFIX) == true
+
+    fun frameChannelKey(text: String?): String? = when {
+        text?.startsWith(NEXT_TRACK_PREFIX) == true -> CHANNEL_NEXT_TRACK
+        text?.startsWith(ANIMATED_ARTWORK_PREFIX) == true -> CHANNEL_ANIMATED_ARTWORK
+        else -> null
+    }
 
     fun decodeNextTrack(text: String?): OfficialProviderNextTrackFrame? {
-        if (!isReservedFrame(text) || text == null || text.length > MAX_FRAME_LENGTH) return null
+        if (text == null || !text.startsWith(NEXT_TRACK_PREFIX) || text.length > MAX_FRAME_LENGTH) {
+            return null
+        }
         val fields = text.removePrefix(NEXT_TRACK_PREFIX).split('|')
         if (fields.size != FIELD_COUNT) return null
         val operation = fields[0]
@@ -828,6 +889,34 @@ object OfficialProviderControlProtocol {
             nextDurationMs = duration,
         )
         return frame.takeIf { it.clear || it.nextTitle.isNotBlank() }
+    }
+
+    fun decodeAnimatedArtwork(text: String?): OfficialProviderAnimatedArtworkFrame? {
+        if (text == null || !text.startsWith(ANIMATED_ARTWORK_PREFIX) || text.length > MAX_FRAME_LENGTH) {
+            return null
+        }
+        val fields = text.removePrefix(ANIMATED_ARTWORK_PREFIX).split('|')
+        if (fields.size != ANIMATED_ARTWORK_FIELD_COUNT) return null
+        val operation = fields[0]
+        if (operation != UPDATE_OPERATION && operation != CLEAR_OPERATION) return null
+        val currentId = decodeField(fields[1], MAX_FIELD_LENGTH) ?: return null
+        val currentTitle = decodeField(fields[2], MAX_FIELD_LENGTH) ?: return null
+        val currentArtist = decodeField(fields[3], MAX_FIELD_LENGTH) ?: return null
+        val albumId = decodeField(fields[4], MAX_FIELD_LENGTH) ?: return null
+        val videoUrl = decodeField(fields[5], MAX_URL_FIELD_LENGTH) ?: return null
+        val previewImageUrl = decodeField(fields[6], MAX_URL_FIELD_LENGTH) ?: return null
+        val aspectRatio = fields[7].toFloatOrNull()?.takeIf { it.isFinite() && it >= 0f } ?: return null
+        val frame = OfficialProviderAnimatedArtworkFrame(
+            clear = operation == CLEAR_OPERATION,
+            currentId = currentId,
+            currentTitle = currentTitle,
+            currentArtist = currentArtist,
+            albumId = albumId,
+            videoUrl = videoUrl,
+            previewImageUrl = previewImageUrl,
+            aspectRatio = aspectRatio,
+        )
+        return frame.takeIf { it.clear || it.videoUrl.isNotBlank() }
     }
 
     private fun encode(
@@ -859,11 +948,32 @@ object OfficialProviderControlProtocol {
         append(nextDurationMs.coerceAtLeast(-1L))
     }
 
+    private fun encodeAnimatedArtworkInternal(
+        operation: String,
+        currentId: String,
+        currentTitle: String,
+        currentArtist: String,
+        albumId: String,
+        videoUrl: String,
+        previewImageUrl: String,
+        aspectRatio: Float,
+    ): String = buildString {
+        append(ANIMATED_ARTWORK_PREFIX)
+        append(operation)
+        append('|').append(encodeField(currentId.take(MAX_FIELD_LENGTH)))
+        append('|').append(encodeField(currentTitle.take(MAX_FIELD_LENGTH)))
+        append('|').append(encodeField(currentArtist.take(MAX_FIELD_LENGTH)))
+        append('|').append(encodeField(albumId.take(MAX_FIELD_LENGTH)))
+        append('|').append(encodeField(videoUrl.take(MAX_URL_FIELD_LENGTH)))
+        append('|').append(encodeField(previewImageUrl.take(MAX_URL_FIELD_LENGTH)))
+        append('|').append(aspectRatio)
+    }
+
     private fun encodeField(value: String): String = Base64.getUrlEncoder()
         .withoutPadding()
         .encodeToString(value.toByteArray(StandardCharsets.UTF_8))
 
-    private fun decodeField(value: String): String? = runCatching {
+    private fun decodeField(value: String, maxLength: Int = MAX_FIELD_LENGTH): String? = runCatching {
         String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8)
-    }.getOrNull()?.takeIf { it.length <= MAX_FIELD_LENGTH }
+    }.getOrNull()?.takeIf { it.length <= maxLength }
 }

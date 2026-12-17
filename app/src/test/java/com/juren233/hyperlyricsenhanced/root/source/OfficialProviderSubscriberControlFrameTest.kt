@@ -65,4 +65,26 @@ class OfficialProviderSubscriberControlFrameTest {
         assertTrue(decision.consumed)
         assertNull(decision.frame)
     }
+
+    @Test
+    fun `animated artwork control frame with or without unit separator is consumed and decoded`() {
+        val encoded = OfficialProviderControlProtocol.encodeAnimatedArtwork(
+            currentId = "2130340447",
+            currentTitle = "INTERGALACTIA",
+            currentArtist = "IA/KIRA",
+            albumId = "999",
+            videoUrl = "https://cdn.example.com/motion.m3u8",
+            previewImageUrl = "https://cdn.example.com/frame.jpg",
+            aspectRatio = 0.75f,
+        )
+        val full = OfficialProviderSubscriberControlFrame.inspect(encoded)
+        assertTrue(full.consumed)
+        assertNull(full.frame)
+        assertEquals("https://cdn.example.com/motion.m3u8", full.animatedArtworkFrame?.videoUrl)
+        assertEquals(0.75f, full.animatedArtworkFrame?.aspectRatio ?: 0f, 0.001f)
+
+        val stripped = OfficialProviderSubscriberControlFrame.inspect(encoded.drop(1))
+        assertTrue(stripped.consumed)
+        assertEquals("999", stripped.animatedArtworkFrame?.albumId)
+    }
 }

@@ -3,11 +3,16 @@ package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -43,6 +48,7 @@ import com.juren233.hyperlyricsenhanced.common.media.NowPlayingLyricLine
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPolicy
 import com.juren233.hyperlyricsenhanced.ui.ComposeMainDispatcher
+import com.juren233.hyperlyricsenhanced.ui.WindowScreenshot
 import com.juren233.hyperlyricsenhanced.ui.component.TOP_BAR_BOTTOM_CONTENT_TEST_TAG
 import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Navigator
@@ -52,6 +58,7 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.LocalNow
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.nowplaying.NowPlayingOverride
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -63,9 +70,11 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.time.Duration
 
 /**
  * 锁屏 AOD / 自定义 AOD 设置页改版界面测试（使用 -PhleTestResources 跑）：
@@ -950,6 +959,154 @@ class AodSettingsPageUiTest {
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST,
                 emptySet(),
             ).orEmpty().isEmpty(),
+        )
+    }
+
+    @Test
+    fun `standby notification preview keeps flow background unscaled without black border on all four edges`() {
+        val brightCover = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.rgb(255, 190, 90))
+        }
+        val brightPlaying = playing().copy(cover = brightCover)
+        prefs.edit(commit = true) {
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+            putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
+                RootConstants.STANDBY_NOTIFICATION_MODE_ICON_AND_APP,
+            )
+        }
+        val holdElapsedMs = StandbyNotificationPolicy.ENTER_DURATION_MS + 100f
+        controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller!!.get()
+        activity.setContent {
+            ThemeUtils.MiuixThemeWrapper {
+                CompositionLocalProvider(
+                    LocalNavigator provides Navigator(mutableListOf()),
+                    LocalNowPlayingOverride provides NowPlayingOverride(brightPlaying),
+                    LocalStandbyNotificationPreviewElapsedMs provides holdElapsedMs,
+                ) {
+                    LockScreenAodSettingsPage()
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("预览通知效果").performClick()
+        repeat(4) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            compose.waitForIdle()
+        }
+        val standbyNode = compose.onNodeWithTag(AOD_STANDBY_PREVIEW_TEST_TAG, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+        val standbyBounds: Rect = standbyNode.boundsInWindow
+        compose.onNodeWithTag(AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG).assertExists()
+
+        val screen = WindowScreenshot.capture(activity)
+        val left = standbyBounds.left.roundToInt().coerceIn(0, screen.width - 1)
+        val top = standbyBounds.top.roundToInt().coerceIn(0, screen.height - 1)
+        val right = standbyBounds.right.roundToInt().coerceIn(left + 1, screen.width)
+        val bottom = standbyBounds.bottom.roundToInt().coerceIn(top + 1, screen.height)
+        val midX = (left + right) / 2
+        val midY = (top + bottom) / 2
+
+        fun maxChannel(pixel: Int): Int = maxOf(
+            AndroidColor.red(pixel),
+            AndroidColor.green(pixel),
+            AndroidColor.blue(pixel),
+        )
+
+        // 若背景错误套用 0.935f 景深缩放，四周会缩进 >=3.25%，紧贴 4 条画布边缘 2px 内采样必为纯黑 (0,0,0)。
+        val edgeSamples = mapOf(
+            "top" to screen.getPixel(midX, (top + 2).coerceAtMost(bottom - 1)),
+            "bottom" to screen.getPixel(midX, (bottom - 3).coerceAtLeast(top)),
+            "left" to screen.getPixel((left + 2).coerceAtMost(right - 1), midY),
+            "right" to screen.getPixel((right - 3).coerceAtLeast(left), midY),
+        )
+        edgeSamples.forEach { (edge, pixel) ->
+            val maxRgb = maxChannel(pixel)
+            assertTrue(
+                "Standby 通知预览激活期 $edge 边缘像素不得因背景内缩出现纯黑边: " +
+                    "rgb=(${AndroidColor.red(pixel)},${AndroidColor.green(pixel)},${AndroidColor.blue(pixel)}) " +
+                    "bounds=$standbyBounds",
+                maxRgb > 10,
+            )
+        }
+    }
+
+    @Test
+    fun `standby animated cover card renders above time card and updates full-height preview without black borders`() {
+        val brightCover = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.rgb(255, 190, 90))
+        }
+        val brightPlaying = playing().copy(cover = brightCover)
+        prefs.edit(commit = true) {
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+        }
+        controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller!!.get()
+        activity.setContent {
+            ThemeUtils.MiuixThemeWrapper {
+                CompositionLocalProvider(
+                    LocalNavigator provides Navigator(mutableListOf()),
+                    LocalNowPlayingOverride provides NowPlayingOverride(brightPlaying),
+                ) {
+                    LockScreenAodSettingsPage()
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val animatedCoverLabel = RuntimeEnvironment.getApplication().getString(R.string.title_aod_standby_animated_cover)
+        val animatedCoverSummary = RuntimeEnvironment.getApplication().getString(R.string.summary_aod_standby_animated_cover)
+        val clockModeLabel = RuntimeEnvironment.getApplication().getString(R.string.title_aod_standby_clock_mode)
+        val offLabel = RuntimeEnvironment.getApplication().getString(R.string.option_aod_standby_animated_cover_off)
+        val onLabel = RuntimeEnvironment.getApplication().getString(R.string.option_aod_standby_animated_cover_on)
+        val alwaysLabel = RuntimeEnvironment.getApplication().getString(R.string.option_aod_standby_animated_cover_always)
+        val alwaysSummary = RuntimeEnvironment.getApplication().getString(R.string.summary_aod_standby_animated_cover_always)
+
+        val animatedBounds = compose.onNodeWithText(animatedCoverLabel).getUnclippedBoundsInRoot()
+        val clockBounds = compose.onNodeWithText(clockModeLabel).getUnclippedBoundsInRoot()
+        assertTrue(animatedBounds.top < clockBounds.top)
+        assertEquals(1, count(animatedCoverSummary))
+        assertEquals(1, count(offLabel))
+
+        compose.onNodeWithText(animatedCoverLabel).performClick()
+        compose.waitForIdle()
+        assertTrue(count(offLabel) >= 1)
+        assertEquals(1, count(onLabel))
+        assertEquals(1, count(alwaysLabel))
+        assertEquals(1, count(alwaysSummary))
+
+        compose.onNodeWithText(onLabel).performClick()
+        compose.waitForIdle()
+        assertEquals(
+            RootConstants.AOD_STANDBY_ANIMATED_COVER_ON,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER, -1),
+        )
+
+        compose.onNodeWithText(animatedCoverLabel).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(alwaysLabel).performClick()
+        compose.waitForIdle()
+        assertEquals(
+            RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER, -1),
+        )
+
+        val standbyNode = compose.onNodeWithTag(AOD_STANDBY_PREVIEW_TEST_TAG, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+        val standbyBounds: Rect = standbyNode.boundsInWindow
+        val screen = WindowScreenshot.capture(activity)
+        val left = standbyBounds.left.roundToInt().coerceIn(0, screen.width - 1)
+        val top = standbyBounds.top.roundToInt().coerceIn(0, screen.height - 1)
+        val right = standbyBounds.right.roundToInt().coerceIn(left + 1, screen.width)
+        val bottom = standbyBounds.bottom.roundToInt().coerceIn(top + 1, screen.height)
+        val midY = (top + bottom) / 2
+        val leftCutoutPixel = screen.getPixel((left + 4).coerceAtMost(right - 1), midY)
+        assertTrue(
+            "方案 C 全高态左侧摄像头区应由不透明渐进模糊封面完全覆盖（不露流光也不现黑底）",
+            AndroidColor.red(leftCutoutPixel) > 120 && AndroidColor.green(leftCutoutPixel) > 80,
         )
     }
 }

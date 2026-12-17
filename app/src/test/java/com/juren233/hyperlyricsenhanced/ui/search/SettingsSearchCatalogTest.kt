@@ -378,6 +378,14 @@ class SettingsSearchCatalogTest {
                 .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
         )
         assertTrue(
+            SettingsSearchIndex.search(zhItems, "动态封面")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Animated Cover")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
             SettingsSearchIndex.search(enItems, "Show Seconds")
                 .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
         )

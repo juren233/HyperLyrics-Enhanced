@@ -89,6 +89,8 @@ internal class AppleMusicDirectBridge(
     private var hasLastText = false
     @Volatile
     private var lastText: String? = null
+    @Volatile
+    private var lastAnimatedArtworkFrame: String? = null
 
     private val binder = object : IAppleMusicLyricBridge.Stub() {
         override fun registerTranslationReceiver(receiver: IAppleMusicTranslationReceiver?) {
@@ -175,8 +177,13 @@ internal class AppleMusicDirectBridge(
 
         override fun onReceiveText(text: String?) {
             if (isCurrentConnection()) {
-                hasLastText = true
-                lastText = text
+                val frame = OfficialProviderSubscriberControlFrame.inspect(text)
+                if (frame.consumed && frame.animatedArtworkFrame != null) {
+                    lastAnimatedArtworkFrame = text
+                } else {
+                    hasLastText = true
+                    lastText = text
+                }
             }
             postToSource { source.onDirectText(text) }
         }
@@ -290,6 +297,7 @@ internal class AppleMusicDirectBridge(
         // newer live one; only a paused position needs replaying.
         if (inherited.playing != true) inherited.position?.let(binder::onPositionChanged)
         if (inherited.hasText) binder.onReceiveText(inherited.text)
+        inherited.animatedArtworkFrame?.let(binder::onReceiveText)
         return adopted
     }
 
@@ -318,6 +326,7 @@ internal class AppleMusicDirectBridge(
                             position = lastPosition,
                             hasText = hasLastText,
                             text = lastText,
+                            animatedArtworkFrame = lastAnimatedArtworkFrame,
                         ),
                     )
                     translationConnection.clear()

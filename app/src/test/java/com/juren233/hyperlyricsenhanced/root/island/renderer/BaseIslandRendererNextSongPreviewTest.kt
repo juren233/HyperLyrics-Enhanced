@@ -230,7 +230,7 @@ class BaseIslandRendererNextSongPreviewTest {
         assertTrue(BaseIslandRenderer.updateLyricContentForView(hostRoot, prefs, config))
         assertTrue(BaseIslandRenderer.isSlotReservedByNextSongPreview(hostRoot, IslandProbeUtils.RIGHT_TEST_VIEW_TAG))
         assertTrue(IslandSlotContentAssembler.isNextSongPreviewContent(rightView))
-        assertEquals("Song B-Next Artist", rightView.line?.text)
+        assertEquals("Song B - Next Artist", rightView.line?.text)
     }
 
     @Test

@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.media.NextTrackMetadataCache
+import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import io.github.proify.lyricon.central.inflate
@@ -75,6 +76,7 @@ internal class PlayerBinder(
     @Volatile private var lastSongBytes: ByteArray? = null
     @Volatile private var lastText: String? = null
     @Volatile private var lastControlFrame: String? = null
+    @Volatile private var lastAnimatedArtworkFrame: String? = null
     @Volatile private var lastPlayback: String = PLAYBACK_NONE
     @Volatile private var lastPlaying: Boolean = false
     @Volatile private var lastState: PlaybackState? = null
@@ -280,6 +282,36 @@ internal class PlayerBinder(
         if (closed.get()) return
 
         if (OfficialProviderControlProtocol.isReservedFrame(text)) {
+            if (text?.startsWith(OfficialProviderControlProtocol.ANIMATED_ARTWORK_PREFIX) == true) {
+                lastAnimatedArtworkFrame = text
+                val frame = OfficialProviderControlProtocol.decodeAnimatedArtwork(text)
+                val result = if (frame == null) {
+                    StandbyAnimatedArtworkCache.accept(
+                        providerPackageName = providerInfo.providerPackageName,
+                        playerPackageName = providerInfo.playerPackageName,
+                        frame = OfficialProviderControlProtocol.decodeAnimatedArtwork(
+                            OfficialProviderControlProtocol.encodeAnimatedArtworkClear(),
+                        )!!,
+                    )
+                    "REJECTED_FRAME"
+                } else {
+                    StandbyAnimatedArtworkCache.accept(
+                        providerPackageName = providerInfo.providerPackageName,
+                        playerPackageName = providerInfo.playerPackageName,
+                        frame = frame,
+                    ).name
+                }
+                if (BuildConfig.DEBUG) {
+                    Log.i(
+                        TAG,
+                        "Animated artwork control: result=$result, " +
+                            "provider=${providerInfo.providerPackageName}, " +
+                            "player=${providerInfo.playerPackageName}, clear=${frame?.clear}, " +
+                            "current=${frame?.currentId}, aspect=${frame?.aspectRatio}",
+                    )
+                }
+                return
+            }
             lastControlFrame = text
             val frame = OfficialProviderControlProtocol.decodeNextTrack(text)
             val result = if (frame == null) {
@@ -337,6 +369,7 @@ internal class PlayerBinder(
         KEY_SONG to lastSongBytes,
         KEY_TEXT to lastText,
         KEY_CONTROL_FRAME to lastControlFrame,
+        KEY_ANIMATED_ARTWORK_FRAME to lastAnimatedArtworkFrame,
         KEY_PLAYBACK to lastPlayback,
         KEY_PLAYING to lastPlaying,
         KEY_STATE to lastState,
@@ -357,6 +390,7 @@ internal class PlayerBinder(
             LYRIC_TEXT -> sendText(state[KEY_TEXT] as? String)
         }
         (state[KEY_CONTROL_FRAME] as? String)?.let(::sendText)
+        (state[KEY_ANIMATED_ARTWORK_FRAME] as? String)?.let(::sendText)
         when (state[KEY_PLAYBACK]) {
             PLAYBACK_MANUAL -> {
                 setPlaybackState(state[KEY_PLAYING] == true)
@@ -506,6 +540,7 @@ internal class PlayerBinder(
         private const val KEY_SONG = "song"
         private const val KEY_TEXT = "text"
         private const val KEY_CONTROL_FRAME = "controlFrame"
+        private const val KEY_ANIMATED_ARTWORK_FRAME = "animatedArtworkFrame"
         private const val KEY_PLAYBACK = "playback"
         private const val KEY_PLAYING = "playing"
         private const val KEY_STATE = "state"

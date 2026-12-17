@@ -362,7 +362,7 @@ class IslandSlotContentAssemblerTest {
             weight = RootConstants.ISLAND_NEXT_SONG_PREVIEW_WEIGHT_TOP
         )
 
-        assertEquals("Song-Artist", line.text)
+        assertEquals("Song - Artist", line.text)
         assertEquals("下一首", line.secondary)
     }
 
@@ -376,7 +376,7 @@ class IslandSlotContentAssemblerTest {
         )
 
         assertEquals("下一首", line.text)
-        assertEquals("Song-Artist", line.secondary)
+        assertEquals("Song - Artist", line.secondary)
     }
 
     @Test

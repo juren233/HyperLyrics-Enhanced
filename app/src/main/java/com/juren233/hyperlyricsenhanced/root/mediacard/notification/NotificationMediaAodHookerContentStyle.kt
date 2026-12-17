@@ -478,6 +478,9 @@ internal fun lockScreenAodTextStyle(prefs: SharedPreferences?): AodTextStyleConf
     standbyClockExtraFlags = readStandbyClockExtraFlags(
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS
     ),
+    standbyAnimatedCoverMode = readStandbyAnimatedCoverMode(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
+    ),
     standbyNotificationMode = readStandbyNotificationMode(
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE
     ),
@@ -674,6 +677,21 @@ internal fun SharedPreferences?.readStandbyClockExtraFlags(key: String): Int =
             RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
         ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS
     )
+
+internal fun SharedPreferences?.readStandbyAnimatedCoverMode(
+    key: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
+): Int {
+    val raw = if (this != null) {
+        IslandRuntimePreferenceReader.getInt(
+            this,
+            key,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
+        )
+    } else {
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
+    }
+    return StandbyAodPolicy.sanitizeAnimatedCoverMode(raw)
+}
 
 internal fun SharedPreferences?.readStandbyNotificationMode(
     key: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,

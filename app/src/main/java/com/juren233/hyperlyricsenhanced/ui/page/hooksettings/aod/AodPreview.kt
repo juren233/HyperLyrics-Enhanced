@@ -2,7 +2,9 @@ package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod
 
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -58,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -99,6 +102,7 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodWordSyncT
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAodLyricHooker
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyAodPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyCoverFadeEffect
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockTimeText
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationCandidate
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationFrame
@@ -385,15 +389,62 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
 
     val canvasWidth = StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
     val canvasHeight = StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP.dp
+    val targetFullHeightCover = StandbyAodPolicy.shouldUseFullHeightFadeStyleInPreview(state.standbyAnimatedCoverMode)
+    val fullHeightFraction by animateFloatAsState(
+        targetValue = if (targetFullHeightCover) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS.toInt(),
+            easing = CubicBezierEasing(
+                StandbyAodPolicy.FULL_HEIGHT_STYLE_EASE_X1,
+                StandbyAodPolicy.FULL_HEIGHT_STYLE_EASE_Y1,
+                StandbyAodPolicy.FULL_HEIGHT_STYLE_EASE_X2,
+                StandbyAodPolicy.FULL_HEIGHT_STYLE_EASE_Y2,
+            ),
+        ),
+        label = "standby_preview_full_height",
+    )
     val metrics = StandbyAodPolicy.resolveLayoutMetrics(
         canvasWidth = canvasWidth.value,
         canvasHeight = canvasHeight.value,
         cutoutLeft = 0f,
         cutoutRight = 0f,
         density = 1f,
+        fullHeightFraction = fullHeightFraction,
     )
     val coverSide = metrics.coverSide.dp
-    val coverCorner = coverSide * StandbyAodPolicy.COVER_CORNER_FRACTION
+    val coverCorner = StandbyAodPolicy.resolveCoverCornerRadiusPx(
+        coverSidePx = metrics.coverSide,
+        fullHeightFraction = fullHeightFraction,
+    ).dp
+    val coverElevation = (
+        StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP *
+            StandbyAodPolicy.resolveCoverElevationFraction(fullHeightFraction)
+    ).dp
+    val fadeFraction = StandbyAodPolicy.resolveCoverFadeFraction(fullHeightFraction)
+    val density = LocalDensity.current
+    val coverWidthPx = with(density) { metrics.coverWidth.dp.toPx() }
+    val coverHeightPx = with(density) { metrics.coverSide.dp.toPx() }
+    val coverCoreLeftPx = with(density) { metrics.coverCoreLeftOffset.dp.toPx() }
+    val coverCoreWidthPx = with(density) { metrics.coverCoreWidth.dp.toPx() }
+    val leftBlurWidthPx = with(density) { metrics.leftBlurWidth.dp.toPx() }
+    val quantizedFade = StandbyCoverFadeEffect.quantizeFadeFraction(fadeFraction)
+    val progressiveRenderEffect = remember(
+        coverWidthPx,
+        coverHeightPx,
+        coverCoreLeftPx,
+        coverCoreWidthPx,
+        leftBlurWidthPx,
+        quantizedFade,
+    ) {
+        StandbyCoverFadeEffect.buildHardwareProgressiveFadeEffect(
+            widthPx = coverWidthPx,
+            heightPx = coverHeightPx,
+            coreLeftPx = coverCoreLeftPx,
+            coreWidthPx = coverCoreWidthPx,
+            leftBlurWidthPx = leftBlurWidthPx,
+            fadeFraction = quantizedFade,
+        )?.asComposeRenderEffect()
+    }
 
     fun assembleStandbyContent(
         text: String,
@@ -557,8 +608,27 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
     } else {
         StandbyNotificationFrame.INACTIVE
     }
-    val underlayBlurModifier = if (notificationFrame.active && notificationFrame.blurRadiusDp > 0.1f) {
+    val isBlurActive = notificationFrame.active && notificationFrame.blurRadiusDp > 0.1f
+    val backgroundBlurModifier = if (isBlurActive) {
         Modifier.blur(notificationFrame.blurRadiusDp.dp, BlurredEdgeTreatment.Rectangle)
+    } else {
+        Modifier
+    }
+    val foregroundBlurModifier = if (isBlurActive) {
+        Modifier.blur(notificationFrame.blurRadiusDp.dp, BlurredEdgeTreatment.Unbounded)
+    } else {
+        Modifier
+    }
+    val heroNotificationScale = StandbyAodPolicy.resolveNotificationHeroScale(
+        underlayScale = notificationFrame.underlayScale,
+        fullHeightFraction = fullHeightFraction,
+    )
+    val heroClampBlur = StandbyAodPolicy.shouldUseClampNotificationHeroBlur(fullHeightFraction)
+    val heroBlurModifier = if (isBlurActive) {
+        Modifier.blur(
+            notificationFrame.blurRadiusDp.dp,
+            if (heroClampBlur) BlurredEdgeTreatment.Rectangle else BlurredEdgeTreatment.Unbounded,
+        )
     } else {
         Modifier
     }
@@ -569,16 +639,11 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
             .background(Color.Black)
             .testTag(AOD_STANDBY_PREVIEW_TEST_TAG),
     ) {
+        // 流光背景层：保持 1.0f 原尺寸不缩放，仅就地应用 Clamp 模糊，避免缩进露出四周黑边
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    if (notificationFrame.active) {
-                        scaleX = notificationFrame.underlayScale
-                        scaleY = notificationFrame.underlayScale
-                    }
-                }
-                .then(underlayBlurModifier)
+                .then(backgroundBlurModifier)
                 .drawBehind {
                     drawRect(Color.Black)
                     val renderer = flowRenderer ?: return@drawBehind
@@ -593,23 +658,113 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                         )
                     }
                 },
-        ) {
-        val coverShape = RoundedCornerShape(coverCorner)
-        Image(
-            bitmap = coverImage,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .offset(x = metrics.coverLeft.dp, y = metrics.coverTop.dp)
-                .size(coverSide)
-                .shadow(StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP.dp, coverShape)
-                .clip(coverShape),
         )
-        Column(
+        // 专辑封面层：全高贴边态保持 1.0f 与 Rectangle(Clamp) 模糊不内缩撕边，标准圆角卡随景深退远
+        Box(
             modifier = Modifier
-                .offset(x = metrics.rightPanelLeft.dp, y = metrics.rightPanelTop.dp)
-                .size(metrics.rightPanelWidth.dp, metrics.rightPanelHeight.dp),
+                .fillMaxSize()
+                .then(
+                    if (notificationFrame.active && heroNotificationScale != 1f) {
+                        Modifier.graphicsLayer {
+                            scaleX = heroNotificationScale
+                            scaleY = heroNotificationScale
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(heroBlurModifier),
         ) {
+            val coverShape = RoundedCornerShape(coverCorner)
+            val coverOuterModifier = Modifier
+                .offset(x = metrics.coverLeft.dp, y = metrics.coverTop.dp)
+                .size(width = metrics.coverWidth.dp, height = coverSide)
+                .let { base ->
+                    if (coverElevation > 0.1.dp) {
+                        base.shadow(coverElevation, coverShape)
+                    } else {
+                        base
+                    }
+                }
+                .let { base ->
+                    when {
+                        progressiveRenderEffect != null -> {
+                            base.graphicsLayer {
+                                if (coverCorner > 0.25.dp) {
+                                    clip = true
+                                    shape = coverShape
+                                }
+                                renderEffect = progressiveRenderEffect
+                            }
+                        }
+                        fadeFraction > 0.001f -> {
+                            val (positions, alphas) =
+                                StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
+                                    fadeFraction = fadeFraction,
+                                    totalWidthPx = coverWidthPx,
+                                    coreWidthPx = coverCoreWidthPx,
+                                    coreLeftPx = coverCoreLeftPx,
+                                )
+                            val fallbackStops = Array(positions.size) { index ->
+                                positions[index] to Color.White.copy(alpha = alphas[index])
+                            }
+                            base
+                                .graphicsLayer {
+                                    if (coverCorner > 0.25.dp) {
+                                        clip = true
+                                        shape = coverShape
+                                    }
+                                    compositingStrategy = CompositingStrategy.Offscreen
+                                }
+                                .drawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colorStops = fallbackStops,
+                                            startX = 0f,
+                                            endX = size.width,
+                                        ),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
+                        }
+                        coverCorner > 0.25.dp -> base.clip(coverShape)
+                        else -> base
+                    }
+                }
+            Box(modifier = coverOuterModifier) {
+                Image(
+                    bitmap = coverImage,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = metrics.coverCoreLeftOffset.dp)
+                        .size(width = metrics.coverCoreWidth.dp, height = coverSide),
+                )
+            }
+        }
+        // 右侧信息区前景层：通知激活时围绕画布中心做景深退远并应用无边界模糊
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (notificationFrame.active) {
+                        Modifier.graphicsLayer {
+                            scaleX = notificationFrame.underlayScale
+                            scaleY = notificationFrame.underlayScale
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(foregroundBlurModifier),
+        ) {
+            Column(
+                modifier = Modifier
+                    .offset(x = metrics.rightPanelLeft.dp, y = metrics.rightPanelTop.dp)
+                    .size(metrics.rightPanelWidth.dp, metrics.rightPanelHeight.dp),
+            ) {
             Row(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = song.title,

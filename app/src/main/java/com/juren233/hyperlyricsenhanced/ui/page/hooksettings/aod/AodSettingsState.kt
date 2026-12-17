@@ -11,9 +11,11 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodMediaLyricPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyAodPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyAdvancedBlurRange
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyAnimatedCoverMode
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyBlurEffect
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyClockExtraFlags
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyClockMode
@@ -57,6 +59,7 @@ internal data class AodSettingsSpec(
     val standbyClockModeKey: String? = null,
     val standbyClockShowSecondsKey: String? = null,
     val standbyClockExtraFlagsKey: String? = null,
+    val standbyAnimatedCoverKey: String? = null,
     val standbyNotificationModeKey: String? = null,
     val standbyNotificationWhitelistKey: String? = null,
     val defaultMainTextSize: Int,
@@ -107,6 +110,8 @@ internal data class AodSettingsSpec(
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
             standbyClockExtraFlagsKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
+            standbyAnimatedCoverKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
             standbyNotificationModeKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
             standbyNotificationWhitelistKey =
@@ -316,6 +321,11 @@ internal class AodSettingsState(
             ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS
     )
         private set
+    var standbyAnimatedCoverMode by mutableIntStateOf(
+        spec.standbyAnimatedCoverKey?.let { prefs.readStandbyAnimatedCoverMode(it) }
+            ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
+    )
+        private set
     var standbyNotificationMode by mutableIntStateOf(
         spec.standbyNotificationModeKey?.let { prefs.readStandbyNotificationMode(it) }
             ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE
@@ -476,6 +486,12 @@ internal class AodSettingsState(
         val updated = StandbyClockPolicy.toggleExtraFlag(standbyClockExtraFlags, flag)
         standbyClockExtraFlags = updated
         save(key, updated)
+    }
+    fun updateStandbyAnimatedCoverMode(value: Int) {
+        val key = spec.standbyAnimatedCoverKey ?: return
+        val sanitized = StandbyAodPolicy.sanitizeAnimatedCoverMode(value)
+        standbyAnimatedCoverMode = sanitized
+        save(key, sanitized)
     }
     fun updateStandbyNotificationMode(value: Int) {
         val key = spec.standbyNotificationModeKey ?: return

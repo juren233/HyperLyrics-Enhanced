@@ -89,6 +89,7 @@ internal fun LazyListScope.aodSettingsTabContent(
                     ) {
                         Column {
                             SmallTitle(text = stringResource(R.string.title_aod_standby_section_interface))
+                            AodStandbyAnimatedCoverCard(state)
                             AodStandbyInterfaceCard(state)
                             AodStandbyNotificationCard(state)
                         }
@@ -413,6 +414,42 @@ private fun AodStyleCard(state: AodSettingsState) {
                 onSelect = state::updateAodStyle,
             ) { AodLockScreenStyleGlyph(it) }
         }
+    }
+}
+
+@Composable
+private fun AodStandbyAnimatedCoverCard(state: AodSettingsState) {
+    WorkspaceCard {
+        OverlayDropdownPreference(
+            title = stringResource(R.string.title_aod_standby_animated_cover),
+            summary = stringResource(R.string.summary_aod_standby_animated_cover),
+            entry = DropdownEntry(
+                items = listOf(
+                    DropdownItem(
+                        text = stringResource(R.string.option_aod_standby_animated_cover_off),
+                        selected = state.standbyAnimatedCoverMode == RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF,
+                        onClick = {
+                            state.updateStandbyAnimatedCoverMode(RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF)
+                        },
+                    ),
+                    DropdownItem(
+                        text = stringResource(R.string.option_aod_standby_animated_cover_on),
+                        selected = state.standbyAnimatedCoverMode == RootConstants.AOD_STANDBY_ANIMATED_COVER_ON,
+                        onClick = {
+                            state.updateStandbyAnimatedCoverMode(RootConstants.AOD_STANDBY_ANIMATED_COVER_ON)
+                        },
+                    ),
+                    DropdownItem(
+                        text = stringResource(R.string.option_aod_standby_animated_cover_always),
+                        selected = state.standbyAnimatedCoverMode == RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
+                        summary = stringResource(R.string.summary_aod_standby_animated_cover_always),
+                        onClick = {
+                            state.updateStandbyAnimatedCoverMode(RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS)
+                        },
+                    ),
+                ),
+            ),
+        )
     }
 }
 

@@ -218,9 +218,9 @@ class IslandSongInfoCutPixelTest {
         val island = render(snapshot(nextTitle = longLine, nextArtist = longLine)) {
             NextSongPreviewSchematic(RootConstants.ISLAND_NEXT_SONG_PREVIEW_STYLE_HALF, it)
         }
-        val info = island.rightUpper("切歌前半岛显示 下一首「歌名-歌手」")
-        assertFixedSize("切歌前半岛显示 下一首「歌名-歌手」", info, reference)
-        assertFaded("切歌前半岛显示 下一首「歌名-歌手」", info)
+        val info = island.rightUpper("切歌前半岛显示 下一首「歌名 - 歌手」")
+        assertFixedSize("切歌前半岛显示 下一首「歌名 - 歌手」", info, reference)
+        assertFaded("切歌前半岛显示 下一首「歌名 - 歌手」", info)
     }
 
     @Test

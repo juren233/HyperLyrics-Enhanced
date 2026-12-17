@@ -40,6 +40,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
 import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationRecovery
 import com.juren233.hyperlyricsenhanced.root.HookEntry
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
+import com.juren233.hyperlyricsenhanced.root.island.NextSongPreviewPolicy
 import com.juren233.hyperlyricsenhanced.root.utils.DisplayDiagnosticLogger
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.MediaCardDiagnosticLogger
@@ -127,6 +128,8 @@ internal data class AodTextStyleConfig(
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
     val standbyClockExtraFlags: Int =
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
+    val standbyAnimatedCoverMode: Int =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
     val standbyNotificationMode: Int =
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
 ) {
@@ -224,9 +227,7 @@ internal object AodMediaLyricPolicy {
     }
 
     fun formatNextSongPreview(title: String, artist: String): String {
-        val songInfo = listOf(title.trim(), artist.trim())
-            .filter { it.isNotBlank() }
-            .joinToString("-")
+        val songInfo = NextSongPreviewPolicy.formatSongInfo(title, artist)
         return songInfo.takeIf { it.isNotBlank() }?.let { "下一首：$it" }.orEmpty()
     }
 
