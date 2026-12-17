@@ -10,12 +10,15 @@ import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.TransitionDrawable
+import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.background.NotificationMediaColorConfig
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.background.RenderedNotificationMediaBackground
@@ -24,6 +27,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -31,8 +35,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -40,17 +44,24 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [37])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class IslandExpandedMediaBackgroundControllerTest {
     private lateinit var activity: Activity
     private lateinit var container: FrameLayout
-    private lateinit var ownerView: FrameLayout
-    private lateinit var expandedView: View
+    private lateinit var realPlayer: FrameLayout
+    private lateinit var realAnchor: View
+    private lateinit var dummyPlayer: FrameLayout
+    private lateinit var dummyAnchor: View
     private lateinit var miniBar: View
     private lateinit var prefs: InMemoryPreferences
     private lateinit var api: FakeBackgroundApi
     private val binder = FakeBinder()
-    private val holder = Any()
+    private val realHolder = Any()
+    private val dummyHolder = Any()
     private val renderCount = AtomicInteger()
+    private var includeDummyHolder = true
+    private var attachDummyPlayer = false
+    private var includeMiniBar = true
     private var artwork: Drawable = ColorDrawable(Color.BLUE)
 
     @Before
@@ -62,19 +73,30 @@ class IslandExpandedMediaBackgroundControllerTest {
 
         activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         container = FrameLayout(activity)
-        ownerView = FrameLayout(activity)
-        expandedView = View(activity)
+        realPlayer = FrameLayout(activity)
+        realAnchor = View(activity)
+        realPlayer.addView(
+            realAnchor,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        dummyPlayer = FrameLayout(activity)
+        dummyAnchor = View(activity)
+        dummyPlayer.addView(
+            dummyAnchor,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
         miniBar = View(activity)
-        ownerView.addView(expandedView)
-        container.addView(ownerView)
+        container.addView(realPlayer, FrameLayout.LayoutParams(400, 200))
         activity.setContentView(container)
         ShadowLooper.idleMainLooper()
 
-        expandedView.measure(
-            View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY)
-        )
-        expandedView.layout(0, 0, 400, 200)
+        layoutPlayer(realPlayer, 400, 200)
 
         prefs = InMemoryPreferences(
             mutableMapOf(
@@ -87,6 +109,9 @@ class IslandExpandedMediaBackgroundControllerTest {
                 RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_COLOR_ANIMATION to false,
             )
         )
+        includeDummyHolder = true
+        attachDummyPlayer = false
+        includeMiniBar = true
         api = FakeBackgroundApi()
         renderCount.set(0)
 
@@ -95,7 +120,11 @@ class IslandExpandedMediaBackgroundControllerTest {
         IslandExpandedMediaBackgroundController.testRenderBackgroundOverride =
             { _, _, _, _, _, _, _, width, height ->
                 val count = renderCount.incrementAndGet()
-                val bitmap = Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                val bitmap = Bitmap.createBitmap(
+                    width.coerceAtLeast(1),
+                    height.coerceAtLeast(1),
+                    Bitmap.Config.ARGB_8888
+                )
                 bitmap.eraseColor(if (count % 2 == 1) Color.RED else Color.GREEN)
                 RenderedNotificationMediaBackground(
                     bitmap = bitmap,
@@ -117,10 +146,18 @@ class IslandExpandedMediaBackgroundControllerTest {
         ShadowLooper.idleMainLooper()
     }
 
-    private fun applyInitialAndAwaitRender() {
+    private fun layoutPlayer(player: FrameLayout, width: Int, height: Int) {
+        player.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+        )
+        player.layout(0, 0, width, height)
+    }
+
+    private fun applyInitialAndAwaitRender(expectedNewRenders: Int = 1) {
         val previousCount = renderCount.get()
         val previousPrepare = api.prepareCount
-        val latch = CountDownLatch(1)
+        val latch = CountDownLatch(expectedNewRenders)
         val baseRenderer = IslandExpandedMediaBackgroundController.testRenderBackgroundOverride!!
         IslandExpandedMediaBackgroundController.testRenderBackgroundOverride =
             { ctx, art, pkg, style, blur, invert, tone, w, h ->
@@ -139,7 +176,7 @@ class IslandExpandedMediaBackgroundControllerTest {
                 if (api.prepareCount == previousPrepare) Thread.sleep(2)
             }
             ShadowLooper.idleMainLooper()
-            assertEquals(previousCount + 1, renderCount.get())
+            assertEquals(previousCount + expectedNewRenders, renderCount.get())
             assertTrue("主线程落地应调用 prepareCustomBackground", api.prepareCount > previousPrepare)
         } finally {
             IslandExpandedMediaBackgroundController.testRenderBackgroundOverride = baseRenderer
@@ -147,100 +184,130 @@ class IslandExpandedMediaBackgroundControllerTest {
     }
 
     @Test
+    fun `dual holder mount inserts inner slots and detached dummy borrows real size without blocking on null miniBar`() {
+        includeMiniBar = false
+        assertFalse(dummyPlayer.isAttachedToWindow)
+        assertEquals(0, dummyPlayer.width)
+        assertEquals(0, dummyPlayer.height)
+
+        applyInitialAndAwaitRender(expectedNewRenders = 1)
+
+        val realSlot = IslandExpandedMediaBackgroundSlotHost.findSlot(realAnchor)
+        val dummySlot = IslandExpandedMediaBackgroundSlotHost.findSlot(dummyAnchor)
+        assertNotNull("realHolder 应挂载内层 ImageView", realSlot)
+        assertNotNull("未挂载且 0x0 的 dummyHolder 也应立即挂载内层 ImageView", dummySlot)
+        assertEquals(realPlayer.indexOfChild(realAnchor) + 1, realPlayer.indexOfChild(realSlot))
+        assertEquals(dummyPlayer.indexOfChild(dummyAnchor) + 1, dummyPlayer.indexOfChild(dummySlot))
+        assertEquals(View.VISIBLE, realSlot!!.visibility)
+        assertEquals(View.VISIBLE, dummySlot!!.visibility)
+        assertNotNull(realSlot.drawable)
+        assertNotNull("未挂载且 miniBar=null 的 dummyHolder 应完成渲染", dummySlot.drawable)
+        assertEquals(ImageView.ScaleType.FIT_XY, realSlot.scaleType)
+        assertEquals(ImageView.ScaleType.FIT_XY, dummySlot.scaleType)
+        assertEquals(1, renderCount.get())
+        assertEquals(2, api.foregroundCount)
+    }
+
+    @Test
+    fun `all holders zero size defers render until layout then mounts and renders`() {
+        val unlaidReal = FrameLayout(activity)
+        val unlaidRealAnchor = View(activity)
+        unlaidReal.addView(unlaidRealAnchor)
+        realPlayer = unlaidReal
+        realAnchor = unlaidRealAnchor
+
+        IslandExpandedMediaBackgroundController.apply(binder, api)
+        ShadowLooper.idleMainLooper()
+        assertEquals("全部 0x0 时不应触发渲染", 0, renderCount.get())
+
+        container.addView(realPlayer, FrameLayout.LayoutParams(360, 180))
+        layoutPlayer(realPlayer, 360, 180)
+        applyInitialAndAwaitRender(expectedNewRenders = 1)
+
+        val realSlot = IslandExpandedMediaBackgroundSlotHost.findSlot(realAnchor)
+        val dummySlot = IslandExpandedMediaBackgroundSlotHost.findSlot(dummyAnchor)
+        assertNotNull(realSlot?.drawable)
+        assertNotNull(dummySlot?.drawable)
+    }
+
+    @Test
+    fun `dummy layout at different dimensions triggers re-render for dummy only and draws without gaps`() {
+        applyInitialAndAwaitRender(expectedNewRenders = 1)
+        val realSlot = IslandExpandedMediaBackgroundSlotHost.findSlot(realAnchor)!!
+        val dummySlot = IslandExpandedMediaBackgroundSlotHost.findSlot(dummyAnchor)!!
+        val originalRealDrawable = realSlot.drawable
+
+        // dummy 挂载后以不同尺寸布局，应仅重渲染 dummy 且绘图不透底、不失真。
+        container.addView(dummyPlayer, FrameLayout.LayoutParams(400, 260))
+        val previousPrepare = api.prepareCount
+        val latch = CountDownLatch(1)
+        val baseRenderer = IslandExpandedMediaBackgroundController.testRenderBackgroundOverride!!
+        IslandExpandedMediaBackgroundController.testRenderBackgroundOverride =
+            { ctx, art, pkg, style, blur, invert, tone, w, h ->
+                try {
+                    baseRenderer(ctx, art, pkg, style, blur, invert, tone, w, h)
+                } finally {
+                    latch.countDown()
+                }
+            }
+        try {
+            layoutPlayer(dummyPlayer, 400, 260)
+            ShadowLooper.idleMainLooper()
+            assertTrue(latch.await(3, TimeUnit.SECONDS))
+            val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (api.prepareCount == previousPrepare && System.nanoTime() < deadlineNanos) {
+                ShadowLooper.idleMainLooper()
+                if (api.prepareCount == previousPrepare) Thread.sleep(2)
+            }
+            ShadowLooper.idleMainLooper()
+        } finally {
+            IslandExpandedMediaBackgroundController.testRenderBackgroundOverride = baseRenderer
+        }
+
+        assertEquals(2, renderCount.get())
+        assertSame("realHolder 未改尺寸不应重复替换", originalRealDrawable, realSlot.drawable)
+        val dummyDrawable = dummySlot.drawable
+        assertNotNull(dummyDrawable)
+        assertEquals(400, dummyDrawable.bounds.width())
+        assertEquals(260, dummyDrawable.bounds.height())
+
+        val canvasBitmap = Bitmap.createBitmap(400, 260, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(canvasBitmap)
+        dummyDrawable.draw(canvas)
+        assertEquals(Color.GREEN, canvasBitmap.getPixel(200, 250))
+    }
+
+    @Test
     fun `steady state apply cache hit does not re-invoke prepareCustomBackground or renderer`() {
+        includeDummyHolder = false
         applyInitialAndAwaitRender()
-        val customBg = expandedView.background
-        assertNotNull(customBg)
+        val realSlot = IslandExpandedMediaBackgroundSlotHost.findSlot(realAnchor)!!
+        val customDrawable = realSlot.drawable
+        assertNotNull(customDrawable)
         assertEquals(1, api.prepareCount)
 
-        // 稳态重复回调（BIND / ALBUM 命中缓存）：绝不重新调用 prepareCustomBackground 或渲染。
         IslandExpandedMediaBackgroundController.apply(binder, api)
         IslandExpandedMediaBackgroundController.apply(binder, api)
         ShadowLooper.idleMainLooper()
 
         assertEquals(1, renderCount.get())
         assertEquals(1, api.prepareCount)
-        assertSame(customBg, expandedView.background)
+        assertSame(customDrawable, realSlot.drawable)
     }
 
     @Test
-    fun `re-expand when view background reference unchanged still reasserts material without re-rendering`() {
-        applyInitialAndAwaitRender()
-        val customBg = expandedView.background
-        assertNotNull(customBg)
-        assertEquals(1, api.prepareCount)
-
-        // 模拟收起后第三方（如 HyperIsland）直接给 view 叠了系统模糊/玻璃材质但未改 view.background 引用。
-        expandedView.visibility = View.GONE
-        IslandExpandedMediaBackgroundController.onExpandedViewHidden(expandedView)
-        api.thirdPartyMaterialActive = true
-
-        // 重新展开。
-        expandedView.visibility = View.VISIBLE
-        IslandExpandedMediaBackgroundController.onExpandedViewShown(expandedView)
-
-        // 首帧动画回调立即清掉材质，且不重复触发渲染。
-        ShadowLooper.idleMainLooper()
-        assertFalse("重展后必须清除第三方材质", api.thirdPartyMaterialActive)
-        assertEquals(2, api.prepareCount)
-        assertEquals(1, renderCount.get())
-        assertSame(customBg, expandedView.background)
-
-        // 模拟第三方在展开首 1-2 帧 post 写入材质，120ms 收尾复检应再次清理。
-        api.thirdPartyMaterialActive = true
-        ShadowLooper.idleMainLooper(150, TimeUnit.MILLISECONDS)
-        assertFalse("120ms 收尾复检应再次清除晚到材质", api.thirdPartyMaterialActive)
-        assertEquals(3, api.prepareCount)
-        assertEquals(1, renderCount.get())
-    }
-
-    @Test
-    fun `re-expand when view background replaced or cleared restores cached background and clears material`() {
-        applyInitialAndAwaitRender()
-        val customBg = expandedView.background
-        assertNotNull(customBg)
-        val prepareAfterInit = api.prepareCount
-
-        expandedView.visibility = View.GONE
-        IslandExpandedMediaBackgroundController.onExpandedViewHidden(expandedView)
-
-        // 第三方替换或置空了 view.background，并施加材质。
-        val foreignBg = ColorDrawable(Color.MAGENTA)
-        expandedView.background = foreignBg
-        api.thirdPartyMaterialActive = true
-
-        expandedView.visibility = View.VISIBLE
-        IslandExpandedMediaBackgroundController.onExpandedViewShown(expandedView)
-        ShadowLooper.idleMainLooper()
-
-        assertSame("应重新挂回缓存的自定义背景", customBg, expandedView.background)
-        assertFalse(api.thirdPartyMaterialActive)
-        assertEquals(prepareAfterInit + 1, api.prepareCount)
-        assertEquals(1, renderCount.get())
-
-        // 置空后再触发收尾复检同样能恢复。
-        expandedView.background = null
-        api.thirdPartyMaterialActive = true
-        ShadowLooper.idleMainLooper(150, TimeUnit.MILLISECONDS)
-
-        assertSame(customBg, expandedView.background)
-        assertEquals(prepareAfterInit + 2, api.prepareCount)
-        assertFalse(api.thirdPartyMaterialActive)
-        assertEquals(1, renderCount.get())
-    }
-
-    @Test
-    fun `reassert during song switch TransitionDrawable does not interrupt transitionBackground`() {
+    fun `song switch starts opaque TransitionDrawable with crossFade disabled and settles after delay`() {
+        includeDummyHolder = false
         prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_COLOR_ANIMATION] = true
         applyInitialAndAwaitRender()
-        val firstBg = expandedView.background
-        assertNotNull(firstBg)
+        val realSlot = IslandExpandedMediaBackgroundSlotHost.findSlot(realAnchor)!!
+        val firstDrawable = realSlot.drawable
+        assertNotNull(firstDrawable)
 
-        // 切歌触发 TransitionDrawable 过渡（333ms）。
         artwork = ColorDrawable(Color.YELLOW)
         applyInitialAndAwaitRender()
 
-        val transition = expandedView.background
+        val transition = realSlot.drawable
         assertTrue(
             "切歌应启动 TransitionDrawable 过渡，实际为 ${transition?.javaClass?.simpleName}",
             transition is TransitionDrawable
@@ -249,362 +316,129 @@ class IslandExpandedMediaBackgroundControllerTest {
             "满铺背景切歌过渡必须关闭 isCrossFadeEnabled，避免中点 25% 透底",
             (transition as TransitionDrawable).isCrossFadeEnabled
         )
-        val prepareAfterTransitionStart = api.prepareCount
+        assertSame(firstDrawable, transition.getDrawable(0))
 
-        // 过渡期内触发材质重申（如跳过原生 updateBackgroundBg 或重展），不得打断 transitionBackground。
-        api.thirdPartyMaterialActive = true
-        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
-        ShadowLooper.idleMainLooper()
-
-        assertFalse(api.thirdPartyMaterialActive)
-        assertEquals(prepareAfterTransitionStart + 1, api.prepareCount)
-        assertSame("过渡中的 TransitionDrawable 不得被中断替换", transition, expandedView.background)
-
-        // 350ms 过渡完成后再落位到新背景。
         ShadowLooper.idleMainLooper(350, TimeUnit.MILLISECONDS)
-        assertNotSame(firstBg, expandedView.background)
-        assertFalse(expandedView.background is TransitionDrawable)
+        assertNotSame(firstDrawable, realSlot.drawable)
+        assertFalse(realSlot.drawable is TransitionDrawable)
     }
 
     @Test
-    fun `rapid consecutive song switches do not nest TransitionDrawable and keep crossFade disabled`() {
+    fun `rapid consecutive song switches unwrap TransitionDrawable without nesting`() {
+        includeDummyHolder = false
         prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_COLOR_ANIMATION] = true
         applyInitialAndAwaitRender()
+        val realSlot = IslandExpandedMediaBackgroundSlotHost.findSlot(realAnchor)!!
 
-        // 第一次切歌，进入 333ms 过渡。
         artwork = ColorDrawable(Color.YELLOW)
         applyInitialAndAwaitRender()
-        val firstTransition = expandedView.background as TransitionDrawable
+        val firstTransition = realSlot.drawable as TransitionDrawable
         assertFalse(firstTransition.isCrossFadeEnabled)
         val secondStable = firstTransition.getDrawable(1)
 
-        // 过渡尚未结束时立刻再次切歌，底层应解包为上一首稳定背景，不得嵌套 TransitionDrawable。
         artwork = ColorDrawable(Color.CYAN)
         applyInitialAndAwaitRender()
-        val secondTransition = expandedView.background as TransitionDrawable
+        val secondTransition = realSlot.drawable as TransitionDrawable
         assertFalse(secondTransition.isCrossFadeEnabled)
         assertFalse("连切不得嵌套 TransitionDrawable", secondTransition.getDrawable(0) is TransitionDrawable)
         assertSame("连切应以第二首稳定背景作为过渡底层", secondStable, secondTransition.getDrawable(0))
 
         ShadowLooper.idleMainLooper(350, TimeUnit.MILLISECONDS)
-        assertSame(secondTransition.getDrawable(1), expandedView.background)
+        assertSame(secondTransition.getDrawable(1), realSlot.drawable)
     }
 
     @Test
-    fun `song switch ignores foreign translucent background on view and transitions from previous opaque background`() {
-        prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_COLOR_ANIMATION] = true
+    fun `restore and releaseAll clean drawables reset scale and remove inner slots from both holders`() {
         applyInitialAndAwaitRender()
-        val firstBg = expandedView.background
-        assertNotNull(firstBg)
+        val realSlot = IslandExpandedMediaBackgroundSlotHost.findSlot(realAnchor)!!
+        val dummySlot = IslandExpandedMediaBackgroundSlotHost.findSlot(dummyAnchor)!!
+        dummySlot.pivotY = 0f
+        dummySlot.scaleY = 1.4f
+        assertNotNull(miniBar.backgroundTintList)
 
-        // 模拟切歌前视图背景被第三方替换为半透明 Drawable。
-        val foreignTranslucent = ColorDrawable(Color.argb(64, 0, 0, 0))
-        expandedView.background = foreignTranslucent
-
-        artwork = ColorDrawable(Color.MAGENTA)
-        applyInitialAndAwaitRender()
-
-        val transition = expandedView.background as TransitionDrawable
-        assertFalse(transition.isCrossFadeEnabled)
-        assertSame("切歌过渡底层应使用已缓存的实底旧背景，而非外源半透明背景", firstBg, transition.getDrawable(0))
-        assertNotSame(foreignTranslucent, transition.getDrawable(0))
-    }
-
-    @Test
-    fun `onNativeBackgroundUpdateSkipped coalesces burst calls into single frame reassert and recovers after outer hook`() {
-        applyInitialAndAwaitRender()
-        val customBg = expandedView.background
-        val prepareAfterInit = api.prepareCount
-
-        // 同一帧内连续触发多次跳过，必须合并成单次帧回调。
-        repeat(5) {
-            IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
-        }
-        // 模拟外层高优先级模块在 afterHook 同步写入材质与背景（在当前帧排队回调运行之前）。
-        api.thirdPartyMaterialActive = true
-        expandedView.background = ColorDrawable(Color.GRAY)
-
-        ShadowLooper.idleMainLooper()
-
-        assertEquals("短时间多次触发应合并为 1 次 prepareCustomBackground", prepareAfterInit + 1, api.prepareCount)
-        assertFalse(api.thirdPartyMaterialActive)
-        assertSame(customBg, expandedView.background)
-        assertEquals(1, renderCount.get())
-    }
-
-    @Test
-    fun `onExpandedViewHidden cancels pending reassert and settle callbacks`() {
-        applyInitialAndAwaitRender()
-        val customBg = expandedView.background
-        val prepareAfterInit = api.prepareCount
-
-        expandedView.visibility = View.VISIBLE
-        IslandExpandedMediaBackgroundController.onExpandedViewShown(expandedView)
-
-        // 在帧回调与 120ms 收尾复检执行前立即收起。
-        expandedView.visibility = View.GONE
-        IslandExpandedMediaBackgroundController.onExpandedViewHidden(expandedView)
-
-        api.thirdPartyMaterialActive = true
-        expandedView.background = ColorDrawable(Color.DKGRAY)
-
-        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
-
-        assertEquals("收起后待执行的重申与收尾复检必须被取消", prepareAfterInit, api.prepareCount)
-        assertTrue(api.thirdPartyMaterialActive)
-        assertNotSame(customBg, expandedView.background)
-    }
-
-    @Test
-    fun `restore and releaseAll cancel pending callbacks and prevent stale overwrite after switching to default`() {
-        applyInitialAndAwaitRender()
-        val prepareAfterInit = api.prepareCount
-
-        // 展开并排队重申 + 120ms 收尾复检。
-        IslandExpandedMediaBackgroundController.onExpandedViewShown(expandedView)
-
-        // 切回系统默认样式触发 restore(binder)。
         prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE] =
             RootConstants.ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE_DEFAULT
         IslandExpandedMediaBackgroundController.apply(binder, api)
-        val nativeBgAfterRestore = ColorDrawable(Color.BLACK)
-        expandedView.background = nativeBgAfterRestore
+        ShadowLooper.idleMainLooper()
 
-        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
+        assertEquals(2, api.restoreCount)
+        assertNull(realSlot.drawable)
+        assertNull(dummySlot.drawable)
+        assertEquals(1f, dummySlot.scaleX, 0.001f)
+        assertEquals(1f, dummySlot.scaleY, 0.001f)
+        assertNull(realSlot.parent)
+        assertNull(dummySlot.parent)
+        assertSame(realPlayer, realAnchor.parent)
+        assertSame(dummyPlayer, dummyAnchor.parent)
+        assertNull(miniBar.backgroundTintList)
 
-        assertEquals(1, api.restoreCount)
-        assertEquals("切回默认后陈旧回调不得再次调用 prepareCustomBackground", prepareAfterInit, api.prepareCount)
-        assertSame("切回默认后不得回写自定义背景", nativeBgAfterRestore, expandedView.background)
-
-        // 再测试 releaseAll() 取消待执行回调。
         prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE] =
             RootConstants.ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE_LINEAR_GRADIENT
         applyInitialAndAwaitRender()
-        val prepareAfterSecondInit = api.prepareCount
-        IslandExpandedMediaBackgroundController.onExpandedViewShown(expandedView)
-        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
+        val secondDummySlot = IslandExpandedMediaBackgroundSlotHost.findSlot(dummyAnchor)!!
+        secondDummySlot.scaleY = 1.25f
+
         IslandExpandedMediaBackgroundController.releaseAll()
-        val nativeBgAfterRelease = ColorDrawable(Color.CYAN)
-        expandedView.background = nativeBgAfterRelease
+        ShadowLooper.idleMainLooper()
 
-        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
-
-        assertEquals(2, api.restoreCount)
-        assertEquals(prepareAfterSecondInit, api.prepareCount)
-        assertSame(nativeBgAfterRelease, expandedView.background)
+        assertEquals(4, api.restoreCount)
+        assertNull(secondDummySlot.drawable)
+        assertEquals(1f, secondDummySlot.scaleY, 0.001f)
+        assertNull(secondDummySlot.parent)
     }
 
     @Test
-    fun `settle recheck skips execution when view becomes detached before 120ms`() {
+    fun `style change while hidden still renders and updates inner slots immediately`() {
         applyInitialAndAwaitRender()
-        val prepareAfterInit = api.prepareCount
+        realPlayer.visibility = View.INVISIBLE
 
-        IslandExpandedMediaBackgroundController.onExpandedViewShown(expandedView)
-        // 首帧运行完 1 次重申。
-        ShadowLooper.idleMainLooper()
-        assertEquals(prepareAfterInit + 1, api.prepareCount)
+        prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE] =
+            RootConstants.ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE_SOFT_COVER
+        applyInitialAndAwaitRender()
 
-        // 视图脱离窗口，120ms 收尾复检必须跳过。
-        container.removeView(ownerView)
-        assertFalse(expandedView.isAttachedToWindow)
-        ShadowLooper.idleMainLooper(150, TimeUnit.MILLISECONDS)
-
-        assertEquals(prepareAfterInit + 1, api.prepareCount)
+        val realSlot = IslandExpandedMediaBackgroundSlotHost.findSlot(realAnchor)!!
+        assertEquals(View.VISIBLE, realSlot.visibility)
+        assertNotNull(realSlot.drawable)
     }
 
     @Test
-    fun `onNativeBackgroundUpdateSkipped also coalesces and reasserts FakeState without re-rendering`() {
+    fun `pull down start update finish and mediaBgTransYOffset sync dummy scaleY around top pivot`() {
         applyInitialAndAwaitRender()
-        val transitionRoot = FrameLayout(activity)
-        val fakeExpanded = View(activity)
-        val occluding = View(activity)
-        transitionRoot.addView(fakeExpanded)
-        transitionRoot.addView(occluding)
-        container.addView(transitionRoot)
-        ShadowLooper.idleMainLooper()
-        val foreignOccludingBg = ColorDrawable(Color.BLUE)
-        occluding.background = foreignOccludingBg
-        val fakeTarget = IslandExpandedBackgroundTarget(
-            owner = transitionRoot,
-            expandedView = fakeExpanded,
-            customBackgroundView = fakeExpanded,
-            extensionBackgroundView = transitionRoot,
-            viewportWidth = 400,
-            viewportHeight = 200,
-            transitionContentBounds = android.graphics.Rect(0, 0, 400, 200),
-            transitionOccludingViews = listOf(occluding),
-            nativeBackgroundViews = listOf(fakeExpanded),
+        val dummySlot = IslandExpandedMediaBackgroundSlotHost.findSlot(dummyAnchor)!!
+        dummySlot.layout(0, 0, 400, 200)
+
+        IslandExpandedMediaBackgroundController.applyPullDownEvent(
+            dummySlot,
+            IslandExpandedMediaBackgroundController.PULL_DOWN_TYPE_START,
+            null
         )
-        assertTrue(IslandExpandedMediaBackgroundController.applyFakeTransition(fakeTarget, miniBar, api))
-        val transitionBg = transitionRoot.background
-        assertNotNull(transitionBg)
-        val prepareAfterFake = api.prepareCount
+        assertEquals(0f, dummySlot.pivotY, 0.001f)
+        assertEquals(1f, dummySlot.scaleY, 0.001f)
 
-        // 多次跳过原生背景更新 + 模拟外层 Hook 覆盖背景与材质。
-        repeat(3) {
-            IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(fakeExpanded)
+        val extras = Bundle().apply {
+            putFloat(IslandExpandedMediaBackgroundController.PULL_DOWN_OFFSET_KEY, 60f)
         }
-        api.thirdPartyMaterialActive = true
-        fakeExpanded.background = ColorDrawable(Color.RED)
-        transitionRoot.background = ColorDrawable(Color.GREEN)
-        occluding.background = ColorDrawable(Color.WHITE)
+        IslandExpandedMediaBackgroundController.applyPullDownEvent(
+            dummySlot,
+            IslandExpandedMediaBackgroundController.PULL_DOWN_TYPE_UPDATE,
+            extras
+        )
+        assertEquals(0f, dummySlot.pivotY, 0.001f)
+        assertEquals(1.3f, dummySlot.scaleY, 0.001f)
 
-        ShadowLooper.idleMainLooper()
+        IslandExpandedMediaBackgroundController.applyPullDownEvent(
+            dummySlot,
+            IslandExpandedMediaBackgroundController.PULL_DOWN_TYPE_FINISH,
+            null
+        )
+        assertEquals(1f, dummySlot.scaleY, 0.001f)
 
-        assertEquals(prepareAfterFake + 1, api.prepareCount)
-        assertFalse(api.thirdPartyMaterialActive)
-        assertSame(transitionBg, transitionRoot.background)
-        assertEquals(null, fakeExpanded.background)
-        assertEquals(null, occluding.background)
-        assertEquals(1, renderCount.get())
+        IslandExpandedMediaBackgroundController.syncDummyBackgroundOffset(binder, dummyHolder, 40f)
+        assertEquals(0f, dummySlot.pivotY, 0.001f)
+        assertEquals(1.2f, dummySlot.scaleY, 0.001f)
 
-        IslandExpandedMediaBackgroundController.restoreFakeTransition(fakeTarget, api)
-    }
-
-    @Test
-    fun `mid-collapse re-expand without visibility callback still runs 120ms settle recheck`() {
-        applyInitialAndAwaitRender()
-        val customBg = expandedView.background
-        val prepareAfterInit = api.prepareCount
-
-        // 收起动画尚未结束即重新展开：视图未切回 INVISIBLE/GONE，不会触发 onExpandedViewShown。
-        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
-        api.thirdPartyMaterialActive = true
-        expandedView.background = ColorDrawable(Color.GRAY)
-
-        ShadowLooper.idleMainLooper()
-        assertEquals(prepareAfterInit + 1, api.prepareCount)
-        assertFalse(api.thirdPartyMaterialActive)
-        assertSame(customBg, expandedView.background)
-
-        // 展开后晚到的 HyperIsland 透明/玻璃材质与背景必须由 120ms 收尾复检清理。
-        api.thirdPartyMaterialActive = true
-        expandedView.background = ColorDrawable(Color.MAGENTA)
-        ShadowLooper.idleMainLooper(150, TimeUnit.MILLISECONDS)
-
-        assertEquals(prepareAfterInit + 2, api.prepareCount)
-        assertFalse(api.thirdPartyMaterialActive)
-        assertSame(customBg, expandedView.background)
-        assertEquals(1, renderCount.get())
-    }
-
-    @Test
-    fun `expand with both visibility and skipped-background callbacks coalesces to one settle recheck`() {
-        applyInitialAndAwaitRender()
-        val customBg = expandedView.background
-        val prepareAfterInit = api.prepareCount
-
-        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
-        IslandExpandedMediaBackgroundController.onExpandedViewShown(expandedView)
-
-        ShadowLooper.idleMainLooper()
-        assertEquals("两条入口的首帧重申应合并为一次", prepareAfterInit + 1, api.prepareCount)
-
-        api.thirdPartyMaterialActive = true
-        expandedView.background = ColorDrawable(Color.DKGRAY)
-        ShadowLooper.idleMainLooper(150, TimeUnit.MILLISECONDS)
-
-        assertEquals("两条入口的 120ms 收尾复检应合并为一次", prepareAfterInit + 2, api.prepareCount)
-        assertFalse(api.thirdPartyMaterialActive)
-        assertSame(customBg, expandedView.background)
-        assertEquals(1, renderCount.get())
-    }
-
-    @Test
-    fun `rapid re-expand resets settle recheck timer instead of firing early or stacking`() {
-        applyInitialAndAwaitRender()
-        val customBg = expandedView.background
-        val prepareAfterInit = api.prepareCount
-
-        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
-        ShadowLooper.idleMainLooper()
-        assertEquals(prepareAfterInit + 1, api.prepareCount)
-
-        // 第一次展开后 80ms 再次展开，此时第一次的 120ms 收尾复检尚未触发。
-        ShadowLooper.idleMainLooper(80, TimeUnit.MILLISECONDS)
-        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
-        ShadowLooper.idleMainLooper()
-        assertEquals(prepareAfterInit + 2, api.prepareCount)
-
-        // 距第一次调度已满 120ms，但计时器已重置，不得提前执行收尾复检。
-        api.thirdPartyMaterialActive = true
-        expandedView.background = ColorDrawable(Color.GRAY)
-        ShadowLooper.idleMainLooper(40, TimeUnit.MILLISECONDS)
-        assertEquals(prepareAfterInit + 2, api.prepareCount)
-        assertTrue(api.thirdPartyMaterialActive)
-
-        // 距第二次展开满 120ms 后只执行一次收尾复检，不堆积多个回调。
-        ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
-        assertEquals(prepareAfterInit + 3, api.prepareCount)
-        assertFalse(api.thirdPartyMaterialActive)
-        assertSame(customBg, expandedView.background)
-        assertEquals(1, renderCount.get())
-    }
-
-    @Test
-    fun `onExpandedViewHidden cancels settle recheck scheduled by skipped background update`() {
-        applyInitialAndAwaitRender()
-        val customBg = expandedView.background
-        val prepareAfterInit = api.prepareCount
-
-        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
-        expandedView.visibility = View.GONE
-        IslandExpandedMediaBackgroundController.onExpandedViewHidden(expandedView)
-
-        api.thirdPartyMaterialActive = true
-        expandedView.background = ColorDrawable(Color.DKGRAY)
-        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
-
-        assertEquals(prepareAfterInit, api.prepareCount)
-        assertTrue(api.thirdPartyMaterialActive)
-        assertNotSame(customBg, expandedView.background)
-    }
-
-    @Test
-    fun `restore and releaseAll cancel settle recheck scheduled by skipped background update`() {
-        applyInitialAndAwaitRender()
-        val prepareAfterInit = api.prepareCount
-
-        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
-        prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE] =
-            RootConstants.ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE_DEFAULT
-        IslandExpandedMediaBackgroundController.apply(binder, api)
-        val nativeBgAfterRestore = ColorDrawable(Color.BLACK)
-        expandedView.background = nativeBgAfterRestore
-
-        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
-        assertEquals(1, api.restoreCount)
-        assertEquals(prepareAfterInit, api.prepareCount)
-        assertSame(nativeBgAfterRestore, expandedView.background)
-
-        prefs.values[RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE] =
-            RootConstants.ISLAND_EXPANDED_MEDIA_BACKGROUND_STYLE_LINEAR_GRADIENT
-        applyInitialAndAwaitRender()
-        val prepareAfterSecondInit = api.prepareCount
-        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(expandedView)
-        IslandExpandedMediaBackgroundController.releaseAll()
-        val nativeBgAfterRelease = ColorDrawable(Color.CYAN)
-        expandedView.background = nativeBgAfterRelease
-
-        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
-        assertEquals(2, api.restoreCount)
-        assertEquals(prepareAfterSecondInit, api.prepareCount)
-        assertSame(nativeBgAfterRelease, expandedView.background)
-    }
-
-    @Test
-    fun `skipped background update on untracked view has zero extra calls`() {
-        applyInitialAndAwaitRender()
-        val customBg = expandedView.background
-        val prepareAfterInit = api.prepareCount
-
-        val unrelatedView = View(activity)
-        IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(unrelatedView)
-        ShadowLooper.idleMainLooper(200, TimeUnit.MILLISECONDS)
-
-        assertEquals(prepareAfterInit, api.prepareCount)
-        assertSame(customBg, expandedView.background)
-        assertEquals(1, renderCount.get())
+        IslandExpandedMediaBackgroundController.syncDummyBackgroundOffset(binder, dummyHolder, 0f)
+        assertEquals(1f, dummySlot.scaleY, 0.001f)
     }
 
     private class FakeBinder
@@ -613,7 +447,6 @@ class IslandExpandedMediaBackgroundControllerTest {
         var prepareCount = 0
         var restoreCount = 0
         var foregroundCount = 0
-        var thirdPartyMaterialActive = false
 
         override fun getContext(binder: Any): Context = activity
 
@@ -622,27 +455,49 @@ class IslandExpandedMediaBackgroundControllerTest {
         override fun getArtwork(binder: Any): Drawable = artwork
 
         override fun getBackgroundHosts(binder: Any): List<IslandExpandedMediaBackgroundHost> {
-            return listOf(
-                IslandExpandedMediaBackgroundHost(
+            val hosts = mutableListOf<IslandExpandedMediaBackgroundHost>()
+            val realSlot = IslandExpandedMediaBackgroundSlotHost.ensureSlot(realPlayer, realAnchor)
+            if (realSlot != null) {
+                hosts += IslandExpandedMediaBackgroundHost(
                     target = IslandExpandedBackgroundTarget(
-                        owner = ownerView,
-                        expandedView = expandedView,
-                        viewportWidth = 400,
-                        viewportHeight = 200,
+                        player = realPlayer,
+                        anchor = realAnchor,
+                        customBackground = realSlot,
+                        isDummy = false
                     ),
-                    holder = holder,
-                    miniBar = miniBar,
+                    holder = realHolder,
+                    miniBar = if (includeMiniBar) miniBar else null
                 )
-            )
+            }
+            if (includeDummyHolder) {
+                if (attachDummyPlayer && dummyPlayer.parent == null) {
+                    container.addView(dummyPlayer)
+                }
+                val dummySlot = IslandExpandedMediaBackgroundSlotHost.ensureSlot(dummyPlayer, dummyAnchor)
+                if (dummySlot != null) {
+                    hosts += IslandExpandedMediaBackgroundHost(
+                        target = IslandExpandedBackgroundTarget(
+                            player = dummyPlayer,
+                            anchor = dummyAnchor,
+                            customBackground = dummySlot,
+                            isDummy = true
+                        ),
+                        holder = dummyHolder,
+                        miniBar = null
+                    )
+                }
+            }
+            return hosts
         }
 
         override fun prepareCustomBackground(target: IslandExpandedBackgroundTarget) {
             prepareCount++
-            thirdPartyMaterialActive = false
+            IslandExpandedMediaBackgroundSlotHost.prepareSlot(target.customBackground)
         }
 
         override fun restoreNativeBackground(target: IslandExpandedBackgroundTarget) {
             restoreCount++
+            IslandExpandedMediaBackgroundSlotHost.releaseSlot(target.customBackground)
         }
 
         override fun applyCustomForeground(holder: Any, colors: NotificationMediaColorConfig) {

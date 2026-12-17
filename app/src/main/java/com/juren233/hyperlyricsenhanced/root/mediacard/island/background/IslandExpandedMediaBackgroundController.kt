@@ -1,6 +1,5 @@
 package com.juren233.hyperlyricsenhanced.root.mediacard.island.background
 
-import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleThreads
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
@@ -12,11 +11,15 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.TransitionDrawable
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleThreads
 import com.juren233.hyperlyricsenhanced.root.HookEntry
 import com.juren233.hyperlyricsenhanced.root.SystemUiEnhancementGate
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaBackgroundTransition
@@ -33,15 +36,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 internal data class IslandExpandedBackgroundTarget(
-    val owner: View,
-    val expandedView: View,
-    val customBackgroundView: View = expandedView,
-    val extensionBackgroundView: View? = null,
+    val player: ViewGroup,
+    val anchor: View,
+    val customBackground: ImageView,
+    val isDummy: Boolean = false,
     val viewportWidth: Int? = null,
-    val viewportHeight: Int? = null,
-    val transitionContentBounds: Rect? = null,
-    val transitionOccludingViews: List<View> = emptyList(),
-    val nativeBackgroundViews: List<View> = listOf(expandedView)
+    val viewportHeight: Int? = null
 )
 
 internal data class IslandExpandedMediaBackgroundHost(
@@ -62,23 +62,22 @@ internal interface IslandExpandedMediaBackgroundApi {
 
 internal object IslandExpandedMediaBackgroundController {
     private const val TAG = "IslandExpandedMediaBackgroundController"
-    private const val SETTLE_RECHECK_DELAY_MS = 120L
+    internal const val PULL_DOWN_TYPE_START = "pull_down_type_start"
+    internal const val PULL_DOWN_TYPE_UPDATE = "pull_down_type_update"
+    internal const val PULL_DOWN_TYPE_FINISH = "pull_down_type_finish"
+    internal const val PULL_DOWN_OFFSET_KEY = "pull_down_action_offset_y"
+
     private val states = Collections.synchronizedMap(WeakHashMap<Any, BinderState>())
-    private val fakeStates = Collections.synchronizedMap(
-        WeakHashMap<View, FakeState>()
-    )
     private val foregroundColors = Collections.synchronizedMap(
         WeakHashMap<Any, NotificationMediaColorConfig>()
     )
-    private val latestLock = Any()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     @Volatile
     private var module: XposedModule? = null
 
     @Volatile
     private var executor: ExecutorService = newExecutor()
-
-    private var latestPresentation: LatestPresentation? = null
 
     @Volatile
     internal var testPrefsOverride: SharedPreferences? = null
@@ -134,94 +133,152 @@ internal object IslandExpandedMediaBackgroundController {
         val hosts = api.getBackgroundHosts(binder)
         if (hosts.isEmpty()) return
 
-        val binderState = states.getOrPut(binder) { BinderState(api) }
+        val binderState = synchronized(states) {
+            states.getOrPut(binder) { BinderState(api) }
+        }
         binderState.api = api
-        val activeViews = hosts.mapTo(HashSet()) { it.target.expandedView }
-        binderState.targets.entries.removeAll { (view, state) ->
-            if (view in activeViews) return@removeAll false
+
+        val activeViews = hosts.mapTo(HashSet()) { it.target.customBackground }
+        val staleTargets = binderState.targets.entries
+            .filter { (view, _) -> view !in activeViews }
+            .map { it.key to it.value }
+        staleTargets.forEach { (view, state) ->
+            binderState.targets.remove(view)
             state.request.incrementAndGet()
             restoreTarget(state, api)
-            true
         }
 
-        hosts.groupBy { it.target.expandedView }.values.forEach { groupedHosts ->
-            applyTarget(
-                binder,
-                binderState,
-                groupedHosts,
-                context,
-                packageName,
-                artwork,
-                api
+        val fallbackSize = hosts.firstNotNullOfOrNull { resolveOwnSize(it.target) }
+        val style = currentStyle()
+        val blurAmount = currentBlurAmount()
+        val autoInvert = currentAutoInvert()
+        val softCoverTone = currentSoftCoverTone()
+        val colorAnimation = currentColorAnimation()
+
+        val renderGroups = LinkedHashMap<RenderGroupKey, MutableList<PendingTarget>>()
+
+        hosts.forEach { host ->
+            val view = host.target.customBackground
+            val targetState = binderState.targets.getOrPut(view) {
+                TargetState(
+                    target = host.target,
+                    holder = host.holder,
+                    miniBar = host.miniBar,
+                    originalMiniBarTint = host.miniBar?.backgroundTintList
+                )
+            }
+            targetState.target = host.target
+            if (targetState.holder !== host.holder) {
+                foregroundColors.remove(targetState.holder)
+                targetState.holder = host.holder
+            }
+            syncMiniBarBinding(targetState, host.miniBar)
+            IslandExpandedMediaBackgroundSlotHost.setOnSizeChanged(view) {
+                mainHandler.post {
+                    if (states[binder] === binderState && isActive()) {
+                        apply(binder, binderState.api)
+                    }
+                }
+            }
+
+            val size = resolveOwnSize(host.target) ?: fallbackSize
+            if (size == null) {
+                scheduleLayoutRetry(binder, binderState, targetState, api)
+                return@forEach
+            }
+            cancelPendingLayout(targetState)
+
+            val (width, height) = size
+            val token = "$style:$blurAmount:$autoInvert:$softCoverTone:$packageName:$width:$height"
+            if (
+                targetState.renderPending &&
+                targetState.token == token &&
+                targetState.lastArtwork === artwork
+            ) {
+                return@forEach
+            }
+            if (
+                targetState.customApplied &&
+                targetState.token == token &&
+                targetState.lastArtwork === artwork
+            ) {
+                ensureBackgroundAttached(targetState, api)
+                targetState.colors?.let { colors ->
+                    applyForeground(host.holder, colors, api)
+                    applyMiniBarTint(targetState, colors.textPrimary.withAlpha(0x99))
+                }
+                return@forEach
+            }
+
+            val cached = binderState.cachedRender
+            if (
+                cached != null &&
+                cached.token == token &&
+                cached.artwork === artwork &&
+                !cached.bitmap.isRecycled
+            ) {
+                targetState.token = token
+                targetState.lastArtwork = artwork
+                targetState.request.incrementAndGet()
+                targetState.renderPending = false
+                api.prepareCustomBackground(targetState.target)
+                setBackground(
+                    binder = binder,
+                    binderState = binderState,
+                    state = targetState,
+                    bitmap = cached.bitmap,
+                    animate = colorAnimation && targetState.appliedStyle == style
+                )
+                applyForeground(host.holder, cached.colors, api)
+                applyMiniBarTint(targetState, cached.colors.textPrimary.withAlpha(0x99))
+                targetState.customApplied = true
+                targetState.appliedStyle = style
+                targetState.appliedToken = token
+                targetState.artworkFingerprint = cached.artworkFingerprint
+                targetState.colors = cached.colors
+                return@forEach
+            }
+
+            targetState.token = token
+            targetState.lastArtwork = artwork
+            targetState.renderPending = true
+            val request = targetState.request.incrementAndGet()
+            val groupKey = RenderGroupKey(token, width, height)
+            renderGroups.getOrPut(groupKey) { mutableListOf() }
+                .add(PendingTarget(targetState, request))
+        }
+
+        if (renderGroups.isEmpty()) return
+        val classLoader = binder.javaClass.classLoader ?: return
+
+        renderGroups.forEach { (groupKey, pendingTargets) ->
+            scheduleRenderGroup(
+                binder = binder,
+                binderState = binderState,
+                context = context,
+                classLoader = classLoader,
+                packageName = packageName,
+                artwork = artwork,
+                style = style,
+                blurAmount = blurAmount,
+                autoInvert = autoInvert,
+                softCoverTone = softCoverTone,
+                colorAnimation = colorAnimation,
+                groupKey = groupKey,
+                pendingTargets = pendingTargets,
+                api = api
             )
         }
     }
 
     fun restore(binder: Any) {
-        val state = states.remove(binder) ?: return
-        state.targets.values.forEach { target ->
+        val state = synchronized(states) { states.remove(binder) } ?: return
+        state.cachedRender = null
+        state.targets.values.toList().forEach { target ->
             target.request.incrementAndGet()
             restoreTarget(target, state.api)
         }
-    }
-
-    fun applyFakeTransition(
-        target: IslandExpandedBackgroundTarget,
-        miniBar: View?,
-        api: IslandExpandedMediaBackgroundApi
-    ): Boolean {
-        if (!isActive()) return false
-        api.prepareCustomBackground(target)
-        val view = target.customBackgroundView
-        val transitionRoot = target.extensionBackgroundView ?: return false
-        val presentation = acquireLatestPresentation() ?: return false
-        var retainedByState = false
-        try {
-            val state = fakeStates[view]
-            if (state?.identity == presentation.identity) {
-                cancelPendingReassert(state)
-                state.originalOccludingBackgrounds.forEach { (occludingView, _) ->
-                    occludingView.background = null
-                }
-                transitionRoot.background = state.transitionBackground
-                view.background = null
-            } else {
-                val originalTransitionBackground = state?.originalTransitionBackground
-                    ?: transitionRoot.background
-                val originalOccludingBackgrounds = state?.originalOccludingBackgrounds
-                    ?: target.transitionOccludingViews.map { it to it.background }
-                originalOccludingBackgrounds.forEach { (occludingView, _) ->
-                    occludingView.background = null
-                }
-                val transitionBackground = FakeTransitionBackgroundDrawable(
-                    presentation.bitmap,
-                    target.transitionContentBounds
-                        ?: descendantBounds(transitionRoot, target.expandedView),
-                    presentation.visibleSource,
-                    presentation.colors.backgroundEnd
-                )
-                transitionRoot.background = transitionBackground
-                view.background = null
-                val previous = fakeStates.put(
-                    view,
-                    FakeState(
-                        presentation.identity,
-                        transitionBackground,
-                        presentation,
-                        target,
-                        api,
-                        originalTransitionBackground,
-                        originalOccludingBackgrounds
-                    )
-                )
-                retainedByState = true
-                previous?.let(::releaseFakeState)
-            }
-            applyMiniBarTint(miniBar, presentation.colors.textPrimary.withAlpha(0x99))
-            return true
-        } finally {
-            if (!retainedByState) releasePresentation(presentation)
-        }
+        state.targets.clear()
     }
 
     fun applyForeground(
@@ -229,9 +286,10 @@ internal object IslandExpandedMediaBackgroundController {
         api: IslandExpandedMediaBackgroundApi,
         force: Boolean = false
     ) {
-        states[binder]?.targets?.values?.forEach { target ->
+        val snapshot = synchronized(states) { states[binder]?.targets?.values?.toList() }.orEmpty()
+        snapshot.forEach { target ->
             val colors = target.colors ?: return@forEach
-            target.holders.forEach { holder -> applyForeground(holder, colors, api, force) }
+            applyForeground(target.holder, colors, api, force)
         }
     }
 
@@ -241,302 +299,123 @@ internal object IslandExpandedMediaBackgroundController {
         api: IslandExpandedMediaBackgroundApi,
         force: Boolean = false
     ): Boolean {
-        val colors = states[binder]
-            ?.targets
-            ?.values
-            ?.firstNotNullOfOrNull(TargetState::colors)
-            ?: return false
+        val colors = synchronized(states) {
+            val targets = states[binder]?.targets?.values ?: return@synchronized null
+            targets.firstOrNull { it.holder === holder }?.colors
+                ?: targets.firstNotNullOfOrNull(TargetState::colors)
+        } ?: return false
         applyForeground(holder, colors, api, force)
         return true
     }
 
-    fun onExpandedViewShown(view: View) {
+    fun reapplyMiniBarTint(binder: Any) {
         if (!isActive()) return
-        val matches = synchronized(states) {
-            states.entries.mapNotNull { (binder, binderState) ->
-                binderState.targets.values.firstOrNull {
-                    it.target.expandedView === view
-                }?.let { targetState ->
-                    ExpandedTargetBinding(binder, binderState, targetState)
-                }
-            }
+        val binderState = synchronized(states) { states[binder] } ?: return
+        val api = binderState.api
+        val hosts = api.getBackgroundHosts(binder)
+        hosts.forEach { host ->
+            val targetState = binderState.targets[host.target.customBackground] ?: return@forEach
+            syncMiniBarBinding(targetState, host.miniBar)
+            val colors = targetState.colors ?: return@forEach
+            applyMiniBarTint(targetState, colors.textPrimary.withAlpha(0x99))
         }
-        if (matches.isEmpty()) return
-        matches.forEach { binding ->
-            val targetState = binding.targetState
-            val branch = if (isCachedForReassert(binding)) {
-                scheduleReassert(
-                    binding.binder,
-                    binding.binderState,
-                    targetState,
-                    targetState.target.customBackgroundView,
-                    "shown_frame"
-                )
-                scheduleSettleRecheck(
-                    binding.binder,
-                    binding.binderState,
-                    targetState,
-                    view,
-                    "shown_settle"
-                )
-                "cached_reassert"
-            } else if (!targetState.renderPending || !matchesCurrentConfigAndArtwork(binding)) {
-                scheduleApply(binding.binder, binding.binderState, targetState, view)
-                "schedule_apply"
-            } else {
-                "render_pending_skip"
-            }
-            if (BuildConfig.DEBUG) {
-                HookLogger.d(
-                    TAG,
-                    "展开态可见回调: view=@${System.identityHashCode(view)} vis=${view.visibility} " +
-                        "isShown=${view.isShown} attached=${view.isAttachedToWindow} branch=$branch"
-                )
+    }
+
+    fun findCustomBackgroundViewForHolder(holder: Any): ImageView? {
+        return synchronized(states) {
+            states.values.firstNotNullOfOrNull { binderState ->
+                binderState.targets.values.firstOrNull { it.holder === holder }?.target?.customBackground
             }
         }
     }
 
-    fun onExpandedViewHidden(view: View) {
-        val targetMatches = synchronized(states) {
-            states.values.flatMap { binderState ->
-                binderState.targets.values.filter { targetState ->
-                    targetState.target.expandedView === view ||
-                        targetState.target.customBackgroundView === view
-                }
-            }
-        }
-        targetMatches.forEach { targetState ->
-            val canceled = if (BuildConfig.DEBUG) {
-                buildList {
-                    if (targetState.pendingReassertTask != null) add("reassert")
-                    if (targetState.pendingSettleTask != null) add("settle")
-                    if (targetState.pendingApplyTask != null) add("apply")
-                }
-            } else {
-                emptyList()
-            }
-            cancelAllPending(targetState)
-            if (BuildConfig.DEBUG) {
-                HookLogger.d(
-                    TAG,
-                    "展开态隐藏回调: view=@${System.identityHashCode(view)} vis=${view.visibility} " +
-                        "isShown=${view.isShown} attached=${view.isAttachedToWindow} " +
-                        "canceled=${canceled.joinToString(",").ifEmpty { "none" }}"
-                )
-            }
-        }
-        val fakeMatches = synchronized(fakeStates) {
-            fakeStates.values.filter { state ->
-                state.target.expandedView === view ||
-                    state.target.customBackgroundView === view
-            }
-        }
-        fakeMatches.forEach { state ->
-            val canceled = BuildConfig.DEBUG && state.pendingReassertTask != null
-            cancelPendingReassert(state)
-            if (BuildConfig.DEBUG) {
-                HookLogger.d(
-                    TAG,
-                    "展开态隐藏回调: view=@${System.identityHashCode(view)} vis=${view.visibility} " +
-                        "isShown=${view.isShown} attached=${view.isAttachedToWindow} " +
-                        "canceled=${if (canceled) "fakeReassert" else "none"}"
-                )
-            }
-        }
-    }
-
-    fun onNativeBackgroundUpdateSkipped(view: View) {
+    fun syncDummyBackgroundOffset(binder: Any, dummyHolder: Any, offsetY: Float) {
         if (!isActive()) return
-        val targetMatches = synchronized(states) {
-            states.entries.flatMap { (binder, binderState) ->
-                binderState.targets.values.filter { targetState ->
-                    targetState.customApplied &&
-                        targetState.background != null &&
-                        targetState.target.nativeBackgroundViews.any { it === view }
-                }.map { targetState ->
-                    ExpandedTargetBinding(binder, binderState, targetState)
-                }
-            }
+        val targetState = synchronized(states) {
+            states[binder]?.targets?.values?.firstOrNull { it.holder === dummyHolder }
+        } ?: return
+        val view = targetState.target.customBackground
+        if (offsetY == 0f) {
+            view.pivotY = 0f
+            view.scaleY = 1f
+            return
         }
-        var resetSettle = false
-        targetMatches.forEach { binding ->
-            if (BuildConfig.DEBUG && binding.targetState.pendingSettleTask != null) resetSettle = true
-            scheduleReassert(
-                binding.binder,
-                binding.binderState,
-                binding.targetState,
-                binding.targetState.target.customBackgroundView,
-                "skip_bg_frame"
-            )
-            scheduleSettleRecheck(
-                binding.binder,
-                binding.binderState,
-                binding.targetState,
-                binding.targetState.target.expandedView,
-                "skip_bg_settle"
-            )
-        }
-        val fakeMatches = synchronized(fakeStates) {
-            fakeStates.values.filter { state ->
-                state.target.nativeBackgroundViews.any { it === view }
-            }
-        }
-        fakeMatches.forEach { fakeState ->
-            scheduleFakeReassert(fakeState, fakeState.target.customBackgroundView)
-        }
-        if (BuildConfig.DEBUG && (targetMatches.isNotEmpty() || fakeMatches.isNotEmpty())) {
-            HookLogger.d(
-                TAG,
-                "跳过原生背景更新: view=@${System.identityHashCode(view)} " +
-                    "realMatches=${targetMatches.size} fakeMatches=${fakeMatches.size} " +
-                    "resetSettle=$resetSettle settleDelayMs=$SETTLE_RECHECK_DELAY_MS"
-            )
+        val height = view.height.takeIf { it > 0 }
+            ?: targetState.target.player.height.takeIf { it > 0 }
+            ?: targetState.target.player.measuredHeight
+        if (height > 0) {
+            view.pivotY = 0f
+            view.scaleY = ((height + offsetY) / height).coerceAtLeast(0f)
         }
     }
 
-    fun shouldSkipNativeBackgroundUpdate(view: View): Boolean {
-        if (!isActive()) return false
-        val hasRealBackground = synchronized(states) {
-            states.values.any { binderState ->
-                binderState.targets.values.any { targetState ->
-                    targetState.customApplied &&
-                        targetState.background != null &&
-                        targetState.target.nativeBackgroundViews.any { it === view }
+    fun applyPullDownEvent(view: View, action: String, extras: Bundle?) {
+        when (action) {
+            PULL_DOWN_TYPE_START -> {
+                view.pivotY = 0f
+                view.scaleY = 1f
+            }
+
+            PULL_DOWN_TYPE_UPDATE -> {
+                val offset = readPullDownOffset(extras) ?: return
+                val height = view.height.takeIf { it > 0 }
+                    ?: (view.parent as? View)?.height?.takeIf { it > 0 }
+                    ?: 0
+                if (height > 0) {
+                    view.pivotY = 0f
+                    view.scaleY = ((height + offset) / height).coerceAtLeast(0f)
                 }
             }
-        }
-        if (hasRealBackground) return true
-        return synchronized(fakeStates) {
-            fakeStates.values.any { state ->
-                state.target.nativeBackgroundViews.any { it === view }
+
+            PULL_DOWN_TYPE_FINISH -> {
+                view.scaleY = 1f
             }
         }
-    }
-
-    fun restoreFakeTransition(
-        target: IslandExpandedBackgroundTarget,
-        api: IslandExpandedMediaBackgroundApi
-    ) {
-        val state = fakeStates.remove(target.customBackgroundView) ?: return
-        state.target.extensionBackgroundView?.background = state.originalTransitionBackground
-        state.originalOccludingBackgrounds.forEach { (view, background) ->
-            view.background = background
-        }
-        api.restoreNativeBackground(target)
-        releaseFakeState(state)
     }
 
     fun releaseAll() {
         executor.shutdownNowAndRelease()
-        val snapshot = synchronized(states) { states.values.toList() }
-        val fakeSnapshot = synchronized(fakeStates) { fakeStates.values.toList() }
-        states.clear()
-        fakeStates.clear()
+        val snapshot = synchronized(states) {
+            states.values.toList().also { states.clear() }
+        }
         foregroundColors.clear()
-        retireLatestPresentation()
         val cleanup = Runnable {
             snapshot.forEach { state ->
-                state.targets.values.forEach { target ->
+                state.cachedRender = null
+                state.targets.values.toList().forEach { target ->
                     target.request.incrementAndGet()
                     restoreTarget(target, state.api)
                 }
+                state.targets.clear()
             }
-            fakeSnapshot.forEach { state ->
-                state.target.extensionBackgroundView?.background =
-                    state.originalTransitionBackground
-                state.originalOccludingBackgrounds.forEach { (view, background) ->
-                    view.background = background
-                }
-                state.api.restoreNativeBackground(state.target)
-                releaseFakeState(state)
-            }
+            IslandExpandedMediaBackgroundSlotHost.releaseAll()
         }
         if (Looper.myLooper() == Looper.getMainLooper()) cleanup.run()
-        else Handler(Looper.getMainLooper()).post(cleanup)
+        else mainHandler.post(cleanup)
     }
 
-    private fun applyTarget(
+    private fun scheduleRenderGroup(
         binder: Any,
         binderState: BinderState,
-        hosts: List<IslandExpandedMediaBackgroundHost>,
         context: Context,
+        classLoader: ClassLoader,
         packageName: String,
         artwork: Drawable?,
+        style: Int,
+        blurAmount: Int,
+        autoInvert: Boolean,
+        softCoverTone: Int,
+        colorAnimation: Boolean,
+        groupKey: RenderGroupKey,
+        pendingTargets: List<PendingTarget>,
         api: IslandExpandedMediaBackgroundApi
     ) {
-        val host = hosts.first()
-        val view = host.target.expandedView
-        val targetState = binderState.targets.getOrPut(view) {
-            TargetState(
-                target = host.target,
-                miniBar = host.miniBar,
-                originalMiniBarTint = host.miniBar?.backgroundTintList,
-                holders = hosts.map { it.holder }
-            )
-        }
-        targetState.target = host.target
-        if (targetState.miniBar !== host.miniBar) {
-            targetState.miniBar?.backgroundTintList = targetState.originalMiniBarTint
-            targetState.miniBar = host.miniBar
-            targetState.originalMiniBarTint = host.miniBar?.backgroundTintList
-            targetState.appliedMiniBarColor = null
-        }
-        val nextHolders = hosts.map { it.holder }
-        targetState.holders
-            .filter { previous -> nextHolders.none { current -> current === previous } }
-            .forEach(foregroundColors::remove)
-        targetState.holders = nextHolders
-        val width = host.target.viewportWidth?.takeIf { it > 0 }
-            ?: view.width.takeIf { it > 0 }
-            ?: view.measuredWidth.takeIf { it > 0 }
-        val height = host.target.viewportHeight?.takeIf { it > 0 }
-            ?: view.height.takeIf { it > 0 }
-            ?: view.measuredHeight.takeIf { it > 0 }
-        if (width == null || height == null) {
-            if (!targetState.layoutPending) {
-                targetState.layoutPending = true
-                view.post {
-                    targetState.layoutPending = false
-                    if (states[binder] === binderState && isActive()) apply(binder, api)
-                }
-            }
-            return
-        }
-
-        val style = currentStyle()
-        if (
-            targetState.customApplied && targetState.appliedStyle != null &&
-            targetState.appliedStyle != style && !view.isShown
-        ) {
-            targetState.request.incrementAndGet()
-            targetState.token = null
-            targetState.renderPending = false
-            return
-        }
-        val blurAmount = currentBlurAmount()
-        val autoInvert = currentAutoInvert()
-        val softCoverTone = currentSoftCoverTone()
-        val token = "$style:$blurAmount:$autoInvert:$softCoverTone:$packageName:$width:$height"
-        if (
-            targetState.customApplied && targetState.token == token &&
-            targetState.lastArtwork === artwork
-        ) {
-            ensureBackgroundAttached(targetState, api)
-            targetState.colors?.let { colors ->
-                hosts.forEach { applyForeground(it.holder, colors, api) }
-                applyMiniBarTint(targetState, colors.textPrimary.withAlpha(0x99))
-            }
-            return
-        }
-
-        targetState.token = token
-        targetState.lastArtwork = artwork
-        targetState.renderPending = true
-        val request = targetState.request.incrementAndGet()
-        val classLoader = binder.javaClass.classLoader ?: return
-
         executor.execute {
-            val renderHeight = IslandExpandedMediaBackgroundViewport.renderHeight(style, width, height)
+            val renderHeight = IslandExpandedMediaBackgroundViewport.renderHeight(
+                style,
+                groupKey.width,
+                groupKey.height
+            )
             val customRenderer = testRenderBackgroundOverride
             val rendered = if (customRenderer != null) {
                 runCatching {
@@ -548,7 +427,7 @@ internal object IslandExpandedMediaBackgroundController {
                         blurAmount,
                         autoInvert,
                         softCoverTone,
-                        width,
+                        groupKey.width,
                         renderHeight
                     )
                 }.onFailure { error ->
@@ -561,9 +440,12 @@ internal object IslandExpandedMediaBackgroundController {
                     }
                     .getOrNull()
                 if (renderer == null) {
-                    view.post {
-                        if (states[binder] === binderState && targetState.request.get() == request) {
-                            targetState.renderPending = false
+                    mainHandler.post {
+                        if (states[binder] !== binderState) return@post
+                        pendingTargets.forEach { pending ->
+                            if (pending.targetState.request.get() == pending.request) {
+                                pending.targetState.renderPending = false
+                            }
                         }
                     }
                     return@execute
@@ -577,79 +459,147 @@ internal object IslandExpandedMediaBackgroundController {
                         blurAmount,
                         autoInvert,
                         softCoverTone,
-                        width,
+                        groupKey.width,
                         renderHeight
                     )
                 }.onFailure { error ->
                     HookLogger.e(TAG, "渲染展开态媒体背景失败", error)
                 }.getOrNull()
             }
+
             if (rendered == null) {
-                view.post {
-                    if (states[binder] === binderState && targetState.request.get() == request) {
-                        targetState.renderPending = false
+                mainHandler.post {
+                    if (states[binder] !== binderState) return@post
+                    pendingTargets.forEach { pending ->
+                        if (pending.targetState.request.get() == pending.request) {
+                            pending.targetState.renderPending = false
+                        }
                     }
                 }
                 return@execute
             }
-            val presentationBitmap = rendered.bitmap.copy(Bitmap.Config.ARGB_8888, false)
 
-            view.post {
-                if (
-                    states[binder] !== binderState || targetState.request.get() != request ||
-                    currentStyle() != style || !isActive()
-                ) {
-                    rendered.bitmap.recycle()
-                    presentationBitmap.recycle()
+            mainHandler.post {
+                val currentState = synchronized(states) { states[binder] }
+                if (currentState !== binderState || currentStyle() != style || !isActive()) {
+                    if (!rendered.bitmap.isRecycled) rendered.bitmap.recycle()
                     return@post
                 }
-                if (
-                    targetState.customApplied && targetState.appliedToken == token &&
-                    targetState.artworkFingerprint == rendered.artworkFingerprint
-                ) {
-                    rendered.bitmap.recycle()
-                    ensureBackgroundAttached(targetState, api)
-                    hosts.forEach { applyForeground(it.holder, rendered.colors, api) }
-                    applyMiniBarTint(
-                        targetState,
-                        rendered.colors.textPrimary.withAlpha(0x99)
+
+                var bitmapAdopted = false
+                pendingTargets.forEach { pending ->
+                    val targetState = pending.targetState
+                    if (targetState.request.get() != pending.request) return@forEach
+                    if (binderState.targets[targetState.target.customBackground] !== targetState) {
+                        targetState.renderPending = false
+                        return@forEach
+                    }
+                    if (
+                        targetState.customApplied &&
+                        targetState.appliedToken == groupKey.token &&
+                        targetState.artworkFingerprint == rendered.artworkFingerprint
+                    ) {
+                        ensureBackgroundAttached(targetState, api)
+                        applyForeground(targetState.holder, rendered.colors, api)
+                        applyMiniBarTint(targetState, rendered.colors.textPrimary.withAlpha(0x99))
+                        targetState.colors = rendered.colors
+                        targetState.renderPending = false
+                        return@forEach
+                    }
+
+                    api.prepareCustomBackground(targetState.target)
+                    setBackground(
+                        binder = binder,
+                        binderState = binderState,
+                        state = targetState,
+                        bitmap = rendered.bitmap,
+                        animate = colorAnimation && targetState.appliedStyle == style
                     )
+                    bitmapAdopted = true
+                    applyForeground(targetState.holder, rendered.colors, api)
+                    applyMiniBarTint(targetState, rendered.colors.textPrimary.withAlpha(0x99))
+                    targetState.customApplied = true
+                    targetState.appliedStyle = style
+                    targetState.appliedToken = groupKey.token
+                    targetState.artworkFingerprint = rendered.artworkFingerprint
                     targetState.colors = rendered.colors
                     targetState.renderPending = false
-                    updateLatest(
-                        token,
-                        rendered.artworkFingerprint,
-                        presentationBitmap,
-                        rendered.colors,
-                        width,
-                        height
-                    )
-                    return@post
                 }
 
-                api.prepareCustomBackground(targetState.target)
-                setBackground(
-                    targetState,
-                    rendered.bitmap,
-                    currentColorAnimation() && targetState.appliedStyle == style
-                )
-                hosts.forEach { applyForeground(it.holder, rendered.colors, api) }
-                applyMiniBarTint(targetState, rendered.colors.textPrimary.withAlpha(0x99))
-                targetState.customApplied = true
-                targetState.appliedStyle = style
-                targetState.appliedToken = token
-                targetState.artworkFingerprint = rendered.artworkFingerprint
-                targetState.colors = rendered.colors
-                targetState.renderPending = false
-                updateLatest(
-                    token,
-                    rendered.artworkFingerprint,
-                    presentationBitmap,
-                    rendered.colors,
-                    width,
-                    height
-                )
+                if (bitmapAdopted) {
+                    binderState.cachedRender = CachedRender(
+                        token = groupKey.token,
+                        artwork = artwork,
+                        bitmap = rendered.bitmap,
+                        colors = rendered.colors,
+                        artworkFingerprint = rendered.artworkFingerprint
+                    )
+                } else if (!rendered.bitmap.isRecycled) {
+                    rendered.bitmap.recycle()
+                }
             }
+        }
+    }
+
+    private fun resolveOwnSize(target: IslandExpandedBackgroundTarget): Pair<Int, Int>? {
+        val player = target.player
+        val width = target.viewportWidth?.takeIf { it > 0 }
+            ?: player.width.takeIf { it > 0 }
+            ?: player.measuredWidth.takeIf { it > 0 }
+            ?: return null
+        val height = target.viewportHeight?.takeIf { it > 0 }
+            ?: player.height.takeIf { it > 0 }
+            ?: player.measuredHeight.takeIf { it > 0 }
+            ?: return null
+        return width to height
+    }
+
+    private fun scheduleLayoutRetry(
+        binder: Any,
+        binderState: BinderState,
+        targetState: TargetState,
+        api: IslandExpandedMediaBackgroundApi
+    ) {
+        if (targetState.layoutPending) return
+        val postView = targetState.target.player
+        lateinit var task: Runnable
+        task = Runnable {
+            if (targetState.pendingLayoutTask !== task) return@Runnable
+            targetState.pendingLayoutTask = null
+            targetState.pendingLayoutView = null
+            targetState.layoutPending = false
+            if (states[binder] === binderState && isActive()) {
+                apply(binder, api)
+            }
+        }
+        targetState.layoutPending = true
+        targetState.pendingLayoutTask = task
+        targetState.pendingLayoutView = postView
+        postView.post(task)
+    }
+
+    private fun cancelPendingLayout(state: TargetState) {
+        state.pendingLayoutTask?.let { task ->
+            state.pendingLayoutView?.removeCallbacks(task)
+        }
+        state.pendingLayoutTask = null
+        state.pendingLayoutView = null
+        state.layoutPending = false
+    }
+
+    private fun cancelPendingTransitionCommit(state: TargetState) {
+        state.pendingTransitionCommitTask?.let { task ->
+            mainHandler.removeCallbacks(task)
+        }
+        state.pendingTransitionCommitTask = null
+    }
+
+    private fun syncMiniBarBinding(state: TargetState, miniBar: View?) {
+        if (state.miniBar !== miniBar) {
+            state.miniBar?.backgroundTintList = state.originalMiniBarTint
+            state.miniBar = miniBar
+            state.originalMiniBarTint = miniBar?.backgroundTintList
+            state.appliedMiniBarColor = null
         }
     }
 
@@ -657,17 +607,20 @@ internal object IslandExpandedMediaBackgroundController {
         state: TargetState,
         api: IslandExpandedMediaBackgroundApi
     ) {
-        cancelAllPending(state)
+        cancelPendingLayout(state)
+        cancelPendingTransitionCommit(state)
+        IslandExpandedMediaBackgroundSlotHost.setOnSizeChanged(state.target.customBackground, null)
         state.miniBar?.backgroundTintList = state.originalMiniBarTint
         state.appliedMiniBarColor = null
-        state.holders.forEach(foregroundColors::remove)
-        val customApplied = state.customApplied
+        foregroundColors.remove(state.holder)
         state.customApplied = false
-        if (customApplied) api.restoreNativeBackground(state.target)
+        api.restoreNativeBackground(state.target)
         state.appliedStyle = null
         state.renderPending = false
+        state.token = null
         state.appliedToken = null
         state.artworkFingerprint = null
+        state.lastArtwork = null
         state.colors = null
         state.background = null
         state.transitionBackground = null
@@ -675,336 +628,85 @@ internal object IslandExpandedMediaBackgroundController {
 
     private fun ensureBackgroundAttached(
         state: TargetState,
-        api: IslandExpandedMediaBackgroundApi,
-        reassertMaterial: Boolean = false
+        api: IslandExpandedMediaBackgroundApi
     ) {
         val background = state.background ?: return
-        val view = state.target.customBackgroundView
-        val current = view.background
-        val attached = current === background || (current != null && current === state.transitionBackground)
-        if (attached && !reassertMaterial) return
+        val imageView = state.target.customBackground
+        val current = imageView.drawable
+        val attached = current === background ||
+            (current != null && current === state.transitionBackground)
+        if (attached && imageView.visibility == View.VISIBLE) return
         api.prepareCustomBackground(state.target)
         if (!attached) {
-            view.background = background
+            imageView.setImageDrawable(background)
             state.transitionBackground = null
-            view.invalidate()
-        } else if (current !== state.transitionBackground) {
-            view.invalidate()
         }
+        imageView.visibility = View.VISIBLE
     }
 
-    private fun isCachedForReassert(binding: ExpandedTargetBinding): Boolean {
-        val state = binding.targetState
-        if (!state.customApplied || state.background == null || state.renderPending) return false
-        return matchesCurrentConfigAndArtwork(binding) && state.appliedToken == state.token
-    }
-
-    private fun matchesCurrentConfigAndArtwork(binding: ExpandedTargetBinding): Boolean {
-        val state = binding.targetState
-        val style = currentStyle()
-        if (state.appliedStyle != style) return false
-        val token = state.token ?: return false
-        val expectedPrefix = "$style:${currentBlurAmount()}:${currentAutoInvert()}:${currentSoftCoverTone()}:"
-        if (!token.startsWith(expectedPrefix)) return false
-        return state.lastArtwork === binding.binderState.api.getArtwork(binding.binder)
-    }
-
-    private fun reassertTarget(
+    private fun setBackground(
         binder: Any,
         binderState: BinderState,
-        targetState: TargetState,
-        source: String
+        state: TargetState,
+        bitmap: Bitmap,
+        animate: Boolean
     ) {
-        if (states[binder] !== binderState || !isActive()) return
-        if (!targetState.customApplied || targetState.renderPending) return
-        val debugSnapshot = if (BuildConfig.DEBUG) buildReassertDebugSnapshot(targetState) else null
-        val api = binderState.api
-        ensureBackgroundAttached(targetState, api, reassertMaterial = true)
-        targetState.colors?.let { colors ->
-            targetState.holders.forEach { holder -> applyForeground(holder, colors, api) }
-            applyMiniBarTint(targetState, colors.textPrimary.withAlpha(0x99))
-        }
-        if (debugSnapshot != null) {
-            HookLogger.d(
-                TAG,
-                "重申展开态自定义背景与材质: source=$source $debugSnapshot"
-            )
-        }
-    }
-
-    private fun buildReassertDebugSnapshot(targetState: TargetState): String {
-        val view = targetState.target.customBackgroundView
-        val previousBackground = view.background
-        val attached = previousBackground === targetState.background ||
-            (previousBackground != null && previousBackground === targetState.transitionBackground)
-        val prevBg = previousBackground
-            ?.let { "${it.javaClass.simpleName}@${System.identityHashCode(it)}" }
-            ?: "null"
-        val transitionActive = targetState.transitionBackground != null
-        return "view=@${System.identityHashCode(view)} attached=$attached prevBg=$prevBg " +
-            "transitionActive=$transitionActive vis=${view.visibility} isShown=${view.isShown}"
-    }
-
-    private fun scheduleReassert(
-        binder: Any,
-        binderState: BinderState,
-        targetState: TargetState,
-        postView: View,
-        source: String
-    ) {
-        if (targetState.pendingReassertTask != null) return
-        lateinit var task: Runnable
-        task = Runnable {
-            if (targetState.pendingReassertTask !== task) return@Runnable
-            targetState.pendingReassertTask = null
-            targetState.pendingReassertView = null
-            reassertTarget(binder, binderState, targetState, source)
-        }
-        targetState.pendingReassertTask = task
-        targetState.pendingReassertView = postView
-        postView.postOnAnimation(task)
-    }
-
-    private fun scheduleSettleRecheck(
-        binder: Any,
-        binderState: BinderState,
-        targetState: TargetState,
-        view: View,
-        source: String
-    ) {
-        cancelPendingSettle(targetState)
-        lateinit var task: Runnable
-        task = Runnable {
-            if (targetState.pendingSettleTask !== task) return@Runnable
-            targetState.pendingSettleTask = null
-            targetState.pendingSettleView = null
-            val skipReason = when {
-                states[binder] !== binderState -> "statesMismatch"
-                !isActive() -> "inactive"
-                !targetState.customApplied -> "notCustomApplied"
-                targetState.renderPending -> "renderPending"
-                !view.isShown -> "notShown"
-                !view.isAttachedToWindow -> "notAttached"
-                else -> null
-            }
-            if (skipReason != null) {
-                if (BuildConfig.DEBUG) {
-                    HookLogger.d(
-                        TAG,
-                        "收尾复检跳过: reason=$skipReason source=$source " +
-                            "view=@${System.identityHashCode(view)} vis=${view.visibility} " +
-                            "isShown=${view.isShown} attached=${view.isAttachedToWindow}"
-                    )
-                }
-                return@Runnable
-            }
-            reassertTarget(binder, binderState, targetState, source)
-        }
-        targetState.pendingSettleTask = task
-        targetState.pendingSettleView = view
-        view.postDelayed(task, SETTLE_RECHECK_DELAY_MS)
-    }
-
-    private fun scheduleApply(
-        binder: Any,
-        binderState: BinderState,
-        targetState: TargetState,
-        view: View
-    ) {
-        if (targetState.pendingApplyTask != null) return
-        lateinit var task: Runnable
-        task = Runnable {
-            if (targetState.pendingApplyTask !== task) return@Runnable
-            targetState.pendingApplyTask = null
-            targetState.pendingApplyView = null
-            if (states[binder] !== binderState || !isActive()) return@Runnable
-            apply(binder, binderState.api)
-        }
-        targetState.pendingApplyTask = task
-        targetState.pendingApplyView = view
-        view.postOnAnimation(task)
-    }
-
-    private fun scheduleFakeReassert(state: FakeState, postView: View) {
-        if (state.pendingReassertTask != null) return
-        lateinit var task: Runnable
-        task = Runnable {
-            if (state.pendingReassertTask !== task) return@Runnable
-            state.pendingReassertTask = null
-            state.pendingReassertView = null
-            if (fakeStates[state.target.customBackgroundView] !== state || !isActive()) {
-                return@Runnable
-            }
-            state.api.prepareCustomBackground(state.target)
-            state.originalOccludingBackgrounds.forEach { (occludingView, _) ->
-                occludingView.background = null
-            }
-            state.target.extensionBackgroundView?.background = state.transitionBackground
-            state.target.customBackgroundView.background = null
-            state.target.customBackgroundView.invalidate()
-            state.target.extensionBackgroundView?.invalidate()
-        }
-        state.pendingReassertTask = task
-        state.pendingReassertView = postView
-        postView.postOnAnimation(task)
-    }
-
-    private fun cancelPendingReassert(state: TargetState) {
-        state.pendingReassertTask?.let { task ->
-            state.pendingReassertView?.removeCallbacks(task)
-        }
-        state.pendingReassertTask = null
-        state.pendingReassertView = null
-    }
-
-    private fun cancelPendingSettle(state: TargetState) {
-        state.pendingSettleTask?.let { task ->
-            state.pendingSettleView?.removeCallbacks(task)
-        }
-        state.pendingSettleTask = null
-        state.pendingSettleView = null
-    }
-
-    private fun cancelPendingApply(state: TargetState) {
-        state.pendingApplyTask?.let { task ->
-            state.pendingApplyView?.removeCallbacks(task)
-        }
-        state.pendingApplyTask = null
-        state.pendingApplyView = null
-    }
-
-    private fun cancelAllPending(state: TargetState) {
-        cancelPendingReassert(state)
-        cancelPendingSettle(state)
-        cancelPendingApply(state)
-    }
-
-    private fun cancelPendingReassert(state: FakeState) {
-        state.pendingReassertTask?.let { task ->
-            state.pendingReassertView?.removeCallbacks(task)
-        }
-        state.pendingReassertTask = null
-        state.pendingReassertView = null
-    }
-
-    private fun setBackground(state: TargetState, bitmap: Bitmap, animate: Boolean) {
-        val view = state.target.customBackgroundView
-        val width = view.width.coerceAtLeast(1)
-        val height = view.height.coerceAtLeast(1)
-        val next = FixedViewportBitmapDrawable(
-            bitmap,
-            state.target.viewportWidth?.takeIf { it > 0 } ?: width,
-            state.target.viewportHeight?.takeIf { it > 0 } ?: height
-        ).apply {
-            setBounds(0, 0, width, height)
-        }
+        val imageView = state.target.customBackground
+        val width = imageView.width.takeIf { it > 0 }
+            ?: state.target.player.width.takeIf { it > 0 }
+            ?: state.target.viewportWidth?.takeIf { it > 0 }
+            ?: 1
+        val height = imageView.height.takeIf { it > 0 }
+            ?: state.target.player.height.takeIf { it > 0 }
+            ?: state.target.viewportHeight?.takeIf { it > 0 }
+            ?: 1
+        val next = FixedViewportBitmapDrawable(bitmap, width, height)
+        cancelPendingTransitionCommit(state)
         val previousBackground = state.background
         state.background = next
-        if (!animate || !view.isShown || !view.isAttachedToWindow) {
-            view.background = next
+        if (!animate || !imageView.isShown || !imageView.isAttachedToWindow) {
             state.transitionBackground = null
-            view.invalidate()
+            imageView.setImageDrawable(next)
+            imageView.visibility = View.VISIBLE
             return
         }
-        val previous = previousBackground ?: view.background
+        val previous = previousBackground ?: imageView.drawable
         if (previous == null) {
-            view.background = next
             state.transitionBackground = null
+            imageView.setImageDrawable(next)
+            imageView.visibility = View.VISIBLE
             return
         }
-        val transition = MediaBackgroundTransition.create(previous, next).apply {
-            setBounds(0, 0, width, height)
-        }
+        val transition = MediaBackgroundTransition.create(previous, next)
         state.transitionBackground = transition
-        view.background = transition
+        imageView.setImageDrawable(transition)
+        imageView.visibility = View.VISIBLE
         transition.startTransition(MediaBackgroundTransition.DURATION_MS)
-        view.postDelayed({
-            if (view.background === transition) {
-                next.setBounds(0, 0, view.width.coerceAtLeast(1), view.height.coerceAtLeast(1))
-                view.background = next
-                view.invalidate()
+        lateinit var commitTask: Runnable
+        commitTask = Runnable {
+            if (state.pendingTransitionCommitTask !== commitTask) return@Runnable
+            state.pendingTransitionCommitTask = null
+            if (states[binder] !== binderState) return@Runnable
+            if (imageView.drawable === transition && state.transitionBackground === transition) {
+                imageView.setImageDrawable(next)
             }
-            if (state.transitionBackground === transition) state.transitionBackground = null
-        }, MediaBackgroundTransition.COMMIT_DELAY_MS)
-        view.postOnAnimation {
-            view.background?.setBounds(
-                0,
-                0,
-                view.width.coerceAtLeast(1),
-                view.height.coerceAtLeast(1)
-            )
-            view.invalidate()
-        }
-    }
-
-    private fun updateLatest(
-        token: String,
-        fingerprint: Long,
-        presentationBitmap: Bitmap,
-        colors: NotificationMediaColorConfig,
-        viewportWidth: Int,
-        viewportHeight: Int
-    ) {
-        val identity = "$token:$fingerprint"
-        val visibleSource = IslandExpandedMediaBackgroundViewport.centerCropSourceRect(
-            presentationBitmap.width,
-            presentationBitmap.height,
-            viewportWidth,
-            viewportHeight
-        )
-        var recycleNew = false
-        var retiredBitmap: Bitmap? = null
-        synchronized(latestLock) {
-            if (latestPresentation?.identity == identity) {
-                recycleNew = true
-            } else {
-                latestPresentation?.let { previous ->
-                    previous.retired = true
-                    if (previous.referenceCount == 0) retiredBitmap = previous.bitmap
-                }
-                latestPresentation = LatestPresentation(
-                    identity,
-                    presentationBitmap,
-                    colors,
-                    visibleSource
-                )
+            if (state.transitionBackground === transition) {
+                state.transitionBackground = null
             }
         }
-        if (recycleNew && !presentationBitmap.isRecycled) presentationBitmap.recycle()
-        retiredBitmap?.takeUnless(Bitmap::isRecycled)?.recycle()
+        state.pendingTransitionCommitTask = commitTask
+        mainHandler.postDelayed(commitTask, MediaBackgroundTransition.COMMIT_DELAY_MS)
     }
 
-    private fun acquireLatestPresentation(): LatestPresentation? {
-        return synchronized(latestLock) {
-            latestPresentation?.also { it.referenceCount++ }
-        }
-    }
-
-    private fun releasePresentation(presentation: LatestPresentation) {
-        val bitmap = synchronized(latestLock) {
-            if (presentation.referenceCount > 0) presentation.referenceCount--
-            if (presentation.retired && presentation.referenceCount == 0) {
-                presentation.bitmap
-            } else {
-                null
-            }
-        }
-        bitmap?.takeUnless(Bitmap::isRecycled)?.recycle()
-    }
-
-    private fun retireLatestPresentation() {
-        val bitmap = synchronized(latestLock) {
-            val latest = latestPresentation ?: return@synchronized null
-            latestPresentation = null
-            latest.retired = true
-            latest.bitmap.takeIf { latest.referenceCount == 0 }
-        }
-        bitmap?.takeUnless(Bitmap::isRecycled)?.recycle()
-    }
-
-    private fun releaseFakeState(state: FakeState) {
-        cancelPendingReassert(state)
-        releasePresentation(state.presentation)
+    private fun readPullDownOffset(extras: Bundle?): Float? {
+        if (extras == null || !extras.containsKey(PULL_DOWN_OFFSET_KEY)) return null
+        val asFloat = extras.getFloat(PULL_DOWN_OFFSET_KEY, Float.NaN)
+        if (!asFloat.isNaN()) return asFloat
+        val asInt = extras.getInt(PULL_DOWN_OFFSET_KEY, Int.MIN_VALUE)
+        if (asInt != Int.MIN_VALUE) return asInt.toFloat()
+        val asDouble = extras.getDouble(PULL_DOWN_OFFSET_KEY, Double.NaN)
+        if (!asDouble.isNaN()) return asDouble.toFloat()
+        return null
     }
 
     private fun applyForeground(
@@ -1028,16 +730,6 @@ internal object IslandExpandedMediaBackgroundController {
         view ?: return
         if (view.backgroundTintList?.defaultColor == color) return
         view.backgroundTintList = ColorStateList.valueOf(color)
-    }
-
-    private fun descendantBounds(root: View, descendant: View): Rect {
-        val rootLocation = IntArray(2)
-        val descendantLocation = IntArray(2)
-        root.getLocationInWindow(rootLocation)
-        descendant.getLocationInWindow(descendantLocation)
-        val left = descendantLocation[0] - rootLocation[0]
-        val top = descendantLocation[1] - rootLocation[1]
-        return Rect(left, top, left + descendant.width, top + descendant.height)
     }
 
     private fun currentStyle(): Int {
@@ -1084,22 +776,36 @@ internal object IslandExpandedMediaBackgroundController {
         ModuleThreads.newThread("HyperLyrics Enhanced-IslandMediaBackground", task = task)
     }
 
-    private data class BinderState(
-        var api: IslandExpandedMediaBackgroundApi,
-        val targets: MutableMap<View, TargetState> = WeakHashMap()
+    private data class RenderGroupKey(
+        val token: String,
+        val width: Int,
+        val height: Int
     )
 
-    private data class ExpandedTargetBinding(
-        val binder: Any,
-        val binderState: BinderState,
-        val targetState: TargetState
+    private data class PendingTarget(
+        val targetState: TargetState,
+        val request: Int
+    )
+
+    private class CachedRender(
+        val token: String,
+        val artwork: Drawable?,
+        val bitmap: Bitmap,
+        val colors: NotificationMediaColorConfig,
+        val artworkFingerprint: Long
+    )
+
+    private data class BinderState(
+        var api: IslandExpandedMediaBackgroundApi,
+        val targets: MutableMap<View, TargetState> = WeakHashMap(),
+        var cachedRender: CachedRender? = null
     )
 
     private data class TargetState(
         var target: IslandExpandedBackgroundTarget,
+        var holder: Any,
         var miniBar: View?,
         var originalMiniBarTint: ColorStateList?,
-        var holders: List<Any>,
         var token: String? = null,
         var appliedToken: String? = null,
         var artworkFingerprint: Long? = null,
@@ -1113,33 +819,9 @@ internal object IslandExpandedMediaBackgroundController {
         var renderPending: Boolean = false,
         var layoutPending: Boolean = false,
         val request: AtomicInteger = AtomicInteger(),
-        var pendingReassertTask: Runnable? = null,
-        var pendingReassertView: View? = null,
-        var pendingSettleTask: Runnable? = null,
-        var pendingSettleView: View? = null,
-        var pendingApplyTask: Runnable? = null,
-        var pendingApplyView: View? = null
-    )
-
-    private class LatestPresentation(
-        val identity: String,
-        val bitmap: Bitmap,
-        val colors: NotificationMediaColorConfig,
-        val visibleSource: Rect,
-        var referenceCount: Int = 0,
-        var retired: Boolean = false
-    )
-
-    private data class FakeState(
-        val identity: String,
-        val transitionBackground: Drawable,
-        val presentation: LatestPresentation,
-        val target: IslandExpandedBackgroundTarget,
-        val api: IslandExpandedMediaBackgroundApi,
-        val originalTransitionBackground: Drawable?,
-        val originalOccludingBackgrounds: List<Pair<View, Drawable?>>,
-        var pendingReassertTask: Runnable? = null,
-        var pendingReassertView: View? = null
+        var pendingLayoutTask: Runnable? = null,
+        var pendingLayoutView: View? = null,
+        var pendingTransitionCommitTask: Runnable? = null
     )
 
     private class FixedViewportBitmapDrawable(
@@ -1150,26 +832,31 @@ internal object IslandExpandedMediaBackgroundController {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val viewportWidth = viewportWidth.coerceAtLeast(1)
         private val viewportHeight = viewportHeight.coerceAtLeast(1)
-        private val source = IslandExpandedMediaBackgroundViewport.centerCropSourceRect(
+        private var lastTargetWidth = -1
+        private var lastTargetHeight = -1
+        private var source = IslandExpandedMediaBackgroundViewport.centerCropSourceRect(
             bitmap.width,
             bitmap.height,
             this.viewportWidth,
             this.viewportHeight
         )
-        private val destination = Rect()
 
         override fun draw(canvas: Canvas) {
             if (bitmap.isRecycled || bounds.isEmpty) return
-            val destinationHeight = (
-                bounds.width().toLong() * viewportHeight / viewportWidth
-                ).toInt().coerceIn(1, bounds.height())
-            destination.set(
-                bounds.left,
-                bounds.top,
-                bounds.right,
-                bounds.top + destinationHeight
-            )
-            canvas.drawBitmap(bitmap, source, destination, paint)
+            val targetWidth = bounds.width()
+            val targetHeight = bounds.height()
+            if (targetWidth <= 0 || targetHeight <= 0) return
+            if (targetWidth != lastTargetWidth || targetHeight != lastTargetHeight) {
+                source = IslandExpandedMediaBackgroundViewport.centerCropSourceRect(
+                    bitmap.width,
+                    bitmap.height,
+                    targetWidth,
+                    targetHeight
+                )
+                lastTargetWidth = targetWidth
+                lastTargetHeight = targetHeight
+            }
+            canvas.drawBitmap(bitmap, source, bounds, paint)
         }
 
         override fun setAlpha(alpha: Int) {
@@ -1186,70 +873,8 @@ internal object IslandExpandedMediaBackgroundController {
         @Deprecated("Deprecated in Android")
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 
-        override fun getIntrinsicWidth(): Int = bitmap.width
+        override fun getIntrinsicWidth(): Int = viewportWidth
 
-        override fun getIntrinsicHeight(): Int = bitmap.height
-    }
-
-    private class FakeTransitionBackgroundDrawable(
-        private val bitmap: Bitmap,
-        private val contentBounds: Rect,
-        initialSource: Rect,
-        private val fallbackColor: Int
-    ) : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        private val fillPaint = Paint().apply { color = fallbackColor }
-        private val visibleSource = Rect(initialSource)
-        private val source = Rect()
-        private val destination = Rect()
-        private val bitmapDestination = Rect()
-
-        override fun draw(canvas: Canvas) {
-            if (bounds.isEmpty) return
-            val left = contentBounds.left.coerceIn(bounds.left, bounds.right)
-            val right = contentBounds.right.coerceIn(bounds.left, bounds.right)
-            val top = contentBounds.top.coerceIn(bounds.top, bounds.bottom)
-            if (left >= right || top >= bounds.bottom) return
-            destination.set(left, top, right, bounds.bottom)
-            canvas.drawRect(destination, fillPaint)
-            if (bitmap.isRecycled || destination.width() <= 0 || destination.height() <= 0) return
-
-            val availableSourceHeight = bitmap.height - visibleSource.top
-            if (availableSourceHeight <= 0) return
-            val sourceHeight = (
-                destination.height().toLong() * visibleSource.width() / destination.width()
-                ).toInt().coerceIn(1, availableSourceHeight)
-            val destinationHeight = (
-                sourceHeight.toLong() * destination.width() / visibleSource.width()
-                ).toInt().coerceIn(1, destination.height())
-            source.set(
-                visibleSource.left,
-                visibleSource.top,
-                visibleSource.right,
-                visibleSource.top + sourceHeight
-            )
-            bitmapDestination.set(
-                destination.left,
-                destination.top,
-                destination.right,
-                destination.top + destinationHeight
-            )
-            canvas.drawBitmap(bitmap, source, bitmapDestination, paint)
-        }
-
-        override fun setAlpha(alpha: Int) {
-            paint.alpha = alpha
-            fillPaint.alpha = alpha
-            invalidateSelf()
-        }
-
-        override fun setColorFilter(colorFilter: ColorFilter?) {
-            paint.colorFilter = colorFilter
-            invalidateSelf()
-        }
-
-        @Deprecated("Deprecated in Android")
-        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-
+        override fun getIntrinsicHeight(): Int = viewportHeight
     }
 }

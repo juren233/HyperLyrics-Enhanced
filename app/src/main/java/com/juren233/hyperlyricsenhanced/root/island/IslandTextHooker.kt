@@ -17,8 +17,6 @@ internal object IslandTextHooker {
     private const val FAKE_CONTENT_VIEW_CLASS = "miui.systemui.dynamicisland.window.content.DynamicIslandContentFakeView"
     private const val BASE_CONTENT_VIEW_CLASS =
         "miui.systemui.dynamicisland.window.content.DynamicIslandBaseContentView"
-    private const val EXPANDED_VIEW_CLASS =
-        "miui.systemui.dynamicisland.view.DynamicIslandExpandedView"
     private const val TEMPLATE_BUILDER_CLASS = "miui.systemui.dynamicisland.template.IslandTemplateBuilder"
     private const val ADAPTER_CLASS = "miui.systemui.dynamicisland.module.IslandModuleViewHolderAdapter"
     private const val PHONE_HELPER_CLASS =
@@ -315,7 +313,6 @@ internal object IslandTextHooker {
                     HookLogger.d(TAG, "已 Hook updateMiniBar: $method")
                 }
             installBackgroundUpdateHook(module, cl)
-            installExpandedVisibilityHook(module, cl)
             installClosingToExpandedHook(module, cl)
         } catch (e: ClassNotFoundException) {
             HookLogger.w(TAG, "跳过不支持的媒体 MiniBar Hook: reason=${e.message}")
@@ -336,19 +333,6 @@ internal object IslandTextHooker {
             IslandExpandedMediaAmbientFlowHooker.BackgroundUpdateHook()
         )
         HookLogger.d(TAG, "安装展开态背景 Hook: method=$method")
-    }
-
-    internal fun installExpandedVisibilityHook(module: XposedModule, cl: ClassLoader) {
-        val method = cl.loadClass(EXPANDED_VIEW_CLASS).getDeclaredMethod(
-            "onVisibilityChanged",
-            android.view.View::class.java,
-            Int::class.javaPrimitiveType
-        ).apply { isAccessible = true }
-        module.deoptimize(method)
-        module.hook(method).intercept(
-            IslandExpandedMediaAmbientFlowHooker.ExpandedVisibilityHook()
-        )
-        HookLogger.d(TAG, "安装展开态可见性 Hook: method=$method")
     }
 
     internal fun installClosingToExpandedHook(module: XposedModule, cl: ClassLoader) {

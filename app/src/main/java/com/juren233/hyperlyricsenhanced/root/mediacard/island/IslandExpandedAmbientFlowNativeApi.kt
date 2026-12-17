@@ -19,44 +19,27 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RuntimeShader
 import android.graphics.drawable.Drawable
-import android.os.Handler
-import android.os.Looper
+import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import com.juren233.hyperlyricsenhanced.BuildConfig
-import com.juren233.hyperlyricsenhanced.common.RootConstants
-import com.juren233.hyperlyricsenhanced.root.HookEntry
-import com.juren233.hyperlyricsenhanced.root.SystemUiEnhancementGate
-import com.juren233.hyperlyricsenhanced.root.island.IslandAlbumCoverStyleHooker
-import com.juren233.hyperlyricsenhanced.root.island.IslandProbeUtils
 import com.juren233.hyperlyricsenhanced.root.mediacard.MediaAmbientFlowPalette
-import com.juren233.hyperlyricsenhanced.root.mediacard.MediaAmbientFlowPaletteExtractor
-import com.juren233.hyperlyricsenhanced.root.mediacard.MediaArtworkSampler
-import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowBackgroundView
-import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowOverlayLayout
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTimeline
-import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
 import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedBackgroundTarget
 import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundApi
-import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundController
 import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundHost
+import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundSlotHost
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.background.NotificationMediaColorConfig
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
-import com.juren233.hyperlyricsenhanced.root.utils.MediaCardDiagnosticLogger
-import io.github.libxposed.api.XposedInterface.Chain
-import io.github.libxposed.api.XposedInterface.HookHandle
-import io.github.libxposed.api.XposedInterface.Hooker
-import io.github.libxposed.api.XposedModule
-import java.lang.reflect.Executable
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 internal data class BinderState(
@@ -69,9 +52,14 @@ internal data class BinderState(
     val request: AtomicInteger = AtomicInteger()
 )
 
+internal data class IslandExpandedLightThemeTarget(
+    val owner: View,
+    val expandedView: View
+)
+
 internal data class FakeFlowState(
     val binder: Any,
-    var target: IslandExpandedBackgroundTarget,
+    var target: IslandExpandedLightThemeTarget,
     var api: NativeApi,
     val flowView: MediaFlowBackgroundView,
     var originalTransitionBackground: Drawable? = null,
@@ -81,7 +69,7 @@ internal data class FakeFlowState(
 )
 
 internal data class ViewThemeState(
-    val target: IslandExpandedBackgroundTarget,
+    val target: IslandExpandedLightThemeTarget,
     val miniBar: View?,
     val originalMiniBarTint: ColorStateList?,
     var notificationLightContext: Context
@@ -126,9 +114,13 @@ internal data class CardColors(
 
 internal class NativeApi private constructor(
     val hookMethods: List<Method>,
+    val optionalPullDownEmitMethod: Method?,
     private val hostClassLoader: ClassLoader,
     private val holderField: Field,
     private val dummyHolderField: Field,
+    private val mediaBgTransYOffsetField: Field?,
+    private val emitterDummyHolderField: Field?,
+    private val emitterBinderField: Field?,
     private val artworkField: Field,
     private val mediaBgViewField: Field,
     private val playerField: Field,
@@ -161,6 +153,34 @@ internal class NativeApi private constructor(
     private val expandedBackgroundMethods = Collections.synchronizedMap(
         WeakHashMap<ClassLoader, ExpandedBackgroundMethods>()
     )
+    private val pullDownEventExtractors = ConcurrentHashMap<Class<*>, PullDownEventExtractor>()
+
+    fun getDummyHolder(binder: Any): Any? = dummyHolderField.get(binder)
+
+    fun getMediaBgTransYOffset(binder: Any): Float? {
+        val field = mediaBgTransYOffsetField ?: return null
+        return (field.get(binder) as? Number)?.toFloat()
+    }
+
+    fun resolveEmitterDummyHolder(collector: Any): Any? {
+        emitterDummyHolderField?.let { field ->
+            runCatching { field.get(collector) }.getOrNull()?.let { return it }
+        }
+        val binder = emitterBinderField?.let { field ->
+            runCatching { field.get(collector) }.getOrNull()
+        } ?: return null
+        return getDummyHolder(binder)
+    }
+
+    fun extractPullDownEvent(event: Any): Pair<String?, Bundle?>? {
+        if (event is Pair<*, *>) {
+            return (event.first as? CharSequence)?.toString() to (event.second as? Bundle)
+        }
+        val extractor = pullDownEventExtractors.getOrPut(event.javaClass) {
+            PullDownEventExtractor.create(event.javaClass)
+        }
+        return extractor.extract(event)
+    }
 
     fun getHolders(binder: Any): List<Any> {
         return listOfNotNull(holderField.get(binder), dummyHolderField.get(binder)).distinct()
@@ -217,9 +237,23 @@ internal class NativeApi private constructor(
     }
 
     override fun getBackgroundHosts(binder: Any): List<IslandExpandedMediaBackgroundHost> {
+        val dummyHolder = getDummyHolder(binder)
         return getHolders(binder).mapNotNull { holder ->
-            val target = findExpandedBackgroundTarget(getPlayer(holder)) ?: return@mapNotNull null
-            IslandExpandedMediaBackgroundHost(target, holder, getMiniBar(target))
+            val player = getPlayer(holder) as? ViewGroup ?: return@mapNotNull null
+            val anchor = getMusicBgView(holder)
+            val customBackground = IslandExpandedMediaBackgroundSlotHost.ensureSlot(player, anchor)
+                ?: return@mapNotNull null
+            val miniBar = findExpandedBackgroundTarget(player)?.let(::getMiniBar)
+            IslandExpandedMediaBackgroundHost(
+                target = IslandExpandedBackgroundTarget(
+                    player = player,
+                    anchor = anchor,
+                    customBackground = customBackground,
+                    isDummy = holder === dummyHolder
+                ),
+                holder = holder,
+                miniBar = miniBar
+            )
         }
     }
 
@@ -311,74 +345,37 @@ internal class NativeApi private constructor(
         seekBar.invalidate()
     }
 
-    fun findExpandedBackgroundTarget(player: View): IslandExpandedBackgroundTarget? {
+    fun findExpandedBackgroundTarget(player: View): IslandExpandedLightThemeTarget? {
         var current: View? = player
         var expandedView: View? = null
         repeat(16) {
             current = current?.parent as? View ?: return null
             if (current.javaClass.name == IslandExpandedMediaAmbientFlowHooker.EXPANDED_VIEW_CLASS) expandedView = current
             if (expandedView != null && current.javaClass.isOrExtends(IslandExpandedMediaAmbientFlowHooker.BASE_CONTENT_VIEW_CLASS)) {
-                val owner = current
-                val expanded = expandedView
-                fun dimension(name: String): Int {
-                    return (owner.javaClass.methods.single {
-                        it.name == name && it.parameterTypes.isEmpty()
-                    }.invoke(owner) as Number).toInt()
-                }
-                return IslandExpandedBackgroundTarget(
-                    owner = owner,
-                    expandedView = expanded,
-                    viewportWidth = dimension("getExpandedViewWidth"),
-                    viewportHeight = dimension("getExpandedViewHeight")
+                return IslandExpandedLightThemeTarget(
+                    owner = current,
+                    expandedView = expandedView
                 )
             }
         }
         return null
     }
 
-    fun findContentBackgroundTarget(contentView: View): IslandExpandedBackgroundTarget? {
+    fun findContentBackgroundTarget(contentView: View): IslandExpandedLightThemeTarget? {
         val isFakeView = contentView.javaClass.name == IslandExpandedMediaAmbientFlowHooker.FAKE_CONTENT_VIEW_CLASS
         val getterName = if (isFakeView) "getFakeExpandedView" else "getExpandedView"
         val expandedView = contentView.javaClass.methods.firstOrNull {
             it.name == getterName && it.parameterTypes.isEmpty()
         }?.invoke(contentView) as? View ?: return null
-        if (isFakeView) {
-            val realView = contentView.javaClass.methods.single {
-                it.name == "getRealView" && it.parameterTypes.isEmpty()
-            }.invoke(contentView) as View
-            fun realDimension(name: String): Int {
-                return (realView.javaClass.methods.single {
-                    it.name == name && it.parameterTypes.isEmpty()
-                }.invoke(realView) as Number).toInt()
-            }
-            val left = realDimension("getExpandedViewMarginHorizontal")
-            val top = realDimension("getIslandViewMarginTop")
-            val width = realDimension("getExpandedViewWidth")
-            val height = realDimension("getExpandedViewHeight")
-            val fakeContainer = contentView.javaClass.methods.single {
-                it.name == "getFakeContainer" && it.parameterTypes.isEmpty()
-            }.invoke(contentView) as View
-            return IslandExpandedBackgroundTarget(
-                owner = contentView,
-                expandedView = expandedView,
-                customBackgroundView = expandedView,
-                extensionBackgroundView = contentView,
-                viewportWidth = width,
-                viewportHeight = height,
-                transitionContentBounds = Rect(left, top, left + width, top + height),
-                transitionOccludingViews = listOf(fakeContainer),
-                nativeBackgroundViews = listOf(expandedView)
-            )
-        }
-        return IslandExpandedBackgroundTarget(contentView, expandedView)
+        return IslandExpandedLightThemeTarget(contentView, expandedView)
     }
 
-    fun getMiniBar(target: IslandExpandedBackgroundTarget): View? {
+    fun getMiniBar(target: IslandExpandedLightThemeTarget): View? {
         return expandedBackgroundMethods(target).getMiniBar.invoke(target.owner) as? View
     }
 
     fun applyLiveUpdateBackground(
-        target: IslandExpandedBackgroundTarget,
+        target: IslandExpandedLightThemeTarget,
         islandLightContext: Context,
         notificationLightContext: Context
     ) {
@@ -464,7 +461,7 @@ internal class NativeApi private constructor(
         }
     }
 
-    fun restoreNativeExpandedBackground(target: IslandExpandedBackgroundTarget) {
+    fun restoreNativeExpandedBackground(target: IslandExpandedLightThemeTarget) {
         expandedBackgroundMethods(target).updateBackgroundBg.invoke(
             target.owner,
             target.expandedView,
@@ -473,28 +470,15 @@ internal class NativeApi private constructor(
     }
 
     override fun prepareCustomBackground(target: IslandExpandedBackgroundTarget) {
-        val methods = expandedBackgroundMethods(target)
-        target.nativeBackgroundViews.forEach { view ->
-            methods.clearBionicsMaterial(view)
-            methods.clearNotificationGlassMaterial(view)
-            methods.setMiViewBlurMode.invoke(null, view, 0)
-            methods.clearMiBackgroundBlendColor.invoke(null, view)
-            if (view !== target.customBackgroundView) view.background = null
-        }
+        IslandExpandedMediaBackgroundSlotHost.prepareSlot(target.customBackground)
     }
 
     override fun restoreNativeBackground(target: IslandExpandedBackgroundTarget) {
-        target.nativeBackgroundViews.forEach { view ->
-            expandedBackgroundMethods(target).updateBackgroundBg.invoke(
-                target.owner,
-                view,
-                false
-            )
-        }
+        IslandExpandedMediaBackgroundSlotHost.releaseSlot(target.customBackground)
     }
 
     private fun expandedBackgroundMethods(
-        target: IslandExpandedBackgroundTarget
+        target: IslandExpandedLightThemeTarget
     ): ExpandedBackgroundMethods {
         val ownerClass = target.owner.javaClass
         val classLoader = requireNotNull(ownerClass.classLoader) {
@@ -594,6 +578,62 @@ internal class NativeApi private constructor(
             val headAlphaUpdate = headAlphaListenerClass.declaredMethods.single {
                 it.name == "onUpdate" && it.parameterCount == 2
             }.apply { isAccessible = true }
+            val mediaBgTransYOffsetField = runCatching {
+                binderClass.getDeclaredField("mediaBgTransYOffset").apply { isAccessible = true }
+            }.onFailure { error ->
+                if (BuildConfig.DEBUG) {
+                    HookLogger.d(
+                        IslandExpandedMediaAmbientFlowHooker.TAG,
+                        "未找到 mediaBgTransYOffset 字段，跳过偏移同步: ${error.message}"
+                    )
+                }
+            }.getOrNull()
+            val pullDownEmitterClass = runCatching {
+                classLoader.loadClass(IslandExpandedMediaAmbientFlowHooker.PULL_DOWN_EMITTER_CLASS)
+            }.onFailure { error ->
+                HookLogger.w(
+                    IslandExpandedMediaAmbientFlowHooker.TAG,
+                    "未找到展开态 MiniBar 下拉回调类，跳过下拉同步: ${error.message}"
+                )
+            }.getOrNull()
+            val emitterDummyHolderField = pullDownEmitterClass?.let { cls ->
+                runCatching {
+                    cls.getDeclaredField("\$dummyHolder").apply { isAccessible = true }
+                }.getOrNull()
+            }
+            val emitterBinderField = pullDownEmitterClass?.let { cls ->
+                runCatching {
+                    cls.getDeclaredField("this\$0").apply { isAccessible = true }
+                }.getOrNull()
+            }
+            val optionalPullDownEmitMethod = if (
+                pullDownEmitterClass != null &&
+                (emitterDummyHolderField != null || emitterBinderField != null)
+            ) {
+                val candidates = pullDownEmitterClass.declaredMethods.filter {
+                    it.name == "emit" && it.parameterCount in 1..2
+                }
+                (candidates.firstOrNull { !it.isBridge && it.parameterCount == 2 }
+                    ?: candidates.firstOrNull { !it.isBridge }
+                    ?: candidates.firstOrNull { it.parameterCount == 2 }
+                    ?: candidates.firstOrNull())
+                    ?.apply { isAccessible = true }
+                    ?: run {
+                        HookLogger.w(
+                            IslandExpandedMediaAmbientFlowHooker.TAG,
+                            "未找到展开态 MiniBar 下拉 emit 方法，跳过下拉同步"
+                        )
+                        null
+                    }
+            } else {
+                if (pullDownEmitterClass != null) {
+                    HookLogger.w(
+                        IslandExpandedMediaAmbientFlowHooker.TAG,
+                        "展开态 MiniBar 下拉回调缺少 \$dummyHolder/this\$0 字段，跳过下拉同步"
+                    )
+                }
+                null
+            }
 
             return NativeApi(
                 hookMethods = listOfNotNull(
@@ -609,6 +649,7 @@ internal class NativeApi private constructor(
                     resume,
                     headAlphaUpdate
                 ),
+                optionalPullDownEmitMethod = optionalPullDownEmitMethod,
                 hostClassLoader = classLoader,
                 holderField = binderClass.getDeclaredField("holder").apply {
                     isAccessible = true
@@ -616,6 +657,9 @@ internal class NativeApi private constructor(
                 dummyHolderField = binderClass.getDeclaredField("dummyHolder").apply {
                     isAccessible = true
                 },
+                mediaBgTransYOffsetField = mediaBgTransYOffsetField,
+                emitterDummyHolderField = emitterDummyHolderField,
+                emitterBinderField = emitterBinderField,
                 artworkField = binderClass.getDeclaredField("artWorkDrawable").apply {
                     isAccessible = true
                 },
@@ -742,17 +786,6 @@ internal data class ExpandedBackgroundMethods(
         }
     }
 
-    /**
-     * 清零 OS4 `MiGlassCompat` 写入的高光/柔光玻璃材质类型（与通知中心玻璃重置一致），
-     * 复用已缓存的 [NotificationGlassMethods.setMiViewMaterialType]，无新增反射查找。
-     */
-    fun clearNotificationGlassMaterial(view: View) {
-        val method = notificationGlassMethods?.setMiViewMaterialType ?: return
-        runCatching { method.invoke(null, 0, view) }.onFailure { error ->
-            HookLogger.e(IslandExpandedMediaAmbientFlowHooker.TAG, "重置展开态玻璃材质类型失败", error)
-        }
-    }
-
     fun applyNotificationGlass(
         view: View,
         notificationLightContext: Context
@@ -777,14 +810,21 @@ internal data class ExpandedBackgroundMethods(
             classLoader: ClassLoader,
             hostClassLoader: ClassLoader
         ): ExpandedBackgroundMethods {
+            val lookupLoader = runCatching {
+                classLoader.loadClass(IslandExpandedMediaAmbientFlowHooker.MI_BLUR_COMPAT_CLASS)
+                classLoader
+            }.getOrElse { hostClassLoader }
             val baseContentViewClass = generateSequence(ownerClass as Class<*>?) {
                 it.superclass
             }.firstOrNull { it.name == IslandExpandedMediaAmbientFlowHooker.BASE_CONTENT_VIEW_CLASS }
+                ?: runCatching {
+                    lookupLoader.loadClass(IslandExpandedMediaAmbientFlowHooker.BASE_CONTENT_VIEW_CLASS)
+                }.getOrNull()?.takeIf { it.isAssignableFrom(ownerClass) }
                 ?: error("Missing superclass: ${IslandExpandedMediaAmbientFlowHooker.BASE_CONTENT_VIEW_CLASS}")
-            val miBlurCompatClass = classLoader.loadClass(IslandExpandedMediaAmbientFlowHooker.MI_BLUR_COMPAT_CLASS)
-            val colorClass = classLoader.loadClass("miui.systemui.dynamicisland.R\$color")
-            val integerClass = classLoader.loadClass("miui.systemui.dynamicisland.R\$integer")
-            val drawableClass = classLoader.loadClass("miui.systemui.dynamicisland.R\$drawable")
+            val miBlurCompatClass = lookupLoader.loadClass(IslandExpandedMediaAmbientFlowHooker.MI_BLUR_COMPAT_CLASS)
+            val colorClass = lookupLoader.loadClass("miui.systemui.dynamicisland.R\$color")
+            val integerClass = lookupLoader.loadClass("miui.systemui.dynamicisland.R\$integer")
+            val drawableClass = lookupLoader.loadClass("miui.systemui.dynamicisland.R\$drawable")
             return ExpandedBackgroundMethods(
                 updateBackgroundBg = baseContentViewClass.getDeclaredMethod(
                     "updateBackgroundBg",
@@ -989,4 +1029,67 @@ internal fun Context.requireSystemUiResource(name: String, type: String): Int {
     )
     require(id != 0) { "Missing SystemUI $type resource: $name" }
     return id
+}
+
+private class PullDownEventExtractor(
+    private val readAction: (Any) -> String?,
+    private val readExtras: (Any) -> Bundle?
+) {
+    fun extract(event: Any): Pair<String?, Bundle?> = readAction(event) to readExtras(event)
+
+    companion object {
+        fun create(eventClass: Class<*>): PullDownEventExtractor {
+            val actionMethod = listOf("getAction", "getFirst", "component1").firstNotNullOfOrNull { name ->
+                runCatching { eventClass.getMethod(name) }.getOrNull()
+                    ?.takeIf { it.parameterCount == 0 }
+                    ?.apply { isAccessible = true }
+            }
+            val actionField = if (actionMethod == null) {
+                listOf("action", "first").firstNotNullOfOrNull { name ->
+                    findField(eventClass, name)
+                }
+            } else {
+                null
+            }
+            val extrasMethod = listOf("getExtras", "getSecond", "component2").firstNotNullOfOrNull { name ->
+                runCatching { eventClass.getMethod(name) }.getOrNull()
+                    ?.takeIf { it.parameterCount == 0 }
+                    ?.apply { isAccessible = true }
+            }
+            val extrasField = if (extrasMethod == null) {
+                listOf("extras", "second").firstNotNullOfOrNull { name ->
+                    findField(eventClass, name)
+                }
+            } else {
+                null
+            }
+            val readAction: (Any) -> String? = when {
+                actionMethod != null -> { target ->
+                    (actionMethod.invoke(target) as? CharSequence)?.toString()
+                }
+                actionField != null -> { target ->
+                    (actionField.get(target) as? CharSequence)?.toString()
+                }
+                else -> { _ -> null }
+            }
+            val readExtras: (Any) -> Bundle? = when {
+                extrasMethod != null -> { target -> extrasMethod.invoke(target) as? Bundle }
+                extrasField != null -> { target -> extrasField.get(target) as? Bundle }
+                else -> { _ -> null }
+            }
+            return PullDownEventExtractor(readAction, readExtras)
+        }
+
+        private fun findField(type: Class<*>, name: String): Field? {
+            var current: Class<*>? = type
+            while (current != null) {
+                runCatching { current.getDeclaredField(name) }.getOrNull()?.let { field ->
+                    field.isAccessible = true
+                    return field
+                }
+                current = current.superclass
+            }
+            return null
+        }
+    }
 }

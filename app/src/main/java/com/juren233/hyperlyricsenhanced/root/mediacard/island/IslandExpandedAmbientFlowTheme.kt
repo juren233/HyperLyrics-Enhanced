@@ -40,11 +40,7 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowBackg
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowOverlayLayout
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTimeline
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
-import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedBackgroundTarget
-import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundApi
 import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundController
-import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundHost
-import com.juren233.hyperlyricsenhanced.root.mediacard.notification.background.NotificationMediaColorConfig
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.MediaCardDiagnosticLogger
 import io.github.libxposed.api.XposedInterface.Chain
@@ -148,10 +144,8 @@ internal fun IslandExpandedMediaAmbientFlowHooker.restoreFakeTransitionTheme(fak
     val dataOwner = fakeContentView.javaClass.getMethod("getRealView").invoke(fakeContentView)
     if (!IslandProbeUtils.isMediaIsland(IslandProbeUtils.getCurrentIslandData(dataOwner))) return
     val api = nativeApi ?: return
-    val target = api.findContentBackgroundTarget(fakeContentView) ?: return
     val binder = findBinderForContentOwner(dataOwner as? View, api)
     restoreCustomFakeFlow(fakeContentView)
-    IslandExpandedMediaBackgroundController.restoreFakeTransition(target, api)
     // 原生阶段结束 → 等 0.1s（原生动画收尾）后把接管交回模块。
     if (binder != null && !IslandExpandedMediaBackgroundController.isActive()) {
         scheduleModuleTakeoverAfterSettle(fakeContentView, binder)
@@ -164,7 +158,6 @@ internal fun IslandExpandedMediaAmbientFlowHooker.applyCustomFakeTransitionTheme
     val dataOwner = fakeContentView.javaClass.getMethod("getRealView").invoke(fakeContentView)
     if (!IslandProbeUtils.isMediaIsland(IslandProbeUtils.getCurrentIslandData(dataOwner))) return
     val api = nativeApi ?: return
-    val target = api.findContentBackgroundTarget(fakeContentView) ?: return
     val binder = findBinderForContentOwner(dataOwner as? View, api)
 
     if (
@@ -174,41 +167,18 @@ internal fun IslandExpandedMediaAmbientFlowHooker.applyCustomFakeTransitionTheme
         binder?.let {
             applyMode(it, allowCoverColor = false)
             applyCardTheme(it)
-            IslandExpandedMediaBackgroundController.restoreFakeTransition(target, api)
-            applyCustomFakeFlow(fakeContentView, it, target, api)
+            applyCustomFakeFlow(fakeContentView, it)
         }
         applyFakeMediaElements(fakeContentView, binder, api)
         return
     }
     restoreCustomFakeFlow(fakeContentView)
-    if (
-        IslandExpandedMediaBackgroundController.applyFakeTransition(
-            target,
-            api.getMiniBar(target),
-            api
-        )
-    ) {
-        val binders = binder?.let(::listOf)
-            ?: synchronized(activeBinders) { activeBinders.toList() }
-        binders.forEach { activeBinder ->
-            api.getHolders(activeBinder).forEach { holder ->
-                IslandExpandedMediaBackgroundController.applyForeground(
-                    activeBinder,
-                    holder,
-                    api,
-                    force = true
-                )
-            }
-        }
-    }
     applyFakeMediaElements(fakeContentView, binder, api)
 }
 
 internal fun IslandExpandedMediaAmbientFlowHooker.applyCustomFakeFlow(
     fakeContentView: ViewGroup,
-    binder: Any,
-    target: IslandExpandedBackgroundTarget,
-    api: NativeApi
+    binder: Any
 ) {
     // 160057：封面流光不再接管 fake 过渡期的背景。
     // 旧实现会置空 fake 根视图 / fake_container 的原生背景、隐藏卡片内的封面流光视图，
@@ -220,8 +190,7 @@ internal fun IslandExpandedMediaAmbientFlowHooker.applyCustomFakeFlow(
     if (BuildConfig.DEBUG) {
         HookLogger.d(
             TAG,
-            "fake 封面流光接管已停用（保留原生岛背景）: binder=@${System.identityHashCode(binder)} " +
-                "occluding=${target.transitionOccludingViews.size}"
+            "fake 封面流光接管已停用（保留原生岛背景）: binder=@${System.identityHashCode(binder)}"
         )
     }
 }
@@ -239,7 +208,7 @@ internal fun IslandExpandedMediaAmbientFlowHooker.restoreCustomFakeFlowState(sta
     }
     state.hiddenHolderFlows.forEach { it.visibility = View.VISIBLE }
     state.flowView.visibility = View.GONE
-    state.api.restoreNativeBackground(state.target)
+    state.api.restoreNativeExpandedBackground(state.target)
     state.hiddenHolderFlows = emptyList()
     state.originalOccludingBackgrounds = emptyList()
     state.active = false
@@ -283,10 +252,13 @@ internal fun IslandExpandedMediaAmbientFlowHooker.applyContentViewTheme(contentV
     val api = nativeApi ?: return
     val target = api.findContentBackgroundTarget(contentView) ?: return
     if (IslandExpandedMediaBackgroundController.isActive()) {
+        if (themeStates.containsKey(target.owner)) {
+            restoreTrackedTheme(target.owner, api)
+        }
+        findBinderForContentOwner(dataOwner as? View, api)?.let { binder ->
+            IslandExpandedMediaBackgroundController.reapplyMiniBarTint(binder)
+        }
         return
-    }
-    if (isFakeView) {
-        IslandExpandedMediaBackgroundController.restoreFakeTransition(target, api)
     }
     if (!shouldUseLightTheme(contentView.context)) {
         restoreTrackedTheme(contentView, api)
@@ -345,14 +317,49 @@ internal fun IslandExpandedMediaAmbientFlowHooker.applyCardTheme(binder: Any) {
 }
 
 internal fun IslandExpandedMediaAmbientFlowHooker.applyAppearance(binder: Any, allowCoverColor: Boolean) {
-    applyMode(binder, allowCoverColor)
     val api = nativeApi ?: return
     if (IslandExpandedMediaBackgroundController.isActive()) {
-        if (allowCoverColor) IslandExpandedMediaBackgroundController.apply(binder, api)
+        restoreLightThemeBeforeCustomBackground(binder, api)
+        applyMode(binder, allowCoverColor)
+        IslandExpandedMediaBackgroundController.apply(binder, api)
+        syncDummyBackgroundTransform(binder)
     } else {
         IslandExpandedMediaBackgroundController.restore(binder)
+        applyMode(binder, allowCoverColor)
         applyCardTheme(binder)
     }
+}
+
+internal fun IslandExpandedMediaAmbientFlowHooker.restoreLightThemeBeforeCustomBackground(
+    binder: Any,
+    api: NativeApi
+) {
+    if (themeStates.isNotEmpty()) {
+        api.getHolders(binder).forEach { holder ->
+            api.findExpandedBackgroundTarget(api.getPlayer(holder))?.let { lightTarget ->
+                restoreTrackedTheme(lightTarget.owner, api)
+            }
+        }
+        val remainingOwners = synchronized(themeStates) { themeStates.keys.toList() }
+        remainingOwners.forEach { owner -> restoreTrackedTheme(owner, api) }
+    }
+    api.getHolders(binder).forEach { holder ->
+        val seekBar = api.getSeekBar(holder)
+        seekBarThemeStates[seekBar]?.let { state ->
+            if (state.suppressHeadGlow) {
+                state.suppressHeadGlow = false
+                api.setSeekBarHeadGlowAlpha(seekBar, state.originalHeadGlowAlpha)
+            }
+        }
+    }
+}
+
+internal fun IslandExpandedMediaAmbientFlowHooker.syncDummyBackgroundTransform(binder: Any) {
+    if (!IslandExpandedMediaBackgroundController.isActive()) return
+    val api = nativeApi ?: return
+    val dummyHolder = api.getDummyHolder(binder) ?: return
+    val offset = api.getMediaBgTransYOffset(binder) ?: return
+    IslandExpandedMediaBackgroundController.syncDummyBackgroundOffset(binder, dummyHolder, offset)
 }
 
 internal fun IslandExpandedMediaAmbientFlowHooker.applyLightForeground(api: NativeApi, holder: Any, colors: CardColors) {
@@ -379,7 +386,7 @@ internal fun IslandExpandedMediaAmbientFlowHooker.applyLightExpandedBackground(
 
 internal fun IslandExpandedMediaAmbientFlowHooker.applyLightExpandedBackground(
     api: NativeApi,
-    target: IslandExpandedBackgroundTarget,
+    target: IslandExpandedLightThemeTarget,
     notificationLightContext: Context
 ) {
     val state = themeStates.getOrPut(target.owner) {
@@ -785,7 +792,7 @@ internal fun IslandExpandedMediaAmbientFlowHooker.scheduleCoverColors(binder: An
  */
 internal fun IslandExpandedMediaAmbientFlowHooker.onIslandAlbumIconUpdated(iconDrawable: Drawable?) {
     if (iconDrawable == null) return
-    if (!SystemUiEnhancementGate.isEnabled()) return
+    if (!isEnhancementEnabled()) return
     if (nativeApi == null) return
     if (currentMode() != RootConstants.ISLAND_EXPANDED_MEDIA_AMBIENT_FLOW_MODE_COVER_COLOR) return
     val token = "icon:${System.identityHashCode(iconDrawable)}:${iconDrawable.constantState?.hashCode() ?: 0}"
@@ -879,7 +886,7 @@ internal fun IslandExpandedMediaAmbientFlowHooker.isExpandedIslandView(view: Vie
 }
 
 internal fun IslandExpandedMediaAmbientFlowHooker.currentMode(): Int {
-    if (!SystemUiEnhancementGate.isEnabled()) {
+    if (!isEnhancementEnabled()) {
         return RootConstants.ISLAND_EXPANDED_MEDIA_AMBIENT_FLOW_MODE_DEFAULT
     }
     return prefs?.getInt(
@@ -895,7 +902,7 @@ internal fun IslandExpandedMediaAmbientFlowHooker.isCustomMode(mode: Int): Boole
     mode == RootConstants.ISLAND_EXPANDED_MEDIA_AMBIENT_FLOW_MODE_CUSTOM_FULL
 
 internal fun IslandExpandedMediaAmbientFlowHooker.currentCardTheme(): Int {
-    if (!SystemUiEnhancementGate.isEnabled()) {
+    if (!isEnhancementEnabled()) {
         return RootConstants.DEFAULT_HOOK_ISLAND_EXPANDED_MEDIA_CARD_THEME
     }
     return prefs?.getInt(
@@ -908,7 +915,7 @@ internal fun IslandExpandedMediaAmbientFlowHooker.currentCardTheme(): Int {
 }
 
 internal fun IslandExpandedMediaAmbientFlowHooker.currentCoverStyle(): Int {
-    if (!SystemUiEnhancementGate.isEnabled()) {
+    if (!isEnhancementEnabled()) {
         return RootConstants.ISLAND_EXPANDED_MEDIA_COVER_STYLE_DEFAULT
     }
     return prefs?.getInt(
@@ -921,7 +928,7 @@ internal fun IslandExpandedMediaAmbientFlowHooker.currentCoverStyle(): Int {
 }
 
 internal fun IslandExpandedMediaAmbientFlowHooker.hideCoverSource(): Boolean {
-    if (!SystemUiEnhancementGate.isEnabled()) return false
+    if (!isEnhancementEnabled()) return false
     return prefs?.getBoolean(
         RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_HIDE_COVER_SOURCE,
         RootConstants.DEFAULT_HOOK_ISLAND_EXPANDED_MEDIA_HIDE_COVER_SOURCE
@@ -929,7 +936,7 @@ internal fun IslandExpandedMediaAmbientFlowHooker.hideCoverSource(): Boolean {
 }
 
 internal fun IslandExpandedMediaAmbientFlowHooker.hideDeviceSwitch(): Boolean {
-    if (!SystemUiEnhancementGate.isEnabled()) return false
+    if (!isEnhancementEnabled()) return false
     return prefs?.getBoolean(
         RootConstants.KEY_HOOK_ISLAND_EXPANDED_MEDIA_HIDE_DEVICE_SWITCH,
         RootConstants.DEFAULT_HOOK_ISLAND_EXPANDED_MEDIA_HIDE_DEVICE_SWITCH

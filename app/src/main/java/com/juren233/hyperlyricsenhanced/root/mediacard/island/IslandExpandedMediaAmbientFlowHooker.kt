@@ -39,11 +39,8 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowBackg
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowOverlayLayout
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTimeline
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
-import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedBackgroundTarget
-import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundApi
 import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundController
-import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundHost
-import com.juren233.hyperlyricsenhanced.root.mediacard.notification.background.NotificationMediaColorConfig
+import com.juren233.hyperlyricsenhanced.root.mediacard.island.background.IslandExpandedMediaBackgroundSlotHost
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.LatestViewPost
 import com.juren233.hyperlyricsenhanced.root.utils.MediaCardDiagnosticLogger
@@ -64,6 +61,7 @@ object IslandExpandedMediaAmbientFlowHooker {
     internal const val TAG = "IslandExpandedMediaAmbientFlowHooker"
     internal const val BINDER_CLASS =
         "com.android.systemui.statusbar.notification.mediaisland.MiuiIslandMediaViewBinderImpl"
+    internal const val PULL_DOWN_EMITTER_CLASS = "${BINDER_CLASS}\$attach\$4\$1"
     internal const val MUSIC_BG_VIEW_CLASS = "com.mi.widget.view.MusicBgView"
     internal const val SEEK_BAR_HEAD_ALPHA_LISTENER_CLASS =
         "miuix.miuixbasewidget.widget.HyperProgressSeekBar\$1"
@@ -134,8 +132,23 @@ object IslandExpandedMediaAmbientFlowHooker {
     @Volatile
     internal var nativeApi: NativeApi? = null
 
+    @Volatile
+    internal var testPrefsOverride: SharedPreferences? = null
+
+    @Volatile
+    internal var testEnhancementEnabledOverride: Boolean? = null
+
     internal val prefs: SharedPreferences?
-        get() = (module as? HookEntry)?.prefs
+        get() = testPrefsOverride ?: (module as? HookEntry)?.prefs
+
+    internal fun isEnhancementEnabled(): Boolean =
+        testEnhancementEnabledOverride ?: SystemUiEnhancementGate.isEnabled()
+
+    internal fun resetTestOverridesForTesting() {
+        testPrefsOverride = null
+        testEnhancementEnabledOverride = null
+        nativeApi = null
+    }
 
     fun initialize(xposedModule: XposedModule) {
         module = xposedModule
@@ -173,6 +186,15 @@ object IslandExpandedMediaAmbientFlowHooker {
             hookedClassLoaders.remove(classLoader)
             HookLogger.w(TAG, "展开态媒体流光 Hook 不完整，已移除全部 Hook")
         } else {
+            api.optionalPullDownEmitMethod?.let { emitMethod ->
+                runCatching {
+                    xposedModule.deoptimize(emitMethod)
+                    xposedModule.hook(emitMethod).intercept(PullDownEmitHook())
+                    HookLogger.d(TAG, "已安装展开态 MiniBar 下拉同步 Hook: $emitMethod")
+                }.onFailure { error ->
+                    HookLogger.w(TAG, "跳过展开态 MiniBar 下拉同步 Hook: reason=${error.message}")
+                }
+            }
             HookLogger.i(TAG, "展开态媒体流光 Hook 已初始化: methods=${installedHandles.size}")
         }
     }
@@ -530,16 +552,6 @@ object IslandExpandedMediaAmbientFlowHooker {
             if (SystemUiHookLifetime.retired) return chain.proceed()
             if (!SystemUiEnhancementGate.isEnabled()) return chain.proceed()
             val view = chain.args.firstOrNull() as? View
-            if (
-                view != null &&
-                IslandExpandedMediaBackgroundController.shouldSkipNativeBackgroundUpdate(view)
-            ) {
-                IslandExpandedMediaBackgroundController.onNativeBackgroundUpdateSkipped(view)
-                if (BuildConfig.DEBUG) {
-                    IslandBackgroundTraceDiagnostics.event("updateBackgroundBg 跳过", view)
-                }
-                return null
-            }
             val result = chain.proceed()
             if (BuildConfig.DEBUG) {
                 IslandBackgroundTraceDiagnostics.event("updateBackgroundBg", view)
@@ -553,24 +565,6 @@ object IslandExpandedMediaAmbientFlowHooker {
         }
     }
 
-    internal class ExpandedVisibilityHook : Hooker {
-        override fun intercept(chain: Chain): Any? {
-            if (SystemUiHookLifetime.retired) return chain.proceed()
-            val result = chain.proceed()
-            if (!SystemUiEnhancementGate.isEnabled()) return result
-            val visibility = (chain.args.getOrNull(1) as? Number)?.toInt()
-            val view = chain.thisObject as? View
-            if (view != null) {
-                if (visibility == View.VISIBLE && view.isShown) {
-                    IslandExpandedMediaBackgroundController.onExpandedViewShown(view)
-                } else if (visibility != View.VISIBLE) {
-                    IslandExpandedMediaBackgroundController.onExpandedViewHidden(view)
-                }
-            }
-            return result
-        }
-    }
-
     internal class ClosingToExpandedHook : Hooker {
         override fun intercept(chain: Chain): Any? {
             if (SystemUiHookLifetime.retired) return chain.proceed()
@@ -578,13 +572,40 @@ object IslandExpandedMediaAmbientFlowHooker {
             if (!SystemUiEnhancementGate.isEnabled()) return result
             if (chain.args.getOrNull(1) == true) {
                 val host = chain.thisObject as? ViewGroup
-                if (BuildConfig.DEBUG && host != null && IslandExpandedMediaBackgroundController.isActive()) {
-                    HookLogger.d(
-                        TAG,
-                        "收起转展开恢复 Fake 背景: fakeView=@${System.identityHashCode(host)}"
-                    )
-                }
                 host?.let(::restoreFakeTransitionTheme)
+            }
+            return result
+        }
+    }
+
+    internal class PullDownEmitHook : Hooker {
+        override fun intercept(chain: Chain): Any? {
+            if (SystemUiHookLifetime.retired) return chain.proceed()
+            val result = chain.proceed()
+            if (!SystemUiEnhancementGate.isEnabled()) return result
+            if (!IslandExpandedMediaBackgroundController.isActive()) return result
+            val api = nativeApi ?: return result
+            val collector = chain.thisObject ?: return result
+            val event = chain.args.firstOrNull() ?: return result
+            runCatching {
+                val dummyHolder = api.resolveEmitterDummyHolder(collector) ?: return@runCatching
+                val (action, extras) = api.extractPullDownEvent(event) ?: return@runCatching
+                if (action == null) return@runCatching
+                val applyTransform = Runnable {
+                    val view = IslandExpandedMediaBackgroundController.findCustomBackgroundViewForHolder(dummyHolder)
+                        ?: run {
+                            val anchor = runCatching { api.getMusicBgView(dummyHolder) }.getOrNull()
+                            anchor?.let { IslandExpandedMediaBackgroundSlotHost.findSlot(it) }
+                        }
+                        ?: return@Runnable
+                    IslandExpandedMediaBackgroundController.applyPullDownEvent(view, action, extras)
+                }
+                if (Looper.myLooper() == Looper.getMainLooper()) applyTransform.run()
+                else mainHandler.post(applyTransform)
+            }.onFailure { error ->
+                if (BuildConfig.DEBUG) {
+                    HookLogger.d(TAG, "同步 MiniBar 下拉背景变换失败: ${error.message}")
+                }
             }
             return result
         }
