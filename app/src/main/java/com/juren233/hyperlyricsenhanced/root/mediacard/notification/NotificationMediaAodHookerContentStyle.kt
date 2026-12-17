@@ -484,6 +484,15 @@ internal fun lockScreenAodTextStyle(prefs: SharedPreferences?): AodTextStyleConf
     standbyNotificationMode = readStandbyNotificationMode(
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE
     ),
+    standbyLockScreenCoverTap = readStandbyLockScreenCoverTap(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP
+    ),
+    standbyPreventScreenOff = readStandbyPreventScreenOff(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF
+    ),
+    standbyManualExitMode = readStandbyManualExitMode(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE
+    ),
 ) }
 
 internal fun NotificationMediaAodLyricHooker.classicAodTextStyle(): AodTextStyleConfig =
@@ -717,5 +726,44 @@ internal fun SharedPreferences?.readStandbyNotificationWhitelist(
         emptySet()
     }
     return StandbyNotificationPolicy.normalizeWhitelist(raw)
+}
+
+internal fun SharedPreferences?.readStandbyLockScreenCoverTap(
+    key: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP,
+): Boolean = if (this != null) {
+    IslandRuntimePreferenceReader.getBoolean(
+        this,
+        key,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP,
+    )
+} else {
+    RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP
+}
+
+internal fun SharedPreferences?.readStandbyPreventScreenOff(
+    key: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF,
+): Boolean = if (this != null) {
+    IslandRuntimePreferenceReader.getBoolean(
+        this,
+        key,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF,
+    )
+} else {
+    RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF
+}
+
+internal fun SharedPreferences?.readStandbyManualExitMode(
+    key: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+): Int {
+    val raw = if (this != null) {
+        IslandRuntimePreferenceReader.getInt(
+            this,
+            key,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+        )
+    } else {
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE
+    }
+    return StandbyAodPolicy.sanitizeManualExitMode(raw)
 }
 

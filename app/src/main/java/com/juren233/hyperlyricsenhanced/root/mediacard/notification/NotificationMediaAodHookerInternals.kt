@@ -373,6 +373,10 @@ internal data class ControllerState(
     var aodActive: Boolean = false,
     var playing: Boolean = false,
     var enteringFromDesktop: Boolean = false,
+    var manualLockScreenStandby: Boolean = false,
+    var pendingFullAodGraceUntilMs: Long = 0L,
+    var coverTapHookedViewRef: WeakReference<View>? = null,
+    var coverTapOriginalClickable: Boolean? = null,
     var overlay: LyricOverlay? = null,
     var standbyOverlay: StandbyOverlay? = null,
     val actionVisibilities: MutableMap<View, Int> = LinkedHashMap()

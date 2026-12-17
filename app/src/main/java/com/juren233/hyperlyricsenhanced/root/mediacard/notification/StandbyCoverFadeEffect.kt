@@ -27,7 +27,7 @@ import kotlin.math.roundToInt
  * 全屏 StandBy 方案 C 左右边缘解耦 AGSL 渐进模糊构造器：
  * - 左侧摄像头区（`0..uLeftBlurPx`）：纯渐进模糊且保持完全不透明（`alpha ≡ 1.0`，绝不透出背景流光）；
  * - 右侧外扩出血区（`uCoreRightPx..widthPx`）：Pass H1 对超核心区横坐标做镜像钳位采样生成真实色彩外扩，
- *   并通过 `rightBlurStartSteady = 0.70 * coreWidth` 领先 `rightAlphaStartSteady = 0.77 * coreWidth`
+ *   并通过 `rightBlurStartSteady = 0.80 * coreWidth` 领先 `rightAlphaStartSteady = 0.84 * coreWidth`
  *   形成模糊先行、后段 `smootherStep` C² 溶解的大气云雾效果；
  * - 使用 `ThreadLocal` 缓存预编译 4 个 `RuntimeShader`（H1/V1/H2/V2），避免进退场 60fps 逐帧重编译 SkSL。
  */

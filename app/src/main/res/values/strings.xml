@@ -861,6 +861,12 @@
     <string name="option_aod_standby_animated_cover_on">开启</string>
     <string name="option_aod_standby_animated_cover_always">始终</string>
     <string name="summary_aod_standby_animated_cover_always">非动态封面也使用该样式</string>
+    <string name="title_aod_standby_lock_screen_cover_tap">锁屏封面点击进入Standby</string>
+    <string name="title_aod_standby_prevent_screen_off">阻止锁屏状态下Standby息屏</string>
+    <string name="title_aod_standby_manual_exit_mode">退出方式</string>
+    <string name="option_aod_standby_manual_exit_cover_tap">点击封面</string>
+    <string name="option_aod_standby_manual_exit_any_tap">点击任意位置</string>
+    <string name="option_aod_standby_manual_exit_double_tap">双击任意位置</string>
     <string name="title_aod_standby_notification_mode">通知提醒</string>
     <string name="option_aod_standby_notification_off">不显示</string>
     <string name="option_aod_standby_notification_icon_and_app">仅图标与应用名</string>

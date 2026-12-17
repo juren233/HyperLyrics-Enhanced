@@ -74,6 +74,7 @@ object NotificationMediaAodLyricHooker {
     internal const val KEYGUARD_STATE_CONTROLLER_IMPL_CLASS =
         "com.android.systemui.statusbar.policy.KeyguardStateControllerImpl"
     internal const val DIRECT_UNLOCK_SUPPRESS_WINDOW_MS = 1_200L
+    internal const val STANDBY_SCREEN_OFF_HANDOFF_GRACE_MS = 600L
     internal const val MEDIA_DATA_CLASS =
         "com.android.systemui.media.controls.shared.model.MediaData"
     internal const val DOZE_SERVICE_HOST_CLASS =
@@ -122,7 +123,7 @@ object NotificationMediaAodLyricHooker {
     internal val aodPluginStates = Collections.synchronizedMap(
         WeakHashMap<Any, AodPluginState>()
     )
-    private val nativeApis = Collections.synchronizedMap(WeakHashMap<ClassLoader, NativeApi>())
+    internal val nativeApis = Collections.synchronizedMap(WeakHashMap<ClassLoader, NativeApi>())
     private val aodPluginApis = Collections.synchronizedMap(
         WeakHashMap<ClassLoader, AodPluginApi>()
     )
@@ -165,7 +166,7 @@ object NotificationMediaAodLyricHooker {
                 )
                 if (lyricChanged || refreshNextSongPreview) {
                     controllerEntries.forEach { (controller, state) ->
-                        if (state.fullAod) safeApply(controller, state)
+                        if (state.fullAod || state.manualLockScreenStandby) safeApply(controller, state)
                     }
                     refreshAodPluginStates()
                 }
@@ -344,6 +345,8 @@ object NotificationMediaAodLyricHooker {
                     HookLogger.w(TAG, "安装 KeyguardStateControllerImpl.notifyKeyguardGoingAway Hook 失败（可忽略）", it)
                 }
             }
+        val (standbyTouchGuardHooks, standbyFingerprintGuardHooks) =
+            NotificationMediaAodStandbySystemGuards.installHooks(xposedModule, classLoader, handles)
         if (controllerHookCount != api.hookMethods.size) {
             handles.forEach(HookHandle::unhook)
             hookedClassLoaders.remove(classLoader)
@@ -356,7 +359,9 @@ object NotificationMediaAodLyricHooker {
                     "dozeConstructors=$dozeConstructorHookCount, " +
                     "headerVisibility=$headerVisibilityHookCount, " +
                     "fullAodTransition=$fullAodTransitionHookCount, " +
-                    "directUnlockHooks=$directUnlockHookCount"
+                    "directUnlockHooks=$directUnlockHookCount, " +
+                    "standbyTouchGuard=$standbyTouchGuardHooks, " +
+                    "standbyFingerprintGuard=$standbyFingerprintGuardHooks"
             )
         }
     }
@@ -483,16 +488,18 @@ object NotificationMediaAodLyricHooker {
 
     internal fun snapshotForReload(): Array<Any> = arrayOf(
         synchronized(states) { states.map { (controller, state) ->
-            arrayOf(controller, state.fullAod, state.aodActive)
+            arrayOf(controller, state.fullAod, state.aodActive, state.manualLockScreenStandby)
         }.toTypedArray() },
         synchronized(aodPluginStates) { aodPluginStates.keys.toTypedArray() },
         synchronized(hookedAodPluginClassLoaders) { hookedAodPluginClassLoaders.toTypedArray() },
         synchronized(dozeRefreshApis) { dozeRefreshApis.mapNotNull { (loader, api) ->
             api.snapshotHost()?.let { arrayOf(loader, it) }
         }.toTypedArray() },
+        NotificationMediaAodStandbySystemGuards.snapshotForReload(),
     )
 
     internal fun restoreAfterReload(values: List<Any>) {
+        NotificationMediaAodStandbySystemGuards.restoreAfterReload(values.getOrNull(4))
         (values.getOrNull(0) as? Array<*>)?.filterIsInstance<Array<*>>()?.forEach { row ->
             val controller = row.getOrNull(0) ?: return@forEach
             val api = resolveApi(controller.javaClass.classLoader) ?: return@forEach
@@ -502,6 +509,7 @@ object NotificationMediaAodLyricHooker {
                     holder = api.getHolder(controller), mediaData = data,
                     fullAod = row.getOrNull(1) == true, aodActive = row.getOrNull(2) == true,
                     playing = resolvePlaying(api, controller, data),
+                    manualLockScreenStandby = row.getOrNull(3) == true,
                 )
             }.onFailure { HookLogger.e(TAG, "热重载后恢复锁屏歌词宿主失败", it) }
         }
@@ -520,6 +528,9 @@ object NotificationMediaAodLyricHooker {
     fun releaseAll() = runOnMain {
         synchronized(states) { states.entries.toList() }.forEach { (_, state) ->
             restoreActions(state)
+            restoreLockScreenCoverTap(state)
+            state.manualLockScreenStandby = false
+            state.pendingFullAodGraceUntilMs = 0L
             removeOverlay(state)
             removeStandbyOverlay(state)
         }
@@ -541,6 +552,7 @@ object NotificationMediaAodLyricHooker {
         safeApplyForTest = null
         standbyNotificationDedupe.clear()
         StandbyArtworkCache.clear()
+        NotificationMediaAodStandbySystemGuards.releaseAll()
     }
 
     /** 检测到指纹/生物直进解锁或直接进入桌面时，同步硬撤除 Standby 并在短期窗口内抑制退场动画。 */
@@ -555,22 +567,105 @@ object NotificationMediaAodLyricHooker {
             synchronized(states) { states.entries.toList() }.forEach { (_, state) ->
                 state.fullAod = false
                 state.enteringFromDesktop = false
+                state.manualLockScreenStandby = false
+                state.pendingFullAodGraceUntilMs = 0L
                 if (state.standbyOverlay != null) {
                     removeStandbyOverlay(state)
                     removedCount++
                 }
             }
             updatePositionPolling()
+            NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
             if (BuildConfig.DEBUG) {
                 HookLogger.i(TAG, "直进解锁屏蔽 Standby 退场动画: reason=$reason, removed=$removedCount")
             }
         }
     }
 
-    /** 息屏复位直进解锁抑制态，确保下一次正常息屏与亮屏回锁屏退场动画不受影响。 */
+    internal fun isKeyguardGoingAwayForStandby(): Boolean = keyguardGoingAway
+
+    internal fun monotonicUptimeMs(): Long = try {
+        SystemClock.uptimeMillis()
+    } catch (_: RuntimeException) {
+        System.nanoTime() / 1_000_000L
+    }
+
+    /** 息屏复位直进解锁抑制态，并将亮屏手动 Standby 无缝移交给即将到来的息屏 AOD。 */
     internal fun onScreenOffForStandby() {
         keyguardGoingAway = false
         directUnlockSuppressUntilMs = 0L
+        runOnMain {
+            val deadline = monotonicUptimeMs() + STANDBY_SCREEN_OFF_HANDOFF_GRACE_MS
+            synchronized(states) { states.entries.toList() }.forEach { (controller, state) ->
+                val wasManual = state.manualLockScreenStandby
+                state.manualLockScreenStandby = false
+                val standby = state.standbyOverlay
+                if (standby != null) {
+                    standby.setManualLockScreenMode(
+                        touchExitEnabled = false,
+                        preventScreenOffEnabled = false,
+                        exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+                        onManualExitRequested = null,
+                    )
+                }
+                if (wasManual && standby != null && !standby.isExiting) {
+                    state.pendingFullAodGraceUntilMs = deadline
+                    scheduleManualStandbyScreenOffCleanup(controller, state)
+                }
+            }
+            NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+            updatePositionPolling()
+        }
+    }
+
+    private fun scheduleManualStandbyScreenOffCleanup(controller: Any, state: ControllerState) {
+        val controllerRef = WeakReference(controller)
+        val stateRef = WeakReference(state)
+        mainHandler.postDelayed(
+            {
+                val currentController = controllerRef.get() ?: return@postDelayed
+                val currentState = stateRef.get() ?: return@postDelayed
+                val isTracked = synchronized(states) { states[currentController] === currentState }
+                if (!isTracked || currentState.pendingFullAodGraceUntilMs <= 0L) return@postDelayed
+                if (currentState.manualLockScreenStandby) {
+                    currentState.pendingFullAodGraceUntilMs = 0L
+                    return@postDelayed
+                }
+                if (!currentState.fullAod) {
+                    currentState.pendingFullAodGraceUntilMs = 0L
+                }
+                if (currentState.standbyOverlay != null) {
+                    safeApply(currentController, currentState)
+                } else {
+                    currentState.pendingFullAodGraceUntilMs = 0L
+                }
+            },
+            STANDBY_SCREEN_OFF_HANDOFF_GRACE_MS,
+        )
+    }
+
+    internal fun exitManualLockScreenStandby(controller: Any, state: ControllerState) = runOnMain {
+        if (!state.manualLockScreenStandby) return@runOnMain
+        state.manualLockScreenStandby = false
+        state.pendingFullAodGraceUntilMs = 0L
+        state.enteringFromDesktop = false
+        state.standbyOverlay?.setManualLockScreenMode(
+            touchExitEnabled = false,
+            preventScreenOffEnabled = false,
+            exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+            onManualExitRequested = null,
+        )
+        val context = state.standbyOverlay?.root?.context ?: (state.holder as? View)?.context
+        val animateExit = shouldAnimateStandbyExit(context)
+        dismissStandbyOverlay(
+            state = state,
+            animate = animateExit,
+            anchor = if (animateExit) captureExitAnchorForState(controller, state) else null,
+            nativeAlbumView = if (animateExit) resolveNativeAlbumViewForState(controller, state) else null,
+            liveAnchorProvider = if (animateExit) createLiveAnchorProviderForState(controller, state) else null,
+        )
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        updatePositionPolling()
     }
 
     internal fun shouldAnimateStandbyExit(context: Context?): Boolean {
@@ -593,8 +688,9 @@ object NotificationMediaAodLyricHooker {
                     HookLogger.i(TAG, "亮屏事件已隐藏锁屏 AOD 歌词覆盖层")
                 }
             }
-            if (state.standbyOverlay != null) {
+            if (state.standbyOverlay != null && !state.manualLockScreenStandby) {
                 state.enteringFromDesktop = false
+                state.pendingFullAodGraceUntilMs = 0L
                 val context = state.standbyOverlay?.root?.context ?: (state.holder as? View)?.context
                 val animateExit = shouldAnimateStandbyExit(context)
                 dismissStandbyOverlay(
@@ -607,6 +703,7 @@ object NotificationMediaAodLyricHooker {
                 HookLogger.i(TAG, "亮屏事件已触发全屏 Standby AOD 退场(animate=$animateExit)")
             }
         }
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
     }
 
     /**
@@ -631,13 +728,13 @@ object NotificationMediaAodLyricHooker {
                 state.fullAod = true
                 state.enteringFromDesktop = fromDesktop
                 safeApply(controller, state)
-                if (state.fullAod && state.standbyOverlay == null) {
+                if (state.fullAod && (state.standbyOverlay == null || state.pendingFullAodGraceUntilMs > 0L)) {
                     // 若 PowerManager.isInteractive 在去休眠首帧尚有短暂延迟（真机实测可达 50–120ms），
                     // 按 32/80/150ms 多档轻量重检抢在 Full AOD 缩放位移前挂出 Standby（仍严格遵守 !interactive）。
                     for (delayMs in longArrayOf(32L, 80L, 150L)) {
                         mainHandler.postDelayed(
                             {
-                                if (state.fullAod && state.standbyOverlay == null) {
+                                if (state.fullAod && (state.standbyOverlay == null || state.pendingFullAodGraceUntilMs > 0L)) {
                                     safeApply(controller, state)
                                 }
                             },
@@ -648,7 +745,8 @@ object NotificationMediaAodLyricHooker {
             } else {
                 state.fullAod = false
                 state.enteringFromDesktop = false
-                if (state.standbyOverlay != null) {
+                if (!state.manualLockScreenStandby && state.standbyOverlay != null) {
+                    state.pendingFullAodGraceUntilMs = 0L
                     val context = state.standbyOverlay?.root?.context ?: (state.holder as? View)?.context
                     val animateExit = shouldAnimateStandbyExit(context)
                     dismissStandbyOverlay(
@@ -661,6 +759,7 @@ object NotificationMediaAodLyricHooker {
                 }
             }
         }
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
         updatePositionPolling()
     }
 
@@ -710,6 +809,9 @@ object NotificationMediaAodLyricHooker {
             if (methodName == "bindMediaData" || methodName == "detach") {
                 restoreActions(state)
                 if (methodName == "detach") {
+                    restoreLockScreenCoverTap(state)
+                    state.manualLockScreenStandby = false
+                    state.pendingFullAodGraceUntilMs = 0L
                     removeOverlay(state)
                     removeStandbyOverlay(state)
                 }
@@ -763,6 +865,7 @@ object NotificationMediaAodLyricHooker {
                 "detach" -> {
                     states.remove(controller)
                     DisplayDiagnosticLogger.clear("AOD_LOCK")
+                    NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
                 }
             }
             updatePositionPolling()
@@ -775,55 +878,60 @@ object NotificationMediaAodLyricHooker {
             if (SystemUiHookLifetime.retired) return chain.proceed()
             val header = chain.thisObject as? View ?: return chain.proceed()
             val newVisibility = (chain.args.firstOrNull() as? Int) ?: View.GONE
-            val becomesVisible = newVisibility == View.VISIBLE
             val result = chain.proceed()
             runOnMain {
-                var hiddenCount = 0
-                synchronized(states) { states.entries.toList() }.forEach { (controller, state) ->
-                    val overlay = state.overlay
-                    if (BuildConfig.DEBUG && overlay != null) {
-                        HookLogger.i(
-                            TAG,
-                            "AOD_HEADER_VIS header=0x" +
-                                System.identityHashCode(header).toString(16) +
-                                ", new=$newVisibility, shown=${overlay.root.isShown}, " +
-                                "matched=${
-                                    overlay.headerHeightController?.view === header
-                                }, overlayHeader=0x${
-                                    overlay.headerHeightController?.view
-                                        ?.let { System.identityHashCode(it).toString(16) }
-                                        ?: "null"
-                                }"
-                        )
-                    }
-                    if (becomesVisible) {
-                        if (overlay != null && overlay.root.isShown) {
-                            overlay.root.visibility = View.GONE
-                            hiddenCount++
-                        }
-                        if (state.standbyOverlay != null) {
-                            state.enteringFromDesktop = false
-                            val context = state.standbyOverlay?.root?.context ?: header.context
-                            val animateExit = shouldAnimateStandbyExit(context)
-                            dismissStandbyOverlay(
-                                state = state,
-                                animate = animateExit,
-                                anchor = if (animateExit) captureExitAnchorForState(controller, state) else null,
-                                nativeAlbumView = if (animateExit) resolveNativeAlbumViewForState(controller, state) else null,
-                                liveAnchorProvider = if (animateExit) createLiveAnchorProviderForState(controller, state) else null,
-                            )
-                            hiddenCount++
-                        }
-                    }
-                }
-                if (becomesVisible && hiddenCount > 0) {
-                    HookLogger.i(
-                        TAG,
-                        "锁屏媒体头恢复可见，已立即隐藏 $hiddenCount 个 AOD 歌词覆盖层",
-                    )
-                }
+                handleMediaHeaderVisibilityChanged(header, newVisibility)
             }
             return result
+        }
+    }
+
+    internal fun handleMediaHeaderVisibilityChanged(header: View, newVisibility: Int) {
+        val becomesVisible = newVisibility == View.VISIBLE
+        var hiddenCount = 0
+        synchronized(states) { states.entries.toList() }.forEach { (controller, state) ->
+            val overlay = state.overlay
+            if (BuildConfig.DEBUG && overlay != null) {
+                HookLogger.i(
+                    TAG,
+                    "AOD_HEADER_VIS header=0x" +
+                        System.identityHashCode(header).toString(16) +
+                        ", new=$newVisibility, shown=${overlay.root.isShown}, " +
+                        "matched=${
+                            overlay.headerHeightController?.view === header
+                        }, overlayHeader=0x${
+                            overlay.headerHeightController?.view
+                                ?.let { System.identityHashCode(it).toString(16) }
+                                ?: "null"
+                        }"
+                )
+            }
+            if (becomesVisible) {
+                if (overlay != null && overlay.root.isShown) {
+                    overlay.root.visibility = View.GONE
+                    hiddenCount++
+                }
+                if (state.standbyOverlay != null && !state.manualLockScreenStandby) {
+                    state.enteringFromDesktop = false
+                    state.pendingFullAodGraceUntilMs = 0L
+                    val context = state.standbyOverlay?.root?.context ?: header.context
+                    val animateExit = shouldAnimateStandbyExit(context)
+                    dismissStandbyOverlay(
+                        state = state,
+                        animate = animateExit,
+                        anchor = if (animateExit) captureExitAnchorForState(controller, state) else null,
+                        nativeAlbumView = if (animateExit) resolveNativeAlbumViewForState(controller, state) else null,
+                        liveAnchorProvider = if (animateExit) createLiveAnchorProviderForState(controller, state) else null,
+                    )
+                    hiddenCount++
+                }
+            }
+        }
+        if (becomesVisible && hiddenCount > 0) {
+            HookLogger.i(
+                TAG,
+                "锁屏媒体头恢复可见，已立即隐藏 $hiddenCount 个 AOD 歌词覆盖层",
+            )
         }
     }
 
@@ -963,6 +1071,7 @@ object NotificationMediaAodLyricHooker {
         val standby = state.standbyOverlay ?: return
         state.standbyOverlay = null
         standby.release()
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
     }
 
     /**
@@ -1011,7 +1120,7 @@ object NotificationMediaAodLyricHooker {
     internal fun isAnyLockScreenAodActive(
         controllerStates: Iterable<ControllerState>,
     ): Boolean = controllerStates.any { controllerState ->
-        controllerState.aodActive &&
+        (controllerState.aodActive || controllerState.manualLockScreenStandby) &&
             (controllerState.overlay?.root?.isShown == true ||
                 controllerState.standbyOverlay?.let { it.root.isShown && !it.isExiting } == true)
     }
@@ -1021,7 +1130,8 @@ object NotificationMediaAodLyricHooker {
         if (SystemUiHookLifetime.retired || !isEnabled()) return false
         val hasVisibleStandby = synchronized(states) {
             states.values.any { state ->
-                state.aodActive && state.standbyOverlay?.let { it.root.isShown && !it.isExiting } == true
+                (state.aodActive || state.manualLockScreenStandby) &&
+                    state.standbyOverlay?.let { it.root.isShown && !it.isExiting } == true
             }
         }
         if (!hasVisibleStandby) return false
@@ -1036,7 +1146,7 @@ object NotificationMediaAodLyricHooker {
         if (SystemUiHookLifetime.retired || !isEnabled()) return@runOnMain
         val activeStandbys = synchronized(states) {
             states.values.mapNotNull { state ->
-                if (!state.aodActive) null
+                if (!state.aodActive && !state.manualLockScreenStandby) null
                 else state.standbyOverlay?.takeIf { it.root.isShown && !it.isExiting }
             }
         }

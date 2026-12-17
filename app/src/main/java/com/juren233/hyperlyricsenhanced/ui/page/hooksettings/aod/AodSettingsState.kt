@@ -60,6 +60,9 @@ internal data class AodSettingsSpec(
     val standbyClockShowSecondsKey: String? = null,
     val standbyClockExtraFlagsKey: String? = null,
     val standbyAnimatedCoverKey: String? = null,
+    val standbyLockScreenCoverTapKey: String? = null,
+    val standbyPreventScreenOffKey: String? = null,
+    val standbyManualExitModeKey: String? = null,
     val standbyNotificationModeKey: String? = null,
     val standbyNotificationWhitelistKey: String? = null,
     val defaultMainTextSize: Int,
@@ -112,6 +115,12 @@ internal data class AodSettingsSpec(
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
             standbyAnimatedCoverKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
+            standbyLockScreenCoverTapKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP,
+            standbyPreventScreenOffKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF,
+            standbyManualExitModeKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
             standbyNotificationModeKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
             standbyNotificationWhitelistKey =
@@ -326,6 +335,26 @@ internal class AodSettingsState(
             ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
     )
         private set
+    var standbyLockScreenCoverTap by mutableStateOf(
+        spec.standbyLockScreenCoverTapKey?.let {
+            prefs.getBoolean(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP)
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP
+    )
+        private set
+    var standbyPreventScreenOff by mutableStateOf(
+        spec.standbyPreventScreenOffKey?.let {
+            prefs.getBoolean(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF)
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF
+    )
+        private set
+    var standbyManualExitMode by mutableIntStateOf(
+        spec.standbyManualExitModeKey?.let {
+            StandbyAodPolicy.sanitizeManualExitMode(
+                prefs.getInt(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE)
+            )
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE
+    )
+        private set
     var standbyNotificationMode by mutableIntStateOf(
         spec.standbyNotificationModeKey?.let { prefs.readStandbyNotificationMode(it) }
             ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE
@@ -491,6 +520,22 @@ internal class AodSettingsState(
         val key = spec.standbyAnimatedCoverKey ?: return
         val sanitized = StandbyAodPolicy.sanitizeAnimatedCoverMode(value)
         standbyAnimatedCoverMode = sanitized
+        save(key, sanitized)
+    }
+    fun updateStandbyLockScreenCoverTap(value: Boolean) {
+        val key = spec.standbyLockScreenCoverTapKey ?: return
+        standbyLockScreenCoverTap = value
+        save(key, value)
+    }
+    fun updateStandbyPreventScreenOff(value: Boolean) {
+        val key = spec.standbyPreventScreenOffKey ?: return
+        standbyPreventScreenOff = value
+        save(key, value)
+    }
+    fun updateStandbyManualExitMode(value: Int) {
+        val key = spec.standbyManualExitModeKey ?: return
+        val sanitized = StandbyAodPolicy.sanitizeManualExitMode(value)
+        standbyManualExitMode = sanitized
         save(key, sanitized)
     }
     fun updateStandbyNotificationMode(value: Int) {

@@ -871,6 +871,12 @@
     <string name="option_aod_standby_animated_cover_on">On</string>
     <string name="option_aod_standby_animated_cover_always">Always</string>
     <string name="summary_aod_standby_animated_cover_always">Apply this style to static covers too</string>
+    <string name="title_aod_standby_lock_screen_cover_tap">Tap Lock Screen Cover to Enter Standby</string>
+    <string name="title_aod_standby_prevent_screen_off">Prevent Screen Timeout in Lock Screen Standby</string>
+    <string name="title_aod_standby_manual_exit_mode">Exit Action</string>
+    <string name="option_aod_standby_manual_exit_cover_tap">Tap Cover</string>
+    <string name="option_aod_standby_manual_exit_any_tap">Tap Anywhere</string>
+    <string name="option_aod_standby_manual_exit_double_tap">Double-Tap Anywhere</string>
     <string name="title_aod_standby_notification_mode">Notification Alerts</string>
     <string name="option_aod_standby_notification_off">Off</string>
     <string name="option_aod_standby_notification_icon_and_app">Icon &amp; App Name</string>

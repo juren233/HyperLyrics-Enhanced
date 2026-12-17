@@ -157,10 +157,10 @@ internal object StandbyAodPolicy {
     const val FULL_HEIGHT_FADE_LEFT_FRACTION = 0.12f
     const val FULL_HEIGHT_FADE_RIGHT_FRACTION = 0.22f
 
-    /** 方案 C：全高态封面左齐 0 覆盖摄像头区并向右侧外扩模糊出血，核心画面适度右移避让挖孔。 */
-    const val FULL_HEIGHT_COVER_WIDTH_HEIGHT_RATIO = 1.16f
+    /** 方案 C：全高态封面左齐 0 覆盖摄像头区并向右侧宽幅外扩模糊出血，核心画面适度右移避让挖孔。 */
+    const val FULL_HEIGHT_COVER_WIDTH_HEIGHT_RATIO = 1.32f
     const val FULL_HEIGHT_TALL_CORE_WIDTH_HEIGHT_RATIO = 0.86f
-    const val FULL_HEIGHT_COVER_MAX_CANVAS_FRACTION = 0.56f
+    const val FULL_HEIGHT_COVER_MAX_CANVAS_FRACTION = 0.65f
     const val FULL_HEIGHT_RIGHT_PANEL_LEFT_HEIGHT_RATIO = 1.07f
     const val FULL_HEIGHT_CORE_LEFT_OFFSET_CUTOUT_MULTIPLIER = 0.55f
     const val FULL_HEIGHT_CORE_LEFT_OFFSET_MAX_HEIGHT_RATIO = 0.065f
@@ -189,15 +189,16 @@ internal object StandbyAodPolicy {
     /**
      * 解耦渐进高斯模糊与两级联可分离采样参数（相对于画布高度比例）：
      * - 左侧摄像头区仅做纯渐进模糊、保持不透明（`maxSigma = height * 0.030`，1200px 约 36px）；
-     * - 右侧稳态模糊从 `0.74 * coreWidth` 起步，透明溶解从 `0.78 * coreWidth` 起步，减少对主体右缘提前模糊侵占，
-     *   并在跨过 `coreWidth` 时保持足够模糊半径（`maxSigma = height * 0.042` 约 50.4px，Stage 1 上限 `height * 0.011`）。
+     * - 右侧稳态模糊起点为 `0.80 * coreWidth`、透明溶解起点为 `0.84 * coreWidth`，右缘终点外扩至 `1.32H`（上限 `0.65W`），
+     *   在保留清晰主体的同时拉宽渐进模糊过渡带以减弱封面内部模糊强度，并在右侧出血尾段平缓达到满半径并完全溶解
+     *   （`maxSigma = height * 0.042` 约 50.4px，Stage 1 上限 `height * 0.011`）。
      */
     const val FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION = 0.030f
     const val FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION = 0.042f
     const val FULL_HEIGHT_PROGRESSIVE_BLUR_MAX_SIGMA_FRACTION = FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
     const val FULL_HEIGHT_PROGRESSIVE_BLUR_STAGE1_CAP_FRACTION = 0.011f
-    const val FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION = 0.74f
-    const val FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION = 0.78f
+    const val FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION = 0.80f
+    const val FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION = 0.84f
     private const val HORIZONTAL_FADE_EDGE_SAMPLES = 12
 
     /** 全高封面水平渐隐单一来源采样点（方案 C 仅右侧做 C² 透明渐隐，左侧保持全不透明 1.0）。 */
@@ -227,6 +228,14 @@ internal object StandbyAodPolicy {
         RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
         -> value
         else -> RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
+    }
+
+    fun sanitizeManualExitMode(value: Int): Int = when (value) {
+        RootConstants.AOD_STANDBY_MANUAL_EXIT_COVER_TAP,
+        RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP,
+        RootConstants.AOD_STANDBY_MANUAL_EXIT_DOUBLE_TAP,
+        -> value
+        else -> RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE
     }
 
     fun shouldUseFullHeightFadeStyle(mode: Int, hasAnimatedCover: Boolean): Boolean =

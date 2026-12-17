@@ -1109,4 +1109,77 @@ class AodSettingsPageUiTest {
             AndroidColor.red(leftCutoutPixel) > 120 && AndroidColor.green(leftCutoutPixel) > 80,
         )
     }
+
+    @Test
+    fun `standby lock screen cover tap card sits below animated cover and reveals prevent screen off and exit mode when enabled`() {
+        prefs.edit(commit = true) {
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+        }
+        launch { LockScreenAodSettingsPage() }
+
+        val animatedBounds = compose.onNodeWithText("动态封面").getUnclippedBoundsInRoot()
+        val coverTapBounds = compose.onNodeWithText("锁屏封面点击进入Standby").getUnclippedBoundsInRoot()
+        val clockBounds = compose.onNodeWithText("时间显示").getUnclippedBoundsInRoot()
+        assertTrue(coverTapBounds.top > animatedBounds.bottom)
+        assertTrue(coverTapBounds.bottom < clockBounds.top)
+
+        // 主开关默认关闭，子项不展开。
+        assertEquals(0, count("阻止锁屏状态下Standby息屏"))
+        assertEquals(0, count("退出方式"))
+        assertEquals(
+            false,
+            prefs.getBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP, false),
+        )
+
+        // 开启主开关后展开两个子设置，且默认值分别为关闭和点击封面。
+        compose.onNodeWithText("锁屏封面点击进入Standby").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            true,
+            prefs.getBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP, false),
+        )
+        assertEquals(1, count("阻止锁屏状态下Standby息屏"))
+        assertEquals(1, count("退出方式"))
+        assertEquals(1, count("点击封面"))
+        assertEquals(
+            false,
+            prefs.getBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF, false),
+        )
+        assertEquals(
+            RootConstants.AOD_STANDBY_MANUAL_EXIT_COVER_TAP,
+            prefs.getInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+                RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+            ),
+        )
+
+        // 开启防息屏子开关并切换三种退出方式。
+        compose.onNodeWithText("阻止锁屏状态下Standby息屏").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            true,
+            prefs.getBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF, false),
+        )
+
+        compose.onNodeWithText("退出方式").performClick()
+        compose.waitForIdle()
+        assertEquals(1, count("点击任意位置"))
+        assertEquals(1, count("双击任意位置"))
+
+        compose.onNodeWithText("点击任意位置").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE, -1),
+        )
+
+        compose.onNodeWithText("退出方式").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("双击任意位置").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            RootConstants.AOD_STANDBY_MANUAL_EXIT_DOUBLE_TAP,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE, -1),
+        )
+    }
 }

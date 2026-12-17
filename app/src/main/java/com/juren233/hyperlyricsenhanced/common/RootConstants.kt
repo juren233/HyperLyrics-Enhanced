@@ -72,6 +72,12 @@ object RootConstants {
         AppleMusicPreferenceKeys.KEY_HOOK_LOCK_SCREEN_AOD_STYLE
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER =
         AppleMusicPreferenceKeys.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP =
+        "key_hook_lock_screen_aod_standby_lock_screen_cover_tap"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF =
+        "key_hook_lock_screen_aod_standby_prevent_screen_off"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE =
+        "key_hook_lock_screen_aod_standby_manual_exit_mode"
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_EFFECT =
         "key_hook_lock_screen_aod_standby_blur_effect"
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BLUR_ANIMATION =
@@ -520,6 +526,13 @@ object RootConstants {
     const val STANDBY_NOTIFICATION_MODE_CONTENT = 2
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE =
         STANDBY_NOTIFICATION_MODE_OFF
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP = false
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF = false
+    const val AOD_STANDBY_MANUAL_EXIT_COVER_TAP = 0
+    const val AOD_STANDBY_MANUAL_EXIT_ANY_TAP = 1
+    const val AOD_STANDBY_MANUAL_EXIT_DOUBLE_TAP = 2
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE =
+        AOD_STANDBY_MANUAL_EXIT_COVER_TAP
     const val DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT = AppleMusicPreferenceKeys.DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT
     const val DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT_WEIGHT = AppleMusicPreferenceKeys.DEFAULT_HOOK_APPLE_MUSIC_FOLLOW_SYSTEM_FONT_WEIGHT
     const val MIN_HOOK_LYRICON_PROVIDER_DELAY = -5000

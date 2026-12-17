@@ -286,4 +286,48 @@ class AodSettingsStateTest {
         classicState.toggleStandbyClockExtraFlag(RootConstants.STANDBY_CLOCK_EXTRA_LUNAR)
         assertTrue(saved.isEmpty())
     }
+
+    @Test
+    fun `standby lock screen cover tap keys exist only on lock screen spec with expected defaults and sanitization`() {
+        val lockSpec = AodSettingsSpec.LockScreen
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP,
+            lockSpec.standbyLockScreenCoverTapKey,
+        )
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF,
+            lockSpec.standbyPreventScreenOffKey,
+        )
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+            lockSpec.standbyManualExitModeKey,
+        )
+
+        val classicSpec = AodSettingsSpec.Classic
+        assertEquals(null, classicSpec.standbyLockScreenCoverTapKey)
+        assertEquals(null, classicSpec.standbyPreventScreenOffKey)
+        assertEquals(null, classicSpec.standbyManualExitModeKey)
+
+        val lockState = state(lockSpec)
+        assertFalse(lockState.standbyLockScreenCoverTap)
+        assertFalse(lockState.standbyPreventScreenOff)
+        assertEquals(RootConstants.AOD_STANDBY_MANUAL_EXIT_COVER_TAP, lockState.standbyManualExitMode)
+
+        lockState.updateStandbyLockScreenCoverTap(true)
+        lockState.updateStandbyPreventScreenOff(true)
+        lockState.updateStandbyManualExitMode(RootConstants.AOD_STANDBY_MANUAL_EXIT_DOUBLE_TAP)
+        assertTrue(lockState.standbyLockScreenCoverTap)
+        assertTrue(lockState.standbyPreventScreenOff)
+        assertEquals(RootConstants.AOD_STANDBY_MANUAL_EXIT_DOUBLE_TAP, lockState.standbyManualExitMode)
+
+        lockState.updateStandbyManualExitMode(999)
+        assertEquals(RootConstants.AOD_STANDBY_MANUAL_EXIT_COVER_TAP, lockState.standbyManualExitMode)
+
+        val classicState = state(classicSpec)
+        saved.clear()
+        classicState.updateStandbyLockScreenCoverTap(true)
+        classicState.updateStandbyPreventScreenOff(true)
+        classicState.updateStandbyManualExitMode(RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP)
+        assertTrue(saved.isEmpty())
+    }
 }

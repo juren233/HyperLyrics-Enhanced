@@ -387,6 +387,10 @@ object SettingsSearchCatalog {
                         if (spec.hasStyleSelector) {
                             setting(R.string.title_lock_screen_aod_style)
                             setting(R.string.title_aod_standby_animated_cover, R.string.summary_aod_standby_animated_cover)
+                            setting(R.string.title_aod_standby_lock_screen_cover_tap) {
+                                setting(R.string.title_aod_standby_prevent_screen_off)
+                                setting(R.string.title_aod_standby_manual_exit_mode)
+                            }
                             setting(R.string.title_aod_standby_clock_mode) {
                                 setting(R.string.title_aod_standby_clock_show_seconds)
                                 setting(R.string.title_aod_standby_clock_extra_display)

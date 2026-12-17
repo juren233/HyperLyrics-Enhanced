@@ -343,6 +343,8 @@ internal fun NotificationMediaAodLyricHooker.safeApply(controller: Any, state: C
                 details = "controller=${MediaCardDiagnosticLogger.identity(controller)},error=${MediaCardDiagnosticLogger.sanitize(it.message)}",
             )
             restoreActions(state)
+            state.manualLockScreenStandby = false
+            state.pendingFullAodGraceUntilMs = 0L
             NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
             state.overlay?.let { overlay ->
                 runCatching { AodLyricTransition.finish(overlay) }
@@ -354,7 +356,9 @@ internal fun NotificationMediaAodLyricHooker.safeApply(controller: Any, state: C
 }
 
 internal fun NotificationMediaAodLyricHooker.shouldPollPosition(state: ControllerState): Boolean {
-    return NotificationMediaAodLyricHooker.isEnabled() && state.aodActive && state.playing &&
+    return NotificationMediaAodLyricHooker.isEnabled() &&
+        (state.aodActive || state.manualLockScreenStandby) &&
+        state.playing &&
         LyriconDataBridge.currentSong != null
 }
 

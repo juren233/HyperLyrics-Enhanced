@@ -132,6 +132,12 @@ internal data class AodTextStyleConfig(
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
     val standbyNotificationMode: Int =
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
+    val standbyLockScreenCoverTap: Boolean =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP,
+    val standbyPreventScreenOff: Boolean =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF,
+    val standbyManualExitMode: Int =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
 ) {
     val translationDisplay: Boolean
         get() = translationDisplayMode != RootConstants.TRANSLATION_PRONUNCIATION_DISPLAY_OFF
@@ -197,14 +203,21 @@ internal object AodMediaLyricPolicy {
         packageMatches: Boolean,
         pauseStyle: Int = RootConstants.DEFAULT_HOOK_AOD_PAUSE_STYLE,
         interactive: Boolean = false,
-    ): Boolean = !interactive && shouldShow(
-        enabled = enabled,
-        fullAod = fullAod,
-        playing = playing,
-        hasLyric = hasContent,
-        packageMatches = packageMatches,
-        pauseStyle = pauseStyle,
-    )
+        manualLockScreenStandby: Boolean = false,
+        keyguardLocked: Boolean? = null,
+    ): Boolean {
+        if (manualLockScreenStandby) {
+            return enabled && hasContent && packageMatches && keyguardLocked != false
+        }
+        return !interactive && shouldShow(
+            enabled = enabled,
+            fullAod = fullAod,
+            playing = playing,
+            hasLyric = hasContent,
+            packageMatches = packageMatches,
+            pauseStyle = pauseStyle,
+        )
+    }
 
     fun shouldShowNextSongPreview(
         enabled: Boolean,

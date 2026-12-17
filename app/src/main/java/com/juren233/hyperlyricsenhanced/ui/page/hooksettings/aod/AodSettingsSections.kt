@@ -90,6 +90,7 @@ internal fun LazyListScope.aodSettingsTabContent(
                         Column {
                             SmallTitle(text = stringResource(R.string.title_aod_standby_section_interface))
                             AodStandbyAnimatedCoverCard(state)
+                            AodStandbyLockScreenTriggerCard(state)
                             AodStandbyInterfaceCard(state)
                             AodStandbyNotificationCard(state)
                         }
@@ -450,6 +451,40 @@ private fun AodStandbyAnimatedCoverCard(state: AodSettingsState) {
                 ),
             ),
         )
+    }
+}
+
+@Composable
+private fun AodStandbyLockScreenTriggerCard(state: AodSettingsState) {
+    WorkspaceCard {
+        SwitchPreference(
+            title = stringResource(R.string.title_aod_standby_lock_screen_cover_tap),
+            checked = state.standbyLockScreenCoverTap,
+            onCheckedChange = state::updateStandbyLockScreenCoverTap,
+        )
+        AnimatedVisibility(
+            visible = state.standbyLockScreenCoverTap,
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            Column {
+                SwitchPreference(
+                    title = stringResource(R.string.title_aod_standby_prevent_screen_off),
+                    checked = state.standbyPreventScreenOff,
+                    onCheckedChange = state::updateStandbyPreventScreenOff,
+                )
+                OverlayDropdownPreference(
+                    title = stringResource(R.string.title_aod_standby_manual_exit_mode),
+                    items = listOf(
+                        stringResource(R.string.option_aod_standby_manual_exit_cover_tap),
+                        stringResource(R.string.option_aod_standby_manual_exit_any_tap),
+                        stringResource(R.string.option_aod_standby_manual_exit_double_tap),
+                    ),
+                    selectedIndex = state.standbyManualExitMode,
+                    onSelectedIndexChange = state::updateStandbyManualExitMode,
+                )
+            }
+        }
     }
 }
 

@@ -40,9 +40,11 @@ import android.text.format.DateFormat
 import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.RoundedCorner
 import android.view.TextureView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
@@ -180,6 +182,24 @@ internal class StandbyOverlay(
     private var coverFadeAnimator: ValueAnimator? = null
     private var released: Boolean = false
 
+    @Suppress("DEPRECATION")
+    private val keepScreenOnWakeLock: PowerManager.WakeLock? by lazy(LazyThreadSafetyMode.NONE) {
+        runCatching {
+            root.context.getSystemService(PowerManager::class.java)?.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK,
+                "${root.context.packageName}:HyperLyricsStandbyKeepScreenOn",
+            )?.apply {
+                setReferenceCounted(false)
+            }
+        }.getOrNull()
+    }
+    internal val isPreventScreenOffWakeLockHeldForTest: Boolean
+        get() = runCatching { keepScreenOnWakeLock?.isHeld == true }.getOrDefault(false)
+    internal var isPreventScreenOffActive: Boolean = false
+        private set
+
+    internal fun isReleased(): Boolean = released
+
     private var enterAnimator: ValueAnimator? = null
     private var exitAnimator: ValueAnimator? = null
     private var pendingEnterPreDraw: ViewTreeObserver.OnPreDrawListener? = null
@@ -300,6 +320,11 @@ internal class StandbyOverlay(
     }
 
     init {
+        root.coverHitTargetProvider = { coverCard }
+        root.onDetachedFromWindowCallback = {
+            setPreventScreenOffEnabled(false)
+            NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        }
         lyricsViewport.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             val height = bottom - top
             val oldHeight = oldBottom - oldTop
@@ -850,6 +875,7 @@ internal class StandbyOverlay(
         requestFrameRefresh: () -> Unit,
     ) {
         clearPendingEnterStart()
+        animatedCoverPlayer?.cancelExitStaticFade()
         exitAnimator?.cancel()
         exitAnimator = null
         isExiting = false
@@ -970,6 +996,49 @@ internal class StandbyOverlay(
         mainHandler.postDelayed(fallback, ENTER_PREDRAW_FALLBACK_MS)
     }
 
+    fun setManualLockScreenMode(
+        touchExitEnabled: Boolean,
+        preventScreenOffEnabled: Boolean,
+        exitMode: Int,
+        onManualExitRequested: (() -> Unit)?,
+    ) {
+        val active = !released && !isExiting && lifetime.allowsUpdates
+        root.configureManualTouchExit(
+            enabled = active && touchExitEnabled,
+            exitMode = StandbyAodPolicy.sanitizeManualExitMode(exitMode),
+            onExitRequested = if (active && touchExitEnabled) onManualExitRequested else null,
+        )
+        setPreventScreenOffEnabled(active && preventScreenOffEnabled)
+    }
+
+    fun setPreventScreenOffEnabled(enabled: Boolean) {
+        val shouldEnable = enabled && !released && !isExiting && lifetime.allowsUpdates
+        isPreventScreenOffActive = shouldEnable
+        if (root.keepScreenOn != shouldEnable) {
+            root.keepScreenOn = shouldEnable
+        }
+        if (shouldEnable) {
+            runCatching {
+                val wakeLock = keepScreenOnWakeLock ?: return@runCatching
+                if (!wakeLock.isHeld) {
+                    @SuppressLint("WakelockTimeout")
+                    wakeLock.acquire()
+                }
+            }
+        } else {
+            releasePreventScreenOffWakeLockIfHeld()
+        }
+    }
+
+    private fun releasePreventScreenOffWakeLockIfHeld() {
+        runCatching {
+            val wakeLock = keepScreenOnWakeLock ?: return@runCatching
+            if (wakeLock.isHeld) {
+                wakeLock.release()
+            }
+        }
+    }
+
     /**
      * 退出息屏动画（约 640ms，对齐 HyperOS 唤醒亮屏节奏）：沿实时追踪的锁屏媒体卡片与专辑封面坐标
      * 反向缩回并平滑消隐阴影（无锚点时缩放淡出）；幂等，已在退场中时不重启。动画结束后回调 [onFinished]。
@@ -984,10 +1053,15 @@ internal class StandbyOverlay(
     ) {
         if (released || isExiting) return
         isExiting = true
+        setManualLockScreenMode(
+            touchExitEnabled = false,
+            preventScreenOffEnabled = false,
+            exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+            onManualExitRequested = null,
+        )
         unregisterAnimatedArtworkListener()
         fullHeightStyleAnimator?.cancel()
         fullHeightStyleAnimator = null
-        animatedCoverPlayer?.pauseForExit()
         cancelNotification()
         clearPendingEnterStart()
         enterAnimator?.cancel()
@@ -1033,112 +1107,127 @@ internal class StandbyOverlay(
             return
         }
 
-        setMorphHardwareLayers(true)
+        fun startExitMorph() {
+            if (released || !isExiting) return
+            setMorphHardwareLayers(true)
+            acquireDrawWakeLock()
+            runCatching(requestFrameRefresh)
+            val durationMs = (StandbyAodPolicy.EXIT_MORPH_DURATION_MS * startProgress)
+                .roundToInt()
+                .toLong()
+                .coerceAtLeast(MIN_REVERSAL_DURATION_MS)
+            var frames = 0
+            var liveUpdates = 0
+            val initialExitAnchor = transitionAnchor
+            val enterCardTop = initialExitAnchor?.cardRect?.top?.roundToInt() ?: -1
+            val enterAlbumTop = initialExitAnchor?.albumRect?.top?.roundToInt() ?: -1
+            var referenceCardHeightPx = maxOf(
+                initialExitAnchor?.cardRect?.height ?: 0f,
+                resolveStandbyExpandedCardHeightPx(root.context),
+            )
+            val startUptimeMs = SystemClock.uptimeMillis()
+            var lastFrameUptimeMs = startUptimeMs
+            var lastLiveUpdateUptimeMs = startUptimeMs
+            var maxGapMs = 0L
+            val animator = ValueAnimator.ofFloat(startProgress, 0f)
+            animator.duration = durationMs
+            animator.interpolator = EXIT_MORPH_INTERPOLATOR
+            animator.addUpdateListener { animation ->
+                if (released) return@addUpdateListener
+                val now = SystemClock.uptimeMillis()
+                val dtMs = (now - lastLiveUpdateUptimeMs).coerceAtLeast(1L).toFloat()
+                lastLiveUpdateUptimeMs = now
+                if (BuildConfig.DEBUG) {
+                    frames++
+                    if (lastFrameUptimeMs > 0L) {
+                        val gap = now - lastFrameUptimeMs
+                        if (gap > maxGapMs) maxGapMs = gap
+                    }
+                    lastFrameUptimeMs = now
+                }
+                val progress = animation.animatedValue as Float
+                val currentAnchor = transitionAnchor
+                if (currentAnchor != null) {
+                    if (currentAnchor.cardRect.height > referenceCardHeightPx) {
+                        referenceCardHeightPx = currentAnchor.cardRect.height
+                    }
+                    val liveAnchor = this.liveAnchorProvider?.invoke()
+                    val nextAnchor = StandbyAodPolicy.resolveExitLiveAnchor(
+                        currentAnchor = currentAnchor,
+                        liveAnchor = liveAnchor,
+                        referenceCardHeightPx = referenceCardHeightPx,
+                        dtMs = dtMs,
+                        progress = progress,
+                    )
+                    if (nextAnchor !== currentAnchor) {
+                        transitionAnchor = nextAnchor
+                        liveUpdates++
+                    }
+                }
+                applyMorphFrame(progress, entering = false)
+            }
+            animator.addListener(object : AnimatorListenerAdapter() {
+                private var canceled = false
+
+                override fun onAnimationCancel(animation: Animator) {
+                    canceled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (exitAnimator === animation) exitAnimator = null
+                    if (!canceled && !released) {
+                        val currentAnchor = transitionAnchor
+                        if (currentAnchor != null) {
+                            val liveAnchor = this@StandbyOverlay.liveAnchorProvider?.invoke()
+                            val snapped = StandbyAodPolicy.resolveExitLiveAnchor(
+                                currentAnchor = currentAnchor,
+                                liveAnchor = liveAnchor,
+                                referenceCardHeightPx = maxOf(referenceCardHeightPx, currentAnchor.cardRect.height),
+                                dtMs = 16f,
+                                progress = 0f,
+                            )
+                            if (snapped !== currentAnchor) {
+                                transitionAnchor = snapped
+                                liveUpdates++
+                            }
+                        }
+                        applyMorphFrame(0f, entering = false)
+                        animatedCoverPlayer?.stopAndResetSurfaceState()
+                        restoreNativeAlbumAlpha()
+                        setMorphHardwareLayers(false)
+                    }
+                    if (BuildConfig.DEBUG) {
+                        val elapsed = (SystemClock.uptimeMillis() - startUptimeMs).coerceAtLeast(0L)
+                        val exitCardTop = transitionAnchor?.cardRect?.top?.roundToInt() ?: -1
+                        val exitAlbumTop = transitionAnchor?.albumRect?.top?.roundToInt() ?: -1
+                        HookLogger.i(
+                            "StandbyMorphPerf",
+                            "dir=exit anchored=${transitionAnchor != null} canceled=$canceled " +
+                                "frames=$frames elapsedMs=$elapsed maxGapMs=$maxGapMs durationMs=$durationMs " +
+                                "liveUpdates=$liveUpdates enterCardTop=$enterCardTop exitCardTop=$exitCardTop " +
+                                "enterAlbumTop=$enterAlbumTop exitAlbumTop=$exitAlbumTop " +
+                                formatStandbyAnchorDebug(transitionAnchor),
+                        )
+                    }
+                    if (canceled || released) return
+                    onFinished()
+                }
+            })
+            exitAnimator = animator
+            animator.start()
+        }
+
+        // 与进场对称：若当前正展示动态封面，先平滑从动态淡回静态封面并清理视频层，再启动退场变形。
         acquireDrawWakeLock()
         runCatching(requestFrameRefresh)
-        val durationMs = (StandbyAodPolicy.EXIT_MORPH_DURATION_MS * startProgress)
-            .roundToInt()
-            .toLong()
-            .coerceAtLeast(MIN_REVERSAL_DURATION_MS)
-        var frames = 0
-        var liveUpdates = 0
-        val initialExitAnchor = transitionAnchor
-        val enterCardTop = initialExitAnchor?.cardRect?.top?.roundToInt() ?: -1
-        val enterAlbumTop = initialExitAnchor?.albumRect?.top?.roundToInt() ?: -1
-        var referenceCardHeightPx = maxOf(
-            initialExitAnchor?.cardRect?.height ?: 0f,
-            resolveStandbyExpandedCardHeightPx(root.context),
-        )
-        val startUptimeMs = SystemClock.uptimeMillis()
-        var lastFrameUptimeMs = startUptimeMs
-        var lastLiveUpdateUptimeMs = startUptimeMs
-        var maxGapMs = 0L
-        val animator = ValueAnimator.ofFloat(startProgress, 0f)
-        animator.duration = durationMs
-        animator.interpolator = EXIT_MORPH_INTERPOLATOR
-        animator.addUpdateListener { animation ->
-            if (released) return@addUpdateListener
-            val now = SystemClock.uptimeMillis()
-            val dtMs = (now - lastLiveUpdateUptimeMs).coerceAtLeast(1L).toFloat()
-            lastLiveUpdateUptimeMs = now
-            if (BuildConfig.DEBUG) {
-                frames++
-                if (lastFrameUptimeMs > 0L) {
-                    val gap = now - lastFrameUptimeMs
-                    if (gap > maxGapMs) maxGapMs = gap
-                }
-                lastFrameUptimeMs = now
+        val player = animatedCoverPlayer
+        if (player != null) {
+            player.fadeToStaticForExit {
+                startExitMorph()
             }
-            val progress = animation.animatedValue as Float
-            val currentAnchor = transitionAnchor
-            if (currentAnchor != null) {
-                if (currentAnchor.cardRect.height > referenceCardHeightPx) {
-                    referenceCardHeightPx = currentAnchor.cardRect.height
-                }
-                val liveAnchor = this.liveAnchorProvider?.invoke()
-                val nextAnchor = StandbyAodPolicy.resolveExitLiveAnchor(
-                    currentAnchor = currentAnchor,
-                    liveAnchor = liveAnchor,
-                    referenceCardHeightPx = referenceCardHeightPx,
-                    dtMs = dtMs,
-                    progress = progress,
-                )
-                if (nextAnchor !== currentAnchor) {
-                    transitionAnchor = nextAnchor
-                    liveUpdates++
-                }
-            }
-            applyMorphFrame(progress, entering = false)
+        } else {
+            startExitMorph()
         }
-        animator.addListener(object : AnimatorListenerAdapter() {
-            private var canceled = false
-
-            override fun onAnimationCancel(animation: Animator) {
-                canceled = true
-            }
-
-            override fun onAnimationEnd(animation: Animator) {
-                if (exitAnimator === animation) exitAnimator = null
-                if (!canceled && !released) {
-                    val currentAnchor = transitionAnchor
-                    if (currentAnchor != null) {
-                        val liveAnchor = this@StandbyOverlay.liveAnchorProvider?.invoke()
-                        val snapped = StandbyAodPolicy.resolveExitLiveAnchor(
-                            currentAnchor = currentAnchor,
-                            liveAnchor = liveAnchor,
-                            referenceCardHeightPx = maxOf(referenceCardHeightPx, currentAnchor.cardRect.height),
-                            dtMs = 16f,
-                            progress = 0f,
-                        )
-                        if (snapped !== currentAnchor) {
-                            transitionAnchor = snapped
-                            liveUpdates++
-                        }
-                    }
-                    applyMorphFrame(0f, entering = false)
-                    animatedCoverPlayer?.stopAndResetSurfaceState()
-                    restoreNativeAlbumAlpha()
-                    setMorphHardwareLayers(false)
-                }
-                if (BuildConfig.DEBUG) {
-                    val elapsed = (SystemClock.uptimeMillis() - startUptimeMs).coerceAtLeast(0L)
-                    val exitCardTop = transitionAnchor?.cardRect?.top?.roundToInt() ?: -1
-                    val exitAlbumTop = transitionAnchor?.albumRect?.top?.roundToInt() ?: -1
-                    HookLogger.i(
-                        "StandbyMorphPerf",
-                        "dir=exit anchored=${transitionAnchor != null} canceled=$canceled " +
-                            "frames=$frames elapsedMs=$elapsed maxGapMs=$maxGapMs durationMs=$durationMs " +
-                            "liveUpdates=$liveUpdates enterCardTop=$enterCardTop exitCardTop=$exitCardTop " +
-                            "enterAlbumTop=$enterAlbumTop exitAlbumTop=$exitAlbumTop " +
-                            formatStandbyAnchorDebug(transitionAnchor),
-                    )
-                }
-                if (canceled || released) return
-                onFinished()
-            }
-        })
-        exitAnimator = animator
-        animator.start()
     }
 
     private fun resolveContainerDimensions(): Pair<Int, Int> {
@@ -1570,6 +1659,16 @@ internal class StandbyOverlay(
         if (released) return
         cancelNotification()
         released = true
+        root.configureManualTouchExit(
+            enabled = false,
+            exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+            onExitRequested = null,
+        )
+        root.keepScreenOn = false
+        isPreventScreenOffActive = false
+        root.coverHitTargetProvider = null
+        root.onDetachedFromWindowCallback = null
+        releasePreventScreenOffWakeLockIfHeld()
         unregisterAnimatedArtworkListener()
         fullHeightStyleAnimator?.cancel()
         fullHeightStyleAnimator = null
@@ -3691,6 +3790,41 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         private set
     var onLandscapeCutoutInsetsChanged: ((StandbyLandscapeCutoutInsets) -> Unit)? = null
     var onOverlayVisibilityChanged: ((Boolean) -> Unit)? = null
+    var coverHitTargetProvider: (() -> View?)? = null
+    var onDetachedFromWindowCallback: (() -> Unit)? = null
+    internal var manualTouchExitEnabled: Boolean = false
+        private set
+    private var manualExitMode: Int = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE
+    private var onManualExitRequested: (() -> Unit)? = null
+    private val touchSlopPx: Int by lazy(LazyThreadSafetyMode.NONE) {
+        ViewConfiguration.get(context).scaledTouchSlop
+    }
+    private val doubleTapSlopPx: Int by lazy(LazyThreadSafetyMode.NONE) {
+        ViewConfiguration.get(context).scaledDoubleTapSlop
+    }
+    private val doubleTapTimeoutMs: Long by lazy(LazyThreadSafetyMode.NONE) {
+        ViewConfiguration.getDoubleTapTimeout().toLong()
+    }
+    private var tapCandidateActive: Boolean = false
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var lastTapUpTimeMs: Long = -1L
+    private var lastTapUpX: Float = 0f
+    private var lastTapUpY: Float = 0f
+
+    fun configureManualTouchExit(
+        enabled: Boolean,
+        exitMode: Int,
+        onExitRequested: (() -> Unit)?,
+    ) {
+        manualTouchExitEnabled = enabled
+        manualExitMode = StandbyAodPolicy.sanitizeManualExitMode(exitMode)
+        onManualExitRequested = if (enabled) onExitRequested else null
+        if (!enabled) {
+            tapCandidateActive = false
+            lastTapUpTimeMs = -1L
+        }
+    }
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
@@ -3709,6 +3843,98 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         super.onAttachedToWindow()
         rootWindowInsets?.let(::applyInsetsFromWindowInsets)
         requestApplyInsets()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        keepScreenOn = false
+        onDetachedFromWindowCallback?.invoke()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!manualTouchExitEnabled) {
+            tapCandidateActive = false
+            lastTapUpTimeMs = -1L
+            return false
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                tapCandidateActive = event.pointerCount == 1
+                downX = event.x
+                downY = event.y
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                tapCandidateActive = false
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (tapCandidateActive) {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    val slop = touchSlopPx.toFloat()
+                    if (dx * dx + dy * dy > slop * slop) {
+                        tapCandidateActive = false
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                tapCandidateActive = false
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val wasEligible = tapCandidateActive
+                tapCandidateActive = false
+                if (!wasEligible) return true
+                val dx = event.x - downX
+                val dy = event.y - downY
+                val slop = touchSlopPx.toFloat()
+                if (dx * dx + dy * dy > slop * slop) {
+                    return true
+                }
+                handleManualTap(event.x, event.y, event.eventTime)
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun handleManualTap(x: Float, y: Float, eventTimeMs: Long) {
+        when (manualExitMode) {
+            RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP -> {
+                lastTapUpTimeMs = -1L
+                onManualExitRequested?.invoke()
+            }
+            RootConstants.AOD_STANDBY_MANUAL_EXIT_DOUBLE_TAP -> {
+                val elapsed = eventTimeMs - lastTapUpTimeMs
+                val dx = x - lastTapUpX
+                val dy = y - lastTapUpY
+                val doubleSlop = doubleTapSlopPx.toFloat()
+                if (lastTapUpTimeMs >= 0L &&
+                    elapsed in 0L..doubleTapTimeoutMs &&
+                    dx * dx + dy * dy <= doubleSlop * doubleSlop
+                ) {
+                    lastTapUpTimeMs = -1L
+                    onManualExitRequested?.invoke()
+                } else {
+                    lastTapUpTimeMs = eventTimeMs
+                    lastTapUpX = x
+                    lastTapUpY = y
+                }
+            }
+            else -> {
+                lastTapUpTimeMs = -1L
+                val target = coverHitTargetProvider?.invoke()
+                    ?.takeIf { it.visibility == VISIBLE && it.width > 0 && it.height > 0 && it.alpha > 0.001f }
+                    ?: return
+                val rect = viewRectInContainer(target, this) ?: return
+                if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+                    onManualExitRequested?.invoke()
+                }
+            }
+        }
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {

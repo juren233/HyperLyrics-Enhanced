@@ -435,5 +435,37 @@ class SettingsSearchCatalogTest {
                     it.entry.title == R.string.title_aod_standby_notification_mode
             },
         )
+
+        // 锁屏 AOD Standby 锁屏封面点击进入与子项搜索定位验证，且自定义 AOD 不包含。
+        assertTrue(
+            SettingsSearchIndex.search(zhItems, "锁屏封面点击进入Standby")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Tap Lock Screen Cover to Enter Standby")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(zhItems, "阻止锁屏状态下Standby息屏")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Prevent Screen Timeout in Lock Screen Standby")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(zhItems, "退出方式")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Exit Action")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            zhItems.none {
+                it.entry.page == SettingsPage.ClassicAod &&
+                    it.entry.title == R.string.title_aod_standby_lock_screen_cover_tap
+            },
+        )
     }
 }

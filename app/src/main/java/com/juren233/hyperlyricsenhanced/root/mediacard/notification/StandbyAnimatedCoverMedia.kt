@@ -45,6 +45,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToLong
 
 /**
  * StandBy 动态封面磁盘 LRU 缓存：
@@ -840,39 +841,65 @@ internal class StandbyAnimatedCoverPlayer(
         pausePlayer()
     }
 
-    /** 退场动画期间冻结当前播放帧与停止在途下载，保留 TextureView 与静态透明度直至退场结束再清理。 */
-    fun pauseForExit() {
+    /**
+     * 退场前置阶段：若当前正展示动态封面（或处于淡入动态中途），先按与入场对称的
+     * [StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS] 将静态封面平滑淡回不透明（`alpha -> 1f`），
+     * 完成后立即释放播放器并隐藏 `TextureView`，再回调 [onStaticReady] 启动退场变形；
+     * 若当前已处于纯静态态则同步清理并立即回调 [onStaticReady]，不引入额外延迟。
+     */
+    fun fadeToStaticForExit(onStaticReady: () -> Unit) {
         playbackAllowed = false
+        revealAllowed = false
         cancelInFlightDownloads()
-        pausePlayer()
-        // 若退场触发恰好命中 280ms 交叉淡入/淡出中途，立刻收敛至纯动态(0f)或纯静态(1f)，避免退场期双封面半透明叠加。
-        when (staticOverlayAnim) {
-            StaticOverlayAnim.FADING_OUT_TO_VIDEO -> {
-                restoreStaticGeneration++
-                staticOverlayAnim = StaticOverlayAnim.NONE
-                staticCoverContainer.animate().setListener(null).cancel()
-                if (staticCoverContainer.alpha >= 0.5f) {
-                    firstFrameShown = false
-                    staticCoverContainer.alpha = 1f
-                } else {
-                    staticCoverContainer.alpha = 0f
-                }
-            }
-            StaticOverlayAnim.FADING_IN_TO_STATIC -> {
-                restoreStaticGeneration++
-                staticOverlayAnim = StaticOverlayAnim.NONE
-                staticCoverContainer.animate().setListener(null).cancel()
-                firstFrameShown = false
-                staticCoverContainer.alpha = 1f
-            }
-            StaticOverlayAnim.NONE -> {
-                if (firstFrameShown && staticCoverContainer.alpha > 0.001f) {
-                    staticCoverContainer.alpha = 0f
-                } else if (!firstFrameShown && staticCoverContainer.alpha < 0.999f) {
-                    staticCoverContainer.alpha = 1f
-                }
-            }
+        firstFrameShown = false
+        val currentAlpha = staticCoverContainer.alpha.coerceIn(0f, 1f)
+        if (released || currentAlpha >= 0.99f) {
+            restoreStaticCoverImmediate()
+            releasePlayerOnly()
+            hideTextureViewImmediate()
+            onStaticReady()
+            return
         }
+        val gen = ++restoreStaticGeneration
+        staticOverlayAnim = StaticOverlayAnim.FADING_IN_TO_STATIC
+        val durationMs = (StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS * (1f - currentAlpha))
+            .roundToLong()
+            .coerceAtLeast(1L)
+        debugLog { "退场前置：从动态平滑淡回静态封面 (alpha=$currentAlpha -> 1f, durationMs=$durationMs)" }
+        staticCoverContainer.animate().setListener(null).cancel()
+        staticCoverContainer.animate()
+            .alpha(1f)
+            .setDuration(durationMs)
+            .setListener(object : android.animation.AnimatorListenerAdapter() {
+                private var canceled = false
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    canceled = true
+                    if (restoreStaticGeneration == gen &&
+                        staticOverlayAnim == StaticOverlayAnim.FADING_IN_TO_STATIC
+                    ) {
+                        staticOverlayAnim = StaticOverlayAnim.NONE
+                    }
+                }
+
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (canceled || released || restoreStaticGeneration != gen) return
+                    staticOverlayAnim = StaticOverlayAnim.NONE
+                    staticCoverContainer.animate().setListener(null)
+                    staticCoverContainer.alpha = 1f
+                    releasePlayerOnly()
+                    hideTextureViewImmediate()
+                    onStaticReady()
+                }
+            })
+            .start()
+    }
+
+    /** 退场前置淡回静态中途被反向取消（如退场中途再次息屏）：取消淡回并保留播放器状态供重新入场衔接。 */
+    fun cancelExitStaticFade() {
+        if (staticOverlayAnim != StaticOverlayAnim.FADING_IN_TO_STATIC) return
+        restoreStaticGeneration++
+        staticOverlayAnim = StaticOverlayAnim.NONE
+        staticCoverContainer.animate().setListener(null).cancel()
     }
 
     fun stopAndResetSurfaceState() {
@@ -956,20 +983,24 @@ internal class StandbyAnimatedCoverPlayer(
 
         val existing = mediaPlayer
         if (existing != null) {
-            if (playerPrepared && !playerStarted && revealAllowed) {
-                runCatching {
-                    playerStarted = true
-                    existing.start()
-                    debugLog { "MediaPlayer 恢复播放" }
-                }.onFailure { err ->
-                    playerStarted = false
-                    val current = activeSource
-                    if (current != null) {
-                        handlePlaybackFailure(current, "resume start 失败: ${err.message}")
-                    } else {
-                        releasePlayerOnly()
-                        restoreStaticCoverSmoothly(immediately = false, tearDownWhenHidden = true)
+            if (playerPrepared && revealAllowed) {
+                if (!playerStarted) {
+                    runCatching {
+                        playerStarted = true
+                        existing.start()
+                        debugLog { "MediaPlayer 恢复播放" }
+                    }.onFailure { err ->
+                        playerStarted = false
+                        val current = activeSource
+                        if (current != null) {
+                            handlePlaybackFailure(current, "resume start 失败: ${err.message}")
+                        } else {
+                            releasePlayerOnly()
+                            restoreStaticCoverSmoothly(immediately = false, tearDownWhenHidden = true)
+                        }
                     }
+                } else if (!firstFrameShown) {
+                    revealFirstFrame("resumeAfterCancelledExit")
                 }
             }
             return
@@ -1156,11 +1187,12 @@ internal class StandbyAnimatedCoverPlayer(
             }
             StaticOverlayAnim.NONE -> Unit
         }
+        val preserveMidFade = mediaPlayer != null && playerPrepared && revealAllowed
         if (firstFrameShown) {
             if (staticCoverContainer.alpha > 0.001f) {
                 staticCoverContainer.alpha = 0f
             }
-        } else if (staticCoverContainer.alpha != 1f) {
+        } else if (!preserveMidFade && staticCoverContainer.alpha != 1f) {
             staticCoverContainer.alpha = 1f
         }
     }
@@ -1170,11 +1202,15 @@ internal class StandbyAnimatedCoverPlayer(
         firstFrameShown = true
         val gen = ++restoreStaticGeneration
         staticOverlayAnim = StaticOverlayAnim.FADING_OUT_TO_VIDEO
-        debugLog { "首帧就绪($trigger)，淡出 staticCoverContainer" }
+        val currentAlpha = staticCoverContainer.alpha.coerceIn(0f, 1f)
+        val durationMs = (StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS * currentAlpha)
+            .roundToLong()
+            .coerceAtLeast(1L)
+        debugLog { "首帧就绪($trigger)，淡出 staticCoverContainer (alpha=$currentAlpha -> 0f, durationMs=$durationMs)" }
         staticCoverContainer.animate().setListener(null).cancel()
         staticCoverContainer.animate()
             .alpha(0f)
-            .setDuration(StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS)
+            .setDuration(durationMs)
             .setListener(object : android.animation.AnimatorListenerAdapter() {
                 private var canceled = false
                 override fun onAnimationCancel(animation: android.animation.Animator) {

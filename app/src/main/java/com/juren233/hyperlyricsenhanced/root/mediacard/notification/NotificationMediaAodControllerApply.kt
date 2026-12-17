@@ -12,6 +12,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Matrix
@@ -98,6 +99,13 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
     )
     val textStyle = lockScreenAodTextStyle()
     if (textStyle.lockScreenStyle == RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY) {
+        syncLockScreenCoverTap(
+            controller = controller,
+            state = state,
+            api = api,
+            holder = holder,
+            enabled = NotificationMediaAodLyricHooker.isEnabled() && textStyle.standbyLockScreenCoverTap,
+        )
         applyStandbyState(
             controller = controller,
             state = state,
@@ -110,7 +118,11 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
         )
         return
     }
+    state.manualLockScreenStandby = false
+    state.pendingFullAodGraceUntilMs = 0L
+    restoreLockScreenCoverTap(state)
     NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
+    NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
     val lyricPackage = LyriconDataBridge.currentLyricPackageName
     val mediaPackage = api.packageName(state.mediaData ?: api.getMediaData(controller))
     val activePlayerPackage = lyricPackage?.takeIf { it.isNotBlank() } ?: mediaPackage
@@ -355,21 +367,29 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
     }
 }
 
-@SuppressLint("UseKtx")
-internal fun NotificationMediaAodLyricHooker.applyStandbyState(
+private data class StandbyAvailabilitySnapshot(
+    val activePlayerPackage: String?,
+    val mediaPackage: String?,
+    val packageMatches: Boolean,
+    val timeline: LyriconDataBridge.LyricTimelineSnapshot,
+    val preparedLines: List<StandbyPreparedLine>,
+    val activeIndex: Int,
+    val title: String,
+    val artist: String,
+    val artworkIcon: android.graphics.drawable.Icon?,
+    val albumDrawable: android.graphics.drawable.Drawable?,
+    val hasContent: Boolean,
+)
+
+private fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
     controller: Any,
     state: ControllerState,
     api: NativeApi,
     holder: Any,
     player: ViewGroup,
-    interactive: Boolean,
+    mediaData: Any?,
     textStyle: AodTextStyleConfig,
-    diagnosticKey: String,
-) {
-    restoreActions(state)
-    NotificationMediaAodLyricHooker.removeLockScreenCardOverlay(state)
-
-    val mediaData = state.mediaData ?: api.getMediaData(controller)
+): StandbyAvailabilitySnapshot {
     val lyricPackage = LyriconDataBridge.currentLyricPackageName
     val mediaPackage = api.packageName(mediaData)
     val activePlayerPackage = lyricPackage?.takeIf { it.isNotBlank() } ?: mediaPackage
@@ -396,7 +416,153 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         title.isNotBlank() ||
         artworkIcon != null ||
         albumDrawable != null
+    return StandbyAvailabilitySnapshot(
+        activePlayerPackage = activePlayerPackage,
+        mediaPackage = mediaPackage,
+        packageMatches = packageMatches,
+        timeline = timeline,
+        preparedLines = preparedLines,
+        activeIndex = activeIndex,
+        title = title,
+        artist = artist,
+        artworkIcon = artworkIcon,
+        albumDrawable = albumDrawable,
+        hasContent = hasContent,
+    )
+}
+
+internal fun restoreLockScreenCoverTap(state: ControllerState) {
+    val view = state.coverTapHookedViewRef?.get()
+    val originalClickable = state.coverTapOriginalClickable
+    state.coverTapHookedViewRef = null
+    state.coverTapOriginalClickable = null
+    if (view != null) {
+        view.setOnClickListener(null)
+        if (originalClickable != null) {
+            view.isClickable = originalClickable
+        }
+    }
+}
+
+private fun NotificationMediaAodLyricHooker.syncLockScreenCoverTap(
+    controller: Any,
+    state: ControllerState,
+    api: NativeApi,
+    holder: Any,
+    enabled: Boolean,
+) {
+    if (!enabled) {
+        restoreLockScreenCoverTap(state)
+        return
+    }
+    val targetView = resolveNativeAlbumView(api, holder)
+    if (targetView == null) {
+        restoreLockScreenCoverTap(state)
+        return
+    }
+    val previousView = state.coverTapHookedViewRef?.get()
+    if (previousView !== targetView) {
+        restoreLockScreenCoverTap(state)
+        state.coverTapOriginalClickable = targetView.isClickable
+        state.coverTapHookedViewRef = WeakReference(targetView)
+    }
+    targetView.isClickable = true
+    val controllerRef = WeakReference(controller)
+    val stateRef = WeakReference(state)
+    targetView.setOnClickListener {
+        val currentController = controllerRef.get() ?: return@setOnClickListener
+        val currentState = stateRef.get() ?: return@setOnClickListener
+        handleLockScreenCoverTap(currentController, currentState)
+    }
+}
+
+internal fun NotificationMediaAodLyricHooker.handleLockScreenCoverTap(
+    controller: Any,
+    state: ControllerState,
+) {
+    val api = resolveApi(controller.javaClass.classLoader) ?: return
+    val holder = state.holder ?: api.getHolder(controller) ?: return
+    val player = runCatching { api.getPlayer(holder) }.getOrNull() ?: return
+    val textStyle = lockScreenAodTextStyle()
+    val context = player.context
+    val keyguardLocked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+    val interactive = context.getSystemService(PowerManager::class.java)?.isInteractive == true
+    val mediaData = state.mediaData ?: api.getMediaData(controller)
+    val availability = resolveStandbyAvailability(
+        controller = controller,
+        state = state,
+        api = api,
+        holder = holder,
+        player = player,
+        mediaData = mediaData,
+        textStyle = textStyle,
+    )
+    val canEnter = NotificationMediaAodLyricHooker.isEnabled() &&
+        textStyle.lockScreenStyle == RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY &&
+        textStyle.standbyLockScreenCoverTap &&
+        keyguardLocked &&
+        !NotificationMediaAodLyricHooker.isKeyguardGoingAwayForStandby() &&
+        interactive &&
+        !state.fullAod &&
+        player.isShown &&
+        availability.hasContent &&
+        availability.packageMatches
+    if (!canEnter) {
+        player.callOnClick()
+        return
+    }
+    state.enteringFromDesktop = false
+    state.pendingFullAodGraceUntilMs = 0L
+    state.manualLockScreenStandby = true
+    safeApply(controller, state)
+    updatePositionPolling()
+}
+
+@SuppressLint("UseKtx")
+internal fun NotificationMediaAodLyricHooker.applyStandbyState(
+    controller: Any,
+    state: ControllerState,
+    api: NativeApi,
+    holder: Any,
+    player: ViewGroup,
+    interactive: Boolean,
+    textStyle: AodTextStyleConfig,
+    diagnosticKey: String,
+) {
+    restoreActions(state)
+    NotificationMediaAodLyricHooker.removeLockScreenCardOverlay(state)
+
+    val mediaData = state.mediaData ?: api.getMediaData(controller)
+    val availability = resolveStandbyAvailability(
+        controller = controller,
+        state = state,
+        api = api,
+        holder = holder,
+        player = player,
+        mediaData = mediaData,
+        textStyle = textStyle,
+    )
+    val activePlayerPackage = availability.activePlayerPackage
+    val mediaPackage = availability.mediaPackage
+    val packageMatches = availability.packageMatches
+    val timeline = availability.timeline
+    val preparedLines = availability.preparedLines
+    val activeIndex = availability.activeIndex
+    val title = availability.title
+    val artist = availability.artist
+    val artworkIcon = availability.artworkIcon
+    val albumDrawable = availability.albumDrawable
+    val hasContent = availability.hasContent
+    val keyguardLocked = player.context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked
+    val keyguardGoingAway = NotificationMediaAodLyricHooker.isKeyguardGoingAwayForStandby()
     val enabled = NotificationMediaAodLyricHooker.isEnabled()
+    if (!enabled ||
+        !textStyle.standbyLockScreenCoverTap ||
+        keyguardLocked == false ||
+        keyguardGoingAway
+    ) {
+        state.manualLockScreenStandby = false
+    }
     val show = AodMediaLyricPolicy.shouldShowStandby(
         enabled = enabled,
         fullAod = state.fullAod,
@@ -405,10 +571,12 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         packageMatches = packageMatches,
         pauseStyle = textStyle.pauseStyle,
         interactive = interactive,
+        manualLockScreenStandby = state.manualLockScreenStandby,
+        keyguardLocked = keyguardLocked,
     )
 
     val decisionReason = if (show) {
-        "standby_policy_passed"
+        if (state.manualLockScreenStandby) "standby_manual_policy_passed" else "standby_policy_passed"
     } else {
         when {
             !enabled -> "feature_disabled"
@@ -448,7 +616,37 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     updatePositionPolling()
 
     if (!show) {
-        val animateExit = shouldAnimateStandbyExit(player.context)
+        val nowUptimeMs = NotificationMediaAodLyricHooker.monotonicUptimeMs()
+        val graceActive = state.standbyOverlay != null &&
+            state.standbyOverlay?.isExiting != true &&
+            state.pendingFullAodGraceUntilMs > 0L &&
+            nowUptimeMs < state.pendingFullAodGraceUntilMs &&
+            enabled &&
+            hasContent &&
+            packageMatches &&
+            keyguardLocked != false &&
+            !keyguardGoingAway &&
+            (state.playing || textStyle.pauseStyle == RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS)
+        if (graceActive) {
+            state.standbyOverlay?.setManualLockScreenMode(
+                touchExitEnabled = false,
+                preventScreenOffEnabled = false,
+                exitMode = textStyle.standbyManualExitMode,
+                onManualExitRequested = null,
+            )
+            NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+            return
+        }
+        state.manualLockScreenStandby = false
+        state.pendingFullAodGraceUntilMs = 0L
+        state.standbyOverlay?.setManualLockScreenMode(
+            touchExitEnabled = false,
+            preventScreenOffEnabled = false,
+            exitMode = textStyle.standbyManualExitMode,
+            onManualExitRequested = null,
+        )
+        val animateExit = shouldAnimateStandbyExit(player.context) &&
+            (interactive || state.fullAod)
         val exitRoot = if (animateExit) {
             (player.rootView as? ViewGroup)?.takeIf { it !== player }
         } else {
@@ -470,6 +668,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
             nativeAlbumView = if (animateExit) resolveNativeAlbumView(api, holder) else null,
             liveAnchorProvider = exitRoot?.let { createStandbyLiveAnchorProvider(it, api, holder, player) },
         )
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
         DisplayDiagnosticLogger.log(
             channel = "AOD_LOCK",
             result = "hidden",
@@ -479,10 +678,16 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         )
         return
     }
+    if (!state.manualLockScreenStandby && state.fullAod && !interactive) {
+        state.pendingFullAodGraceUntilMs = 0L
+    }
 
     val rootContainer = (player.rootView as? ViewGroup)?.takeIf { it !== player }
     if (rootContainer == null) {
+        state.manualLockScreenStandby = false
+        state.pendingFullAodGraceUntilMs = 0L
         NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
         DisplayDiagnosticLogger.log(
             channel = "AOD_LOCK",
             result = "skipped",
@@ -517,7 +722,13 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     val standby = reusedStandby ?: createStandbyOverlay(rootContainer, player.context).also {
         state.standbyOverlay = it
     }
-    val frameRefresh = { requestAodFrameRefresh(controller.javaClass.classLoader) }
+    val standbyActive = state.aodActive || state.manualLockScreenStandby
+    val manualInteractive = state.manualLockScreenStandby && interactive && !state.fullAod
+    val frameRefresh = {
+        if (!interactive || state.fullAod) {
+            requestAodFrameRefresh(controller.javaClass.classLoader)
+        }
+    }
     val simplifyTraditional = NotificationMediaAodLyricHooker.isSimplifyTraditionalLyricsActive(
         activePlayerPackage
     )
@@ -545,6 +756,19 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
             liveAnchorProvider = liveAnchorProvider,
         )
     }
+    val controllerRef = WeakReference(controller)
+    val stateRef = WeakReference(state)
+    standby.setManualLockScreenMode(
+        touchExitEnabled = manualInteractive,
+        preventScreenOffEnabled = manualInteractive && textStyle.standbyPreventScreenOff,
+        exitMode = textStyle.standbyManualExitMode,
+        onManualExitRequested = {
+            val currentController = controllerRef.get() ?: return@setManualLockScreenMode
+            val currentState = stateRef.get() ?: return@setManualLockScreenMode
+            NotificationMediaAodLyricHooker.exitManualLockScreenStandby(currentController, currentState)
+        },
+    )
+    NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
     standby.bind(
         title = title,
         artist = artist,
@@ -558,11 +782,11 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         simplifyTraditional = simplifyTraditional,
         removeCjkSpaces = removeCjkSpaces,
         playing = state.playing,
-        aodActive = state.aodActive,
+        aodActive = standbyActive,
         mainTypeface = api.getTitleText(holder).typeface,
         secondaryTypeface = api.getArtistText(holder).typeface,
     )
-    if (reusedStandby == null && state.aodActive) {
+    if (reusedStandby == null && standbyActive) {
         standby.animateEnter(
             anchor = enterAnchor,
             nativeAlbumView = nativeAlbumView,
@@ -582,10 +806,12 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         channel = "AOD_LOCK",
         result = "shown",
         reason = "standby_visible",
-        extra = "interactive=$interactive, fullAod=${state.fullAod}, fromDesktop=${state.enteringFromDesktop}, anchored=${enterAnchor != null}, lines=${preparedLines.size}, activeIndex=$activeIndex$debugAnchorExtra",
+        extra = "interactive=$interactive, fullAod=${state.fullAod}, manual=${state.manualLockScreenStandby}, fromDesktop=${state.enteringFromDesktop}, anchored=${enterAnchor != null}, lines=${preparedLines.size}, activeIndex=$activeIndex$debugAnchorExtra",
         dedupeKey = diagnosticKey,
     )
-    NotificationMediaAodLyricHooker.requestAodFrameRefresh(controller.javaClass.classLoader)
+    if (!interactive || state.fullAod) {
+        NotificationMediaAodLyricHooker.requestAodFrameRefresh(controller.javaClass.classLoader)
+    }
 }
 
 internal fun resolveNativeAlbumView(api: NativeApi, holder: Any): View? =

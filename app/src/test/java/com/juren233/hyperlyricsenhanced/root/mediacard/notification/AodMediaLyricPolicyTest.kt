@@ -1148,4 +1148,95 @@ class AodMediaLyricPolicyTest {
         )
         assertEquals("", lineOff.translation)
     }
+
+    @Test
+    fun `shouldShowStandby allows manual lock screen standby when interactive or paused but requires keyguard locked`() {
+        assertTrue(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = false,
+                playing = false,
+                hasContent = true,
+                packageMatches = true,
+                pauseStyle = RootConstants.AOD_PAUSE_STYLE_RESTORE,
+                interactive = true,
+                manualLockScreenStandby = true,
+                keyguardLocked = true,
+            )
+        )
+        assertTrue(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = false,
+                playing = false,
+                hasContent = true,
+                packageMatches = true,
+                pauseStyle = RootConstants.AOD_PAUSE_STYLE_RESTORE,
+                interactive = true,
+                manualLockScreenStandby = true,
+                keyguardLocked = null,
+            )
+        )
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = false,
+                playing = true,
+                hasContent = true,
+                packageMatches = true,
+                interactive = true,
+                manualLockScreenStandby = true,
+                keyguardLocked = false,
+            )
+        )
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = false,
+                fullAod = false,
+                playing = true,
+                hasContent = true,
+                packageMatches = true,
+                interactive = true,
+                manualLockScreenStandby = true,
+                keyguardLocked = true,
+            )
+        )
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = false,
+                playing = true,
+                hasContent = false,
+                packageMatches = true,
+                interactive = true,
+                manualLockScreenStandby = true,
+                keyguardLocked = true,
+            )
+        )
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = false,
+                playing = true,
+                hasContent = true,
+                packageMatches = false,
+                interactive = true,
+                manualLockScreenStandby = true,
+                keyguardLocked = true,
+            )
+        )
+        // 非手动模式保持原有约束不变。
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = true,
+                playing = true,
+                hasContent = true,
+                packageMatches = true,
+                interactive = true,
+                manualLockScreenStandby = false,
+                keyguardLocked = true,
+            )
+        )
+    }
 }

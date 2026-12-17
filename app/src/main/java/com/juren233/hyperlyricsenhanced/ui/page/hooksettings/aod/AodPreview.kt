@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
@@ -76,10 +77,12 @@ import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
@@ -139,6 +142,8 @@ internal const val AOD_STANDBY_PREVIEW_TEST_TAG = "aod_standby_preview"
 internal const val AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG = "aod_standby_notification_preview"
 internal const val AOD_APP_ICON_TEST_TAG = "aod_app_icon"
 internal const val AOD_FOCUS_PILL_TEST_TAG = "aod_focus_pill"
+internal const val AOD_STANDBY_ACTIVE_MAIN_TEST_TAG = "aod_standby_active_main"
+internal const val AOD_PREVIEW_MAIN_LINE_TEST_TAG = "aod_preview_main_line"
 
 /** 预览右上角时钟的时间来源（测试可注入固定时间戳消除跨分钟抖动）。 */
 internal val LocalStandbyPreviewClockMillis = compositionLocalOf<(() -> Long)?> { null }
@@ -890,7 +895,7 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                         translationText = content.translation,
                         swapTranslation = state.swapTranslation,
                         alignment = content.mainAlignment,
-                        mainStyle = mainStyle(activeLook, mainSp.value.roundToInt(), wordSync = true)
+                        mainStyle = mainStyle(activeLook, mainSp.value.roundToInt())
                             .copy(fontSize = mainSp, fontWeight = FontWeight.Bold),
                         translationStyle = TextStyle(
                             color = activeLook.secondaryColor,
@@ -1273,6 +1278,8 @@ private fun StandbyActivePreviewEntry(
         bias = bias,
         mainStyle = mainStyle,
         translationStyle = translationStyle,
+        wordSync = true,
+        mainTestTag = AOD_STANDBY_ACTIVE_MAIN_TEST_TAG,
     )
 }
 
@@ -1332,6 +1339,8 @@ private fun StandbyLineRows(
     mainStyle: TextStyle,
     translationStyle: TextStyle,
     maxLines: Int = Int.MAX_VALUE,
+    wordSync: Boolean = false,
+    mainTestTag: String? = null,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1343,11 +1352,13 @@ private fun StandbyLineRows(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = BiasAlignment(bias, 0f),
                 ) {
-                    Text(
+                    WordSyncPreviewText(
                         text = mainText,
                         style = mainStyle,
+                        wordSync = wordSync,
                         maxLines = maxLines,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = if (mainTestTag != null) Modifier.testTag(mainTestTag) else Modifier,
                     )
                 }
                 AodLyricRow.TRANSLATION -> if (translationText.isNotEmpty()) {
@@ -1592,7 +1603,9 @@ private fun AodLyricRows(state: AodSettingsState, look: AodLyricLook, song: Prev
                     visible = true,
                     bias = mainBias,
                     topGap = topGap,
-                    style = mainStyle(look, state.mainTextSize, state.wordSyncEffect),
+                    style = mainStyle(look, state.mainTextSize),
+                    wordSync = state.wordSyncEffect,
+                    testTag = AOD_PREVIEW_MAIN_LINE_TEST_TAG,
                 )
                 AodLyricRow.TRANSLATION -> PreviewLine(
                     text = shownTranslation[0],
@@ -1633,23 +1646,233 @@ private fun alignmentBias(alignment: AodLyricAlignment): Float = when (alignment
     AodLyricAlignment.RIGHT -> 1f
 }
 
-private fun mainStyle(look: AodLyricLook, textSize: Int, wordSync: Boolean): TextStyle {
-    val base = TextStyle(fontSize = textSize.sp, fontFamily = look.mainFont)
-    if (!wordSync) return base.copy(color = look.mainColor)
-    val dim = look.mainColor.copy(alpha = look.mainColor.alpha * WORD_SYNC_DIM_ALPHA)
-    return base.copy(
-        brush = Brush.horizontalGradient(
-            0f to look.mainColor,
-            WORD_SYNC_PREVIEW_PROGRESS to look.mainColor,
-            WORD_SYNC_PREVIEW_PROGRESS + WORD_SYNC_PREVIEW_EDGE to dim,
-            1f to dim,
-        ),
+private fun mainStyle(look: AodLyricLook, textSize: Int): TextStyle =
+    TextStyle(color = look.mainColor, fontSize = textSize.sp, fontFamily = look.mainFont)
+
+internal data class WordSyncLineGeometry(
+    val left: Float,
+    val right: Float,
+    val top: Float,
+    val bottom: Float,
+    val isRtl: Boolean = false,
+)
+
+internal enum class WordSyncLineFill {
+    FULL_BRIGHT,
+    FULL_DIM,
+    GRADIENT,
+}
+
+internal data class WordSyncLineSegment(
+    val top: Float,
+    val bottom: Float,
+    val fill: WordSyncLineFill,
+    val gradientStartX: Float = 0f,
+    val gradientEndX: Float = 0f,
+    val startAlpha: Float = 1f,
+    val endAlpha: Float = 1f,
+)
+
+/**
+ * 将多行换行歌词的各行按阅读顺序（LTR/RTL）拼接为累计长度，计算统一逐字扫光下每一行对应的 DstIn 遮罩段。
+ */
+internal fun computeWordSyncLineSegments(
+    lines: List<WordSyncLineGeometry>,
+    containerWidth: Float,
+    progress: Float = WORD_SYNC_PREVIEW_PROGRESS,
+    edge: Float = WORD_SYNC_PREVIEW_EDGE,
+    dimAlpha: Float = WORD_SYNC_DIM_ALPHA,
+): List<WordSyncLineSegment> {
+    if (lines.isEmpty() || containerWidth <= 0f) return emptyList()
+    var totalWidth = 0f
+    for (line in lines) {
+        totalWidth += (line.right - line.left).coerceAtLeast(0f)
+    }
+    if (totalWidth <= 0f) return emptyList()
+
+    val safeProgress = progress.coerceIn(0f, 1f)
+    val safeDim = dimAlpha.coerceIn(0f, 1f)
+    val sweepEnd = totalWidth * safeProgress
+    val edgePx = (totalWidth * edge.coerceAtLeast(0f)).coerceAtLeast(1f)
+    val fadeEnd = sweepEnd + edgePx
+
+    val segments = ArrayList<WordSyncLineSegment>(lines.size)
+    var lineStartD = 0f
+    for (line in lines) {
+        val lineWidth = (line.right - line.left).coerceAtLeast(0f)
+        val lineEndD = lineStartD + lineWidth
+        val top = line.top
+        val bottom = line.bottom.coerceAtLeast(top)
+        when {
+            lineWidth <= 0f -> {
+                val fill = if (lineStartD <= sweepEnd) WordSyncLineFill.FULL_BRIGHT else WordSyncLineFill.FULL_DIM
+                segments.add(WordSyncLineSegment(top = top, bottom = bottom, fill = fill))
+            }
+            lineEndD <= sweepEnd -> {
+                segments.add(WordSyncLineSegment(top = top, bottom = bottom, fill = WordSyncLineFill.FULL_BRIGHT))
+            }
+            lineStartD >= fadeEnd -> {
+                segments.add(WordSyncLineSegment(top = top, bottom = bottom, fill = WordSyncLineFill.FULL_DIM))
+            }
+            else -> {
+                val tStart = ((lineStartD - sweepEnd) / edgePx).coerceIn(0f, 1f)
+                val tEnd = ((lineEndD - sweepEnd) / edgePx).coerceIn(0f, 1f)
+                val alphaAtLineStart = 1f + (safeDim - 1f) * tStart
+                val alphaAtLineEnd = 1f + (safeDim - 1f) * tEnd
+                val clampedLineLeft = line.left.coerceIn(0f, containerWidth)
+                val clampedLineRight = line.right.coerceIn(clampedLineLeft, containerWidth)
+                val startOffset = (sweepEnd - lineStartD).coerceIn(0f, lineWidth)
+                val endOffset = (fadeEnd - lineStartD).coerceIn(0f, lineWidth)
+
+                val rawStartX: Float
+                val rawEndX: Float
+                val startAlpha: Float
+                val endAlpha: Float
+                if (line.isRtl) {
+                    rawStartX = (clampedLineRight - endOffset).coerceIn(0f, containerWidth)
+                    rawEndX = (clampedLineRight - startOffset).coerceIn(0f, containerWidth)
+                    startAlpha = alphaAtLineEnd
+                    endAlpha = alphaAtLineStart
+                } else {
+                    rawStartX = (clampedLineLeft + startOffset).coerceIn(0f, containerWidth)
+                    rawEndX = (clampedLineLeft + endOffset).coerceIn(0f, containerWidth)
+                    startAlpha = alphaAtLineStart
+                    endAlpha = alphaAtLineEnd
+                }
+                if (rawEndX - rawStartX < 0.5f) {
+                    val midAlpha = (startAlpha + endAlpha) * 0.5f
+                    val fill = if (midAlpha >= (1f + safeDim) * 0.5f) {
+                        WordSyncLineFill.FULL_BRIGHT
+                    } else {
+                        WordSyncLineFill.FULL_DIM
+                    }
+                    segments.add(WordSyncLineSegment(top = top, bottom = bottom, fill = fill))
+                } else {
+                    segments.add(
+                        WordSyncLineSegment(
+                            top = top,
+                            bottom = bottom,
+                            fill = WordSyncLineFill.GRADIENT,
+                            gradientStartX = rawStartX,
+                            gradientEndX = rawEndX,
+                            startAlpha = startAlpha,
+                            endAlpha = endAlpha,
+                        ),
+                    )
+                }
+            }
+        }
+        lineStartD = lineEndD
+    }
+    return segments
+}
+
+private class WordSyncLayoutResultHolder {
+    var result: TextLayoutResult? = null
+}
+
+/** 预览逐字扫光文本：按文本所有行总宽累计推进，确保换行后第一行扫完才进入第二行。 */
+@Composable
+private fun WordSyncPreviewText(
+    text: String,
+    style: TextStyle,
+    wordSync: Boolean,
+    modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
+    if (!wordSync) {
+        Text(
+            text = text,
+            style = style,
+            maxLines = maxLines,
+            overflow = overflow,
+            modifier = modifier,
+        )
+        return
+    }
+    val layoutHolder = remember { WordSyncLayoutResultHolder() }
+    Text(
+        text = text,
+        style = style,
+        maxLines = maxLines,
+        overflow = overflow,
+        onTextLayout = { layoutHolder.result = it },
+        modifier = modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val layout = layoutHolder.result ?: return@drawWithContent
+                val lineCount = layout.lineCount
+                if (lineCount <= 0 || size.width <= 0f || size.height <= 0f) return@drawWithContent
+                val lines = ArrayList<WordSyncLineGeometry>(lineCount)
+                for (i in 0 until lineCount) {
+                    val top = if (i == 0) 0f else layout.getLineTop(i)
+                    val bottom = if (i == lineCount - 1) size.height else layout.getLineBottom(i)
+                    val startOffset = layout.getLineStart(i)
+                    val isRtl = startOffset < text.length &&
+                        layout.getParagraphDirection(i) == ResolvedTextDirection.Rtl
+                    lines.add(
+                        WordSyncLineGeometry(
+                            left = layout.getLineLeft(i),
+                            right = layout.getLineRight(i),
+                            top = top,
+                            bottom = bottom,
+                            isRtl = isRtl,
+                        ),
+                    )
+                }
+                val segments = computeWordSyncLineSegments(
+                    lines = lines,
+                    containerWidth = size.width,
+                )
+                for (segment in segments) {
+                    val bandHeight = (segment.bottom - segment.top).coerceAtLeast(0f)
+                    if (bandHeight <= 0f) continue
+                    when (segment.fill) {
+                        WordSyncLineFill.FULL_BRIGHT -> drawRect(
+                            color = Color.White,
+                            topLeft = Offset(0f, segment.top),
+                            size = Size(size.width, bandHeight),
+                            blendMode = BlendMode.DstIn,
+                        )
+                        WordSyncLineFill.FULL_DIM -> drawRect(
+                            color = Color.White.copy(alpha = WORD_SYNC_DIM_ALPHA),
+                            topLeft = Offset(0f, segment.top),
+                            size = Size(size.width, bandHeight),
+                            blendMode = BlendMode.DstIn,
+                        )
+                        WordSyncLineFill.GRADIENT -> drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = segment.startAlpha),
+                                    Color.White.copy(alpha = segment.endAlpha),
+                                ),
+                                startX = segment.gradientStartX,
+                                endX = segment.gradientEndX,
+                                tileMode = TileMode.Clamp,
+                            ),
+                            topLeft = Offset(0f, segment.top),
+                            size = Size(size.width, bandHeight),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+                }
+            },
     )
 }
 
 /** 一行示例歌词：对齐方式变化时平滑移动，出现和消失走统一展开收起动画。 */
 @Composable
-private fun PreviewLine(text: String, visible: Boolean, bias: Float, topGap: Dp, style: TextStyle) {
+private fun PreviewLine(
+    text: String,
+    visible: Boolean,
+    bias: Float,
+    topGap: Dp,
+    style: TextStyle,
+    wordSync: Boolean = false,
+    testTag: String? = null,
+) {
     val animatedBias by animateFloatAsState(targetValue = bias, label = "aodPreviewLineBias")
     AnimatedVisibility(visible = visible, enter = SectionEnter, exit = SectionExit) {
         Box(
@@ -1658,11 +1881,13 @@ private fun PreviewLine(text: String, visible: Boolean, bias: Float, topGap: Dp,
                 .padding(top = topGap),
             contentAlignment = BiasAlignment(animatedBias, 0f),
         ) {
-            Text(
+            WordSyncPreviewText(
                 text = text,
                 style = style,
+                wordSync = wordSync,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier,
             )
         }
     }

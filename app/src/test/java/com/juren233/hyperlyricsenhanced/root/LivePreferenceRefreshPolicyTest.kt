@@ -148,4 +148,23 @@ class LivePreferenceRefreshPolicyTest {
             com.juren233.hyperlyricsenhanced.common.MediaSessionOnlineFallbackPreferences.PACKAGES,
         ))
     }
+
+    @Test
+    fun `standby lock screen cover tap preferences refresh SystemUI immediately`() {
+        assertTrue(
+            LivePreferenceRefreshPolicy.contains(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP,
+            ),
+        )
+        assertTrue(
+            LivePreferenceRefreshPolicy.contains(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF,
+            ),
+        )
+        assertTrue(
+            LivePreferenceRefreshPolicy.contains(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+            ),
+        )
+    }
 }

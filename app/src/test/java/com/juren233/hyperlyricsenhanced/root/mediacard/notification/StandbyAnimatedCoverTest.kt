@@ -262,7 +262,7 @@ class StandbyAnimatedCoverTest {
         assertTrue(leftOuter.sigmaLeftPx > leftMid.sigmaLeftPx && leftMid.sigmaLeftPx > 0f)
 
         // 2. 封面中心清晰区零模糊且全不透明
-        for (centerX in listOf(leftBlurWidthPx, 450f, coreWidthPx * 0.73f)) {
+        for (centerX in listOf(leftBlurWidthPx, 450f, coreWidthPx * 0.79f)) {
             val sample = StandbyAodPolicy.evaluateProgressiveBlurSample(
                 xPx = centerX,
                 totalWidthPx = totalWidthPx,
@@ -275,9 +275,9 @@ class StandbyAnimatedCoverTest {
             assertEquals(1f, sample.alpha, 0.0001f)
         }
 
-        // 3. 右侧宽幅解耦曲线：模糊于 0.74*core 先起步，透明于 0.78*core 后起步（0.77*core 处已明显模糊但仍全不透明）
+        // 3. 右侧宽幅解耦曲线：模糊于 0.80*core 先起步，透明于 0.84*core 后起步（0.83*core 处已明显模糊但仍全不透明）
         val rightLead = StandbyAodPolicy.evaluateProgressiveBlurSample(
-            xPx = coreWidthPx * 0.77f,
+            xPx = coreWidthPx * 0.83f,
             totalWidthPx = totalWidthPx,
             heightPx = heightPx,
             coreWidthPx = coreWidthPx,
@@ -360,9 +360,9 @@ class StandbyAnimatedCoverTest {
         assertEquals("切换 1:1 与 3:4 时右栏歌词左缘必须恒定", square.rightPanelLeft, tall.rightPanelLeft, 0.001f)
         assertTrue(tall.leftBlurWidth >= 140f * 1.45f)
 
-        // 右移后的核心区配合 coreLeftPx，核心清晰区零模糊，右缘 0.74*coreW..0.78*coreW 仍满足模糊先于透明
+        // 右移后的核心区配合 coreLeftPx，核心清晰区零模糊，右缘 0.80*coreW..0.84*coreW 仍满足模糊先于透明
         val shiftedLead = StandbyAodPolicy.evaluateProgressiveBlurSample(
-            xPx = tall.coverCoreLeftOffset + tall.coverCoreWidth * 0.76f,
+            xPx = tall.coverCoreLeftOffset + tall.coverCoreWidth * 0.82f,
             totalWidthPx = tall.coverWidth,
             heightPx = tall.coverSide,
             coreWidthPx = tall.coverCoreWidth,
@@ -370,8 +370,50 @@ class StandbyAnimatedCoverTest {
             fadeFraction = 1f,
             coreLeftPx = tall.coverCoreLeftOffset,
         )
-        assertTrue(shiftedLead.sigmaRightPx > 0.2f)
+        assertTrue(shiftedLead.sigmaRightPx > 0.1f)
         assertEquals(1f, shiftedLead.alpha, 0.0001f)
+
+        // 右侧渐进模糊起点右移至 0.80*coreW 且终点外扩至 1.32H 后，封面右缘内部模糊更轻柔
+        val maxRightSigma = square.coverSide * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
+        val squareAtCoreRight = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = square.coverCoreLeftOffset + square.coverCoreWidth,
+            totalWidthPx = square.coverWidth,
+            heightPx = square.coverSide,
+            coreWidthPx = square.coverCoreWidth,
+            leftBlurWidthPx = square.leftBlurWidth,
+            fadeFraction = 1f,
+            coreLeftPx = square.coverCoreLeftOffset,
+        )
+        assertTrue(
+            "1:1 封面右缘内部模糊应更轻柔（<30% maxSigma）: ${squareAtCoreRight.sigmaRightPx}/$maxRightSigma",
+            squareAtCoreRight.sigmaRightPx < maxRightSigma * 0.30f,
+        )
+        val tallAtCoreRight = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = tall.coverCoreLeftOffset + tall.coverCoreWidth,
+            totalWidthPx = tall.coverWidth,
+            heightPx = tall.coverSide,
+            coreWidthPx = tall.coverCoreWidth,
+            leftBlurWidthPx = tall.leftBlurWidth,
+            fadeFraction = 1f,
+            coreLeftPx = tall.coverCoreLeftOffset,
+        )
+        assertTrue(
+            "3:4 封面右缘内部模糊应更轻柔（<20% maxSigma）: ${tallAtCoreRight.sigmaRightPx}/$maxRightSigma",
+            tallAtCoreRight.sigmaRightPx < maxRightSigma * 0.20f,
+        )
+        val previewFull = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP,
+            canvasHeight = StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 1f,
+            fullHeightCover = true,
+        )
+        assertEquals(
+            StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP * StandbyAodPolicy.FULL_HEIGHT_COVER_WIDTH_HEIGHT_RATIO,
+            previewFull.coverWidth,
+            0.01f,
+        )
 
         val (scaleX, scaleY, pivotY) = StandbyAodPolicy.computeCropTransformSpec(
             viewWidth = tall.coverCoreWidth,

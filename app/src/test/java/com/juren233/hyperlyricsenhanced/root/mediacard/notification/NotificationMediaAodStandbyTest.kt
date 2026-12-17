@@ -23,11 +23,14 @@ import android.os.Bundle
 import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.DisplayCutout
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.widget.FrameLayout
@@ -5963,12 +5966,11 @@ class NotificationMediaAodStandbyTest {
     }
 
     @Test
-    fun `animated cover pauseForExit keeps current frame alive until exit ends and coverCard avoids layerTypeHardware during morph`() {
+    fun `animated cover fadeToStaticForExit crossfades to static before exit morph and coverCard avoids layerTypeHardware during morph`() {
         val textureView = android.view.TextureView(activity)
         val staticContainer = FrameLayout(activity)
         var onInfoListener: ((Int) -> Boolean)? = null
         var onPreparedListener: (() -> Unit)? = null
-        var pauseCalls = 0
         var releaseCalls = 0
         val player = StandbyAnimatedCoverPlayer(
             context = activity,
@@ -5994,9 +5996,7 @@ class NotificationMediaAodStandbyTest {
                     }
                     override fun setOnErrorListener(listener: (Int, Int) -> Boolean) = Unit
                     override fun start() = Unit
-                    override fun pause() {
-                        pauseCalls++
-                    }
+                    override fun pause() = Unit
                     override fun seekToStart() = Unit
                     override fun reset() = Unit
                     override fun release() {
@@ -6038,24 +6038,33 @@ class NotificationMediaAodStandbyTest {
             assertEquals(View.VISIBLE, textureView.visibility)
             assertEquals(0f, staticContainer.alpha, 0.001f)
 
-            // 退场期间冻结最后画面，不得立刻隐藏 TextureView 或切回静态封面
-            player.pauseForExit()
-            assertEquals(1, pauseCalls)
+            // 退场前置：先从动态平滑淡回静态封面（280ms），淡回完成前不得释放播放器或触发退场变形回调
+            var staticReadyCount = 0
+            player.fadeToStaticForExit { staticReadyCount++ }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            assertEquals("淡回静态中途不应提前触发退场变形", 0, staticReadyCount)
             assertEquals(0, releaseCalls)
             assertEquals(View.VISIBLE, textureView.visibility)
-            assertEquals(0f, staticContainer.alpha, 0.001f)
 
-            // 退场结束后再彻底清理播放器与表面状态
-            player.stopAndResetSurfaceState()
+            // 淡回完成后：静态封面恢复不透明、释放播放器并隐藏 TextureView，随后触发退场变形回调
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS + 60L),
+            )
+            assertEquals(1, staticReadyCount)
             assertEquals(1, releaseCalls)
             assertEquals(View.GONE, textureView.visibility)
             assertEquals(1f, staticContainer.alpha, 0.001f)
+
+            // 纯静态状态下再次调用应同步立即回调，不引入额外延迟
+            var immediateReady = 0
+            player.fadeToStaticForExit { immediateReady++ }
+            assertEquals(1, immediateReady)
         } finally {
             StandbyAnimatedCoverRepository.invalidateCachedFile(activity, "https://127.0.0.1/pause-exit-test.m3u8", 720)
             player.release()
         }
 
-        // 同时验证 StandbyOverlay 进/退场 morph 期间 coverCard 不挂 LAYER_TYPE_HARDWARE（防止压制 RenderEffect）
+        // 同时验证 StandbyOverlay 退场前等待动态淡回静态后再缩回、中途反向取消安全，且 morph 期间 coverCard 不挂 LAYER_TYPE_HARDWARE
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
         try {
             LyriconDataBridge.updateSong(
@@ -6097,10 +6106,42 @@ class NotificationMediaAodStandbyTest {
 
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(900))
             assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
+            assertEquals(1f, standby.morphProgressForTest, 0.001f)
 
-            standby.animateExit {}
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
+            // 模拟动态封面已呈现（staticCoverContainer.alpha=0f）：触发退场应先淡回静态再开始缩回
+            standby.coverTextureView?.visibility = View.VISIBLE
+            standby.staticCoverContainer.alpha = 0f
+            var exitFinished = 0
+            standby.animateExit { exitFinished++ }
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            assertEquals("动态淡回静态阶段期间应暂缓退场变形", 1f, standby.morphProgressForTest, 0.001f)
+            assertEquals(0, exitFinished)
+
+            // 半途反向取消退场：不得触发退场变形与 onFinished
+            standby.cancelExitAndAnimateEnter()
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS + 100L),
+            )
+            assertEquals(0, exitFinished)
+            assertEquals(1f, standby.morphProgressForTest, 0.001f)
+
+            // 完整退场流程：先 280ms 淡回静态，再 640ms 缩回结束
+            standby.coverTextureView?.visibility = View.VISIBLE
+            standby.staticCoverContainer.alpha = 0f
+            standby.animateExit { exitFinished++ }
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS + 80L),
+            )
+            assertEquals(1f, standby.staticCoverContainer.alpha, 0.001f)
+            assertEquals(View.GONE, standby.coverTextureView?.visibility)
             assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
+            assertTrue("淡回静态后应已进入退场缩回变形: progress=${standby.morphProgressForTest}", standby.morphProgressForTest < 1f)
+
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.EXIT_MORPH_DURATION_MS + 100L),
+            )
+            assertEquals(1, exitFinished)
+            assertEquals(0f, standby.morphProgressForTest, 0.001f)
         } finally {
             standby.release()
         }
@@ -6404,16 +6445,351 @@ class NotificationMediaAodStandbyTest {
             )
             assertEquals("淡出完成后静态封面 alpha 必须彻底归零", 0f, staticContainer.alpha, 0.001f)
 
-            // 模拟半途 pauseForExit 也绝不能停留在半透明叠加态
+            // 模拟半途触发退场淡回静态：按剩余透明度平滑收敛至 1f，绝不停留半透明叠加态
             staticContainer.alpha = 0.42f
-            player.pauseForExit()
-            assertTrue(
-                "pauseForExit 必须收敛至 0f 或 1f，避免半透明叠加: alpha=${staticContainer.alpha}",
-                staticContainer.alpha <= 0.001f || staticContainer.alpha >= 0.999f,
+            var ready = 0
+            player.fadeToStaticForExit { ready++ }
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS + 60L),
             )
+            assertEquals(1, ready)
+            assertEquals("fadeToStaticForExit 必须完整淡回静态 1f", 1f, staticContainer.alpha, 0.001f)
+            assertEquals(View.GONE, textureView.visibility)
         } finally {
             StandbyAnimatedCoverRepository.invalidateCachedFile(activity, videoUrl, 720)
             player.release()
         }
+    }
+
+    private fun setupManualStandbyHarness(
+        playing: Boolean = true,
+        keyguardLocked: Boolean = true,
+        interactive: Boolean = true,
+        coverTapEnabled: Boolean = true,
+        preventScreenOff: Boolean = false,
+        exitMode: Int = RootConstants.AOD_STANDBY_MANUAL_EXIT_COVER_TAP,
+    ): Triple<Any, ControllerState, Pair<ImageView, AtomicInteger>> {
+        shadowOf(activity.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(keyguardLocked)
+        shadowOf(activity.getSystemService(PowerManager::class.java)).setIsInteractive(interactive)
+        prefs.edit().apply {
+            putBoolean(RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS, true)
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP, coverTapEnabled)
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF, preventScreenOff)
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE, exitMode)
+            commit()
+        }
+        NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
+
+        val playerClickCount = AtomicInteger(0)
+        player.setOnClickListener { playerClickCount.incrementAndGet() }
+        player.layoutParams = FrameLayout.LayoutParams(1000, 500).apply {
+            leftMargin = 40
+            topMargin = 900
+        }
+        val mediaBg = FrameLayout(activity).apply {
+            layoutParams = FrameLayout.LayoutParams(1000, 500)
+        }
+        val albumImage = ImageView(activity).apply {
+            setImageDrawable(ColorDrawable(Color.BLUE))
+            isClickable = false
+            layoutParams = FrameLayout.LayoutParams(180, 180).apply {
+                leftMargin = 40
+                topMargin = 40
+            }
+        }
+        val titleText = TextView(activity).apply { text = "Manual Song" }
+        val artistText = TextView(activity).apply { text = "Manual Artist" }
+        player.addView(mediaBg)
+        player.addView(albumImage)
+        player.addView(titleText)
+        player.addView(artistText)
+        layoutRoot1200()
+
+        val api = NativeApi.createForTest(
+            holderClass = FakeHolder::class.java,
+            controllerClass = FakeController::class.java,
+            mediaDataClass = FakeMediaData::class.java,
+        )
+        NotificationMediaAodLyricHooker.nativeApis[FakeController::class.java.classLoader!!] = api
+        val holder = FakeHolder(
+            player = player,
+            mediaBg = mediaBg,
+            albumView = albumImage,
+            albumImageView = albumImage,
+            titleText = titleText,
+            artistText = artistText,
+        )
+        val mediaData = FakeMediaData(isPlaying = playing, packageName = "com.example.music")
+        val controller = FakeController(holder = holder, mediaData = mediaData)
+        val state = ControllerState(
+            holder = holder,
+            mediaData = mediaData,
+            fullAod = false,
+            playing = playing,
+        )
+        registerControllerState(state, controller)
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "manual-standby-song",
+                name = "Manual Song",
+                artist = "Manual Artist",
+                lyrics = listOf(
+                    RichLyricLine(begin = 1_000L, end = 6_000L, text = "First manual line"),
+                    RichLyricLine(begin = 6_000L, end = 12_000L, text = "Second manual line"),
+                ),
+            ),
+        )
+        LyriconDataBridge.updatePlaybackState(playing)
+        LyriconDataBridge.updatePosition(2_000L)
+        NotificationMediaAodLyricHooker.applyState(controller, state)
+        return Triple(controller, state, albumImage to playerClickCount)
+    }
+
+    private fun dispatchTap(view: View, x: Float, y: Float, downTimeMs: Long = SystemClock.uptimeMillis()): Boolean {
+        val down = MotionEvent.obtain(downTimeMs, downTimeMs, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(downTimeMs, downTimeMs + 20L, MotionEvent.ACTION_UP, x, y, 0)
+        return try {
+            val handledDown = view.onTouchEvent(down)
+            val handledUp = view.onTouchEvent(up)
+            handledDown && handledUp
+        } finally {
+            down.recycle()
+            up.recycle()
+        }
+    }
+
+    @Test
+    fun `lock screen cover tap enters standby even when paused and restores clickable on cleanup`() {
+        val (controller, state, pair) = setupManualStandbyHarness(playing = false)
+        val (albumImage, playerClickCount) = pair
+
+        assertTrue("开启开关后封面视图应可点击", albumImage.isClickable)
+        assertNull("未点击前不应显示 Standby", state.standbyOverlay)
+        assertFalse(state.manualLockScreenStandby)
+
+        assertTrue(albumImage.performClick())
+        assertTrue("暂停态点击锁屏封面应进入手动 Standby", state.manualLockScreenStandby)
+        assertNotNull("点击后应挂载 StandbyOverlay", state.standbyOverlay)
+        assertTrue(state.standbyOverlay!!.root.manualTouchExitEnabled)
+        assertEquals("满足条件进入 Standby 时不得转发点击给卡片", 0, playerClickCount.get())
+
+        // 关闭开关并刷新应摘除监听并还原原始 isClickable=false，同时撤除手动 Standby。
+        prefs.edit().putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP, false).commit()
+        NotificationMediaAodLyricHooker.refresh()
+        assertFalse(state.manualLockScreenStandby)
+        assertFalse("关闭开关后应还原原始 isClickable", albumImage.isClickable)
+        assertFalse("关闭开关后不应再保留旧监听", albumImage.hasOnClickListeners())
+
+        // 重新开启再验证 releaseAll 也能干净清理。
+        prefs.edit().putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP, true).commit()
+        NotificationMediaAodLyricHooker.applyState(controller, state)
+        assertTrue(albumImage.isClickable)
+        NotificationMediaAodLyricHooker.releaseAll()
+        assertFalse(albumImage.isClickable)
+        assertFalse(albumImage.hasOnClickListeners())
+    }
+
+    @Test
+    fun `unlocked notification shade cover tap forwards click to player without entering standby`() {
+        val (_, state, pair) = setupManualStandbyHarness(
+            playing = true,
+            keyguardLocked = false,
+            interactive = true,
+        )
+        val (albumImage, playerClickCount) = pair
+
+        assertTrue(albumImage.performClick())
+        assertFalse("已解锁态点击封面不得进入 Standby", state.manualLockScreenStandby)
+        assertNull(state.standbyOverlay)
+        assertEquals("已解锁态应直接转发 player.callOnClick()", 1, playerClickCount.get())
+    }
+
+    @Test
+    fun `manual standby supports cover tap, any tap, and double tap exit modes with 90 degree rotated hit testing`() {
+        // 1. 点击封面退出（包含 90° 旋转后的 coverCard 精确命中，点封面外仅消费不退出）
+        val (_, stateCover, pairCover) = setupManualStandbyHarness(
+            exitMode = RootConstants.AOD_STANDBY_MANUAL_EXIT_COVER_TAP,
+        )
+        assertTrue(pairCover.first.performClick())
+        val standby = stateCover.standbyOverlay!!
+        layoutRoot1200()
+        idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 100L)
+        val coverRect = requireNotNull(viewRectInContainer(standby.coverCard, standby.root)) {
+            "cover=(${standby.coverCard.width}x${standby.coverCard.height}, vis=${standby.coverCard.visibility}, sx=${standby.coverCard.scaleX}, sy=${standby.coverCard.scaleY}, rot=${standby.coverCard.rotation}), " +
+                "heroCanvas=(${standby.root.heroCoverLayer.heroCanvas.width}x${standby.root.heroCoverLayer.heroCanvas.height}), " +
+                "root=(${standby.root.width}x${standby.root.height})"
+        }
+
+        // 点封面外区域：消费点击（返回 true），但不退出。
+        val outsideX = (coverRect.right + 120f).coerceAtMost(standby.root.width - 10f)
+        val outsideY = (coverRect.bottom + 200f).coerceAtMost(standby.root.height - 10f)
+        assertTrue("手动亮屏态点击封面外也应消费点击防穿透", dispatchTap(standby.root, outsideX, outsideY))
+        assertTrue(stateCover.manualLockScreenStandby)
+
+        // 点旋转后的封面中心：触发退出。
+        assertTrue(dispatchTap(standby.root, coverRect.centerX, coverRect.centerY))
+        assertFalse("点击封面后应退出手动 Standby", stateCover.manualLockScreenStandby)
+        assertFalse(standby.root.manualTouchExitEnabled)
+        assertFalse("非手动亮屏态/退场中 onTouchEvent 必须透传返回 false", dispatchTap(standby.root, coverRect.centerX, coverRect.centerY))
+
+        NotificationMediaAodLyricHooker.releaseAll()
+
+        // 2. 点击任意位置退出
+        val (_, stateAny, pairAny) = setupManualStandbyHarness(
+            exitMode = RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP,
+        )
+        assertTrue(pairAny.first.performClick())
+        val standbyAny = stateAny.standbyOverlay!!
+        layoutRoot1200()
+        assertTrue(dispatchTap(standbyAny.root, 900f, 1900f))
+        assertFalse("点击任意位置应立即退出", stateAny.manualLockScreenStandby)
+
+        NotificationMediaAodLyricHooker.releaseAll()
+
+        // 3. 双击任意位置退出
+        val (_, stateDouble, pairDouble) = setupManualStandbyHarness(
+            exitMode = RootConstants.AOD_STANDBY_MANUAL_EXIT_DOUBLE_TAP,
+        )
+        assertTrue(pairDouble.first.performClick())
+        val standbyDouble = stateDouble.standbyOverlay!!
+        layoutRoot1200()
+        val t0 = SystemClock.uptimeMillis()
+        assertTrue(dispatchTap(standbyDouble.root, 500f, 1200f, downTimeMs = t0))
+        assertTrue("单击不应触发双击退出", stateDouble.manualLockScreenStandby)
+
+        val secondTapTime = t0 + (ViewConfiguration.getDoubleTapTimeout() / 2L).coerceAtLeast(30L)
+        assertTrue(dispatchTap(standbyDouble.root, 504f, 1204f, downTimeMs = secondTapTime))
+        assertFalse("超时内第二次点击应退出", stateDouble.manualLockScreenStandby)
+    }
+
+    @Test
+    fun `prevent screen off holds keepScreenOn and bright wake lock only during manual mode and releases on all exit paths`() {
+        val (controller, state, pair) = setupManualStandbyHarness(
+            preventScreenOff = true,
+            exitMode = RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP,
+        )
+        assertTrue(pair.first.performClick())
+        val standby = state.standbyOverlay!!
+        assertTrue("手动 Standby 开启防息屏时应置位 keepScreenOn", standby.root.keepScreenOn)
+        assertTrue("手动 Standby 开启防息屏时应持有 SCREEN_BRIGHT_WAKE_LOCK", standby.isPreventScreenOffWakeLockHeldForTest)
+
+        // 路径 A：关闭防息屏子开关并刷新立即释放
+        prefs.edit().putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF, false).commit()
+        NotificationMediaAodLyricHooker.refresh()
+        assertFalse(standby.root.keepScreenOn)
+        assertFalse(standby.isPreventScreenOffWakeLockHeldForTest)
+        assertTrue("仅关闭防息屏子开关不应退出 Standby", state.manualLockScreenStandby)
+
+        // 重新打开防息屏
+        prefs.edit().putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF, true).commit()
+        NotificationMediaAodLyricHooker.refresh()
+        assertTrue(standby.root.keepScreenOn)
+        assertTrue(standby.isPreventScreenOffWakeLockHeldForTest)
+
+        // 路径 B：点击退出立即释放
+        layoutRoot1200()
+        dispatchTap(standby.root, 300f, 300f)
+        assertFalse(standby.root.keepScreenOn)
+        assertFalse(standby.isPreventScreenOffWakeLockHeldForTest)
+
+        // 路径 C：再次进入后由 onDirectUnlockDetected 立即释放
+        idle(StandbyAodPolicy.EXIT_MORPH_DURATION_MS + 100L)
+        assertTrue(pair.first.performClick())
+        val standby2 = state.standbyOverlay!!
+        assertTrue(standby2.isPreventScreenOffWakeLockHeldForTest)
+        NotificationMediaAodLyricHooker.onDirectUnlockDetected("keyguard_going_away")
+        assertFalse(standby2.root.keepScreenOn)
+        assertFalse(standby2.isPreventScreenOffWakeLockHeldForTest)
+        assertNull(state.standbyOverlay)
+
+        // 路径 D：onScreenOffForStandby / onDetachedFromWindow 立即释放
+        NotificationMediaAodLyricHooker.onScreenOffForStandby()
+        shadowOf(activity.getSystemService(PowerManager::class.java)).setIsInteractive(true)
+        assertTrue(pair.first.performClick())
+        val standby3 = state.standbyOverlay!!
+        assertTrue(standby3.isPreventScreenOffWakeLockHeldForTest)
+        NotificationMediaAodLyricHooker.onScreenOffForStandby()
+        assertFalse(standby3.root.keepScreenOn)
+        assertFalse(standby3.isPreventScreenOffWakeLockHeldForTest)
+
+        standby3.setPreventScreenOffEnabled(true)
+        assertTrue(standby3.isPreventScreenOffWakeLockHeldForTest)
+        (standby3.root.parent as? android.view.ViewGroup)?.removeView(standby3.root)
+        assertFalse("detach 后必须释放 WakeLock 与 keepScreenOn", standby3.root.keepScreenOn)
+        assertFalse(standby3.isPreventScreenOffWakeLockHeldForTest)
+        assertSame(controller, controller)
+    }
+
+    @Test
+    fun `screen off hands off seamlessly to full aod without replaying enter animation or cleans up after grace if full aod stays false`() {
+        val (controller, state, pair) = setupManualStandbyHarness(preventScreenOff = true)
+        assertTrue(pair.first.performClick())
+        val originalStandby = state.standbyOverlay!!
+        layoutRoot1200()
+        idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 100L)
+
+        // 息屏（未开全屏息屏之前）保留 overlay，但立即清除 manual 状态与防息屏。
+        shadowOf(activity.getSystemService(PowerManager::class.java)).setIsInteractive(false)
+        NotificationMediaAodLyricHooker.onScreenOffForStandby()
+        assertFalse(state.manualLockScreenStandby)
+        assertFalse(originalStandby.root.keepScreenOn)
+        assertFalse(originalStandby.isPreventScreenOffWakeLockHeldForTest)
+        assertSame("息屏瞬间不得立即销毁 overlay，以保留无缝衔接", originalStandby, state.standbyOverlay)
+
+        // 进入 fullAod = true，应复用同一个 StandbyOverlay 实例且不重播入场动画。
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+        assertSame("进入 fullAod 后应无缝复用原 StandbyOverlay", originalStandby, state.standbyOverlay)
+        assertFalse("复用时不得重播待布局入场动画", originalStandby.isEnterPendingLayoutForTest)
+        assertFalse(originalStandby.isExiting)
+
+        NotificationMediaAodLyricHooker.releaseAll()
+
+        // 若系统未开启全屏息屏（600ms 后仍 fullAod=false && !interactive），延迟收口必须清理覆盖层。
+        val (_, stateNoFullAod, pairNoFullAod) = setupManualStandbyHarness(preventScreenOff = false)
+        assertTrue(pairNoFullAod.first.performClick())
+        assertNotNull(stateNoFullAod.standbyOverlay)
+        shadowOf(activity.getSystemService(PowerManager::class.java)).setIsInteractive(false)
+        NotificationMediaAodLyricHooker.onScreenOffForStandby()
+        assertNotNull("600ms 宽限期内暂存等待 fullAod", stateNoFullAod.standbyOverlay)
+
+        idle(NotificationMediaAodLyricHooker.STANDBY_SCREEN_OFF_HANDOFF_GRACE_MS + 50L)
+        assertNull("超过 600ms 仍无 fullAod 应自动清理覆盖层", stateNoFullAod.standbyOverlay)
+    }
+
+    @Test
+    fun `manual standby ignores spurious header visibility and screen on dismissals, supports polling and notifications, and clears on unlock`() {
+        val (_, state, pair) = setupManualStandbyHarness(playing = true)
+        prefs.edit().putInt(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
+            RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+        ).commit()
+        assertTrue(pair.first.performClick())
+        val standby = state.standbyOverlay!!
+        layoutRoot1200()
+        idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 50L)
+
+        // 1. 头部恢复可见 / ACTION_SCREEN_ON / fullAod entering=false 不得误踢出手动亮屏 Standby。
+        NotificationMediaAodLyricHooker.handleMediaHeaderVisibilityChanged(View(activity), View.VISIBLE)
+        NotificationMediaAodLyricHooker.hideLockScreenOverlays()
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = false, fromDesktop = false)
+        assertTrue(state.manualLockScreenStandby)
+        assertSame(standby, state.standbyOverlay)
+        assertFalse(standby.isExiting)
+
+        // 2. 亮屏手动 Standby 期间位置轮询与通知提醒均保持就绪可用。
+        assertTrue(NotificationMediaAodLyricHooker.shouldPollPosition(state))
+        assertTrue(NotificationMediaAodLyricHooker.isAnyLockScreenAodActive(listOf(state)))
+        assertTrue(NotificationMediaAodLyricHooker.isStandbyNotificationReady())
+
+        // 3. 位置推进后触发 positionPollRunnable 应刷新手动 Standby 歌词。
+        LyriconDataBridge.updatePosition(7_000L)
+        NotificationMediaAodLyricHooker.positionPollRunnable.run()
+        idle(100L)
+
+        // 4. 直进解锁必须同步清零状态并硬撤除。
+        NotificationMediaAodLyricHooker.onDirectUnlockDetected("biometric_mode_1")
+        assertFalse(state.manualLockScreenStandby)
+        assertNull(state.standbyOverlay)
     }
 }
