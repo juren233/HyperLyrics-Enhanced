@@ -10,6 +10,7 @@ import android.os.SystemClock
 import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.BuildConfig
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.AppleMetadataFlowDiagnostics
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.contract.AppleDirectBridgeContract
@@ -40,6 +41,25 @@ internal fun LyriconSource.onDirectSongChanged(song: LyriconSong?) {
         appleMusicPackage = LyriconSource.APPLE_MUSIC_PACKAGE,
         builtInProviderPackage = LyriconSource.BUILT_IN_PROVIDER_PACKAGE,
     )
+    if (SystemUiLyricDiagnostics.enabled) {
+        SystemUiLyricDiagnostics.noteDirectSongReceived()
+        val trackRef = if (localSong == null) "none" else SystemUiLyricDiagnostics.resolveTrackRef(
+            packageName = LyriconSource.APPLE_MUSIC_PACKAGE,
+            title = localSong.name,
+            artist = localSong.artist,
+            songId = localSong.id,
+        )
+        SystemUiLyricDiagnostics.record(
+            stage = "source",
+            event = "direct_song_callback",
+            reason = if (acceptDirect) "accepted" else "dropped_central_authoritative",
+            playerPkg = LyriconSource.APPLE_MUSIC_PACKAGE,
+            trackRef = trackRef,
+            lines = localSong?.lyrics?.size ?: 0,
+            nonBlankLines = localSong?.lyrics?.count { !it.text.isNullOrBlank() } ?: 0,
+            durationMs = localSong?.duration,
+        )
+    }
     if (BuildConfig.DEBUG) AppleMetadataFlowDiagnostics.record("direct_received") {
         "accepted=$acceptDirect centralAvailable=$centralAppleSongAvailable " +
             "player=$activeCentralPlayerPackageName provider=$activeProviderPackageName " +

@@ -17,6 +17,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.juren233.hyperlyricsenhanced.BuildConfig
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.online.cache.OnlineLyricCacheSong
 import com.juren233.hyperlyricsenhanced.online.source.ttml.lookup
@@ -1197,9 +1198,49 @@ internal fun LyriconSource.reevaluateThirdPartyOnlineMatching(song: LocalSong) {
 internal fun LyriconSource.scheduleThirdPartyFallback(baseSong: LocalSong, delayMs: Long) {
     val playerPackage = activeCentralPlayerPackageName ?: return
     if (playerPackage != OnlineTranslationSourcePreferences.SALT_PACKAGE) return
-    if (baseSong.name.isNullOrBlank()) return
-    if (!isOnlineTranslationEnabledFor(playerPackage)) return
-    if (OnlineTranslationSourcePreferences.orderedSources(prefs).isEmpty()) return
+    val baseTrackRef = if (SystemUiLyricDiagnostics.enabled) {
+        SystemUiLyricDiagnostics.resolveTrackRef(
+            packageName = playerPackage,
+            title = baseSong.name,
+            artist = baseSong.artist,
+            songId = baseSong.id,
+        )
+    } else {
+        "none"
+    }
+    if (baseSong.name.isNullOrBlank()) {
+        SystemUiLyricDiagnostics.updateSaltFallbackState("skipped", "name_blank", baseTrackRef, baseSong.lyrics?.size ?: 0)
+        SystemUiLyricDiagnostics.record(
+            stage = "salt_fallback",
+            event = "salt_fallback_skipped",
+            reason = "name_blank",
+            playerPkg = playerPackage,
+            trackRef = baseTrackRef,
+        )
+        return
+    }
+    if (!isOnlineTranslationEnabledFor(playerPackage)) {
+        SystemUiLyricDiagnostics.updateSaltFallbackState("skipped", "online_disabled", baseTrackRef, baseSong.lyrics?.size ?: 0)
+        SystemUiLyricDiagnostics.record(
+            stage = "salt_fallback",
+            event = "salt_fallback_skipped",
+            reason = "online_disabled",
+            playerPkg = playerPackage,
+            trackRef = baseTrackRef,
+        )
+        return
+    }
+    if (OnlineTranslationSourcePreferences.orderedSources(prefs).isEmpty()) {
+        SystemUiLyricDiagnostics.updateSaltFallbackState("skipped", "no_sources", baseTrackRef, baseSong.lyrics?.size ?: 0)
+        SystemUiLyricDiagnostics.record(
+            stage = "salt_fallback",
+            event = "salt_fallback_skipped",
+            reason = "no_sources",
+            playerPkg = playerPackage,
+            trackRef = baseTrackRef,
+        )
+        return
+    }
     publication.cancelThirdPartyFallback()
     thirdPartyFallbackQuerySong = baseSong
     val generation = thirdPartyFallbackRequest.schedule(
@@ -1207,8 +1248,28 @@ internal fun LyriconSource.scheduleThirdPartyFallback(baseSong: LocalSong, delay
         query = {
             val application = app
             // 等待期间同一首歌若有新上报，以最新的为准（见 ThirdPartySongUpdatePolicy.refreshPendingFallbackQuery）。
-            val querySong = thirdPartyFallbackQuerySong?.takeIf { isSameTrack(it, baseSong) } ?: baseSong
+            val refreshed = thirdPartyFallbackQuerySong?.takeIf { isSameTrack(it, baseSong) }
+            val querySong = refreshed ?: baseSong
+            val queryTrackRef = if (SystemUiLyricDiagnostics.enabled) {
+                SystemUiLyricDiagnostics.resolveTrackRef(
+                    packageName = playerPackage,
+                    title = querySong.name,
+                    artist = querySong.artist,
+                    songId = querySong.id,
+                )
+            } else {
+                "none"
+            }
             if (application == null) {
+                SystemUiLyricDiagnostics.updateSaltFallbackState("failed", "application_unavailable", queryTrackRef, 0)
+                SystemUiLyricDiagnostics.record(
+                    stage = "salt_fallback",
+                    event = "salt_fallback_failed",
+                    reason = "application_unavailable",
+                    playerPkg = playerPackage,
+                    trackRef = queryTrackRef,
+                    durationMs = querySong.duration,
+                )
                 diagnostic(
                     "椒盐音乐在线兜底无法启动: reason=application_unavailable, " +
                         "title=${querySong.name}"
@@ -1216,6 +1277,20 @@ internal fun LyriconSource.scheduleThirdPartyFallback(baseSong: LocalSong, delay
                 null
             } else {
                 fallbackRequestMutex.withLock {
+                    SystemUiLyricDiagnostics.updateSaltFallbackState("running", "", queryTrackRef, 0)
+                    SystemUiLyricDiagnostics.record(
+                        stage = "salt_fallback",
+                        event = "salt_fallback_started",
+                        playerPkg = playerPackage,
+                        trackRef = queryTrackRef,
+                        durationMs = querySong.duration,
+                        extra = {
+                            mapOf(
+                                "preferOnline" to isSaltPreferOnlineEnabled().toString(),
+                                "refreshedQuery" to (refreshed != null && refreshed !== baseSong).toString(),
+                            )
+                        },
+                    )
                     diagnostic(
                         "椒盐音乐在线兜底开始: title=${querySong.name}, " +
                             "artist=${querySong.artist}, duration=${querySong.duration}, " +
@@ -1247,9 +1322,27 @@ internal fun LyriconSource.scheduleThirdPartyFallback(baseSong: LocalSong, delay
             applyThirdPartyFallbackResult(requestGeneration, baseSong, fallbackSong)
         },
         failed = { error ->
+            SystemUiLyricDiagnostics.updateSaltFallbackState("failed", error.javaClass.simpleName, baseTrackRef, 0)
+            SystemUiLyricDiagnostics.record(
+                stage = "salt_fallback",
+                event = "salt_fallback_failed",
+                reason = error.javaClass.simpleName,
+                playerPkg = playerPackage,
+                trackRef = baseTrackRef,
+            )
             debugError("椒盐音乐在线兜底失败: title=${baseSong.name}", error)
             LyricsAvailability.onThirdPartySettled()
         },
+    )
+    SystemUiLyricDiagnostics.updateSaltFallbackState("scheduled", "", baseTrackRef, baseSong.lyrics?.size ?: 0)
+    SystemUiLyricDiagnostics.record(
+        stage = "salt_fallback",
+        event = "salt_fallback_scheduled",
+        playerPkg = playerPackage,
+        trackRef = baseTrackRef,
+        lines = baseSong.lyrics?.size ?: 0,
+        durationMs = baseSong.duration,
+        extra = { mapOf("delayMs" to delayMs.toString(), "gen" to generation.toString()) },
     )
     diagnostic(
         "椒盐音乐在线兜底已调度: title=${baseSong.name}, delayMs=$delayMs, " +
@@ -1264,12 +1357,36 @@ private fun LyriconSource.applyThirdPartyFallbackResult(
 ) {
     val playerPackage = activeCentralPlayerPackageName
     val song = currentThirdPartySong
+    val baseTrackRef = if (SystemUiLyricDiagnostics.enabled) {
+        SystemUiLyricDiagnostics.resolveTrackRef(
+            packageName = playerPackage ?: OnlineTranslationSourcePreferences.SALT_PACKAGE,
+            title = baseSong.name,
+            artist = baseSong.artist,
+            songId = baseSong.id,
+        )
+    } else {
+        "none"
+    }
     val requestStillCurrent = generation == thirdPartyFallbackRequest.snapshot().generation &&
         playerPackage == OnlineTranslationSourcePreferences.SALT_PACKAGE &&
         isOnlineTranslationEnabledFor(playerPackage) &&
         song != null && isSameTrack(song, baseSong) &&
         (isSaltPreferOnlineEnabled() || song.lyrics.isNullOrEmpty())
     if (!requestStillCurrent) {
+        SystemUiLyricDiagnostics.updateSaltFallbackState("expired", "stale_generation", baseTrackRef, 0)
+        SystemUiLyricDiagnostics.record(
+            stage = "salt_fallback",
+            event = "salt_fallback_expired",
+            reason = "stale_generation",
+            playerPkg = playerPackage.orEmpty(),
+            trackRef = baseTrackRef,
+            extra = {
+                mapOf(
+                    "gen" to generation.toString(),
+                    "currentGen" to thirdPartyFallbackRequest.snapshot().generation.toString(),
+                )
+            },
+        )
         diagnostic(
             "椒盐音乐在线兜底结果已过期: title=${baseSong.name}, " +
                 "generation=$generation, currentGeneration=${thirdPartyFallbackRequest.snapshot().generation}"
@@ -1278,24 +1395,57 @@ private fun LyriconSource.applyThirdPartyFallbackResult(
     }
     if (fallbackSong == null) {
         publication.cancelThirdPartyFallback()
+        SystemUiLyricDiagnostics.updateSaltFallbackState("miss", "no_match", baseTrackRef, 0)
+        SystemUiLyricDiagnostics.record(
+            stage = "salt_fallback",
+            event = "salt_fallback_miss",
+            reason = "no_match",
+            playerPkg = playerPackage.orEmpty(),
+            trackRef = baseTrackRef,
+            extra = { mapOf("gen" to generation.toString()) },
+        )
         diagnostic("椒盐音乐在线兜底未命中: title=${baseSong.name}")
         // 本次在线兜底已结束且无结果：让「所有来源都没有歌词」的汇总重新判定。
         LyricsAvailability.onThirdPartySettled()
         return
     }
     publication.selectThirdPartyFallback()
+    val hitLines = fallbackSong.lyrics.orEmpty().size
+    val hitNonBlank = fallbackSong.lyrics.orEmpty().count { !it.text.isNullOrBlank() }
+    val hitTranslations = fallbackSong.lyrics.orEmpty().count {
+        OnlineTranslationContentPolicy.isMeaningful(it.translation)
+    }
+    SystemUiLyricDiagnostics.updateSaltFallbackState("hit", "matched", baseTrackRef, hitLines)
+    SystemUiLyricDiagnostics.record(
+        stage = "salt_fallback",
+        event = "salt_fallback_hit",
+        playerPkg = playerPackage.orEmpty(),
+        trackRef = baseTrackRef,
+        lines = hitLines,
+        nonBlankLines = hitNonBlank,
+        durationMs = fallbackSong.duration,
+        extra = { mapOf("gen" to generation.toString(), "translations" to hitTranslations.toString()) },
+    )
     HookLogger.i(
         LyriconSource.TAG,
         "椒盐音乐在线兜底命中: title=${baseSong.name}, " +
-            "lines=${fallbackSong.lyrics.orEmpty().size}, " +
-            "translations=${fallbackSong.lyrics.orEmpty().count {
-                OnlineTranslationContentPolicy.isMeaningful(it.translation)
-            }}"
+            "lines=$hitLines, " +
+            "translations=$hitTranslations"
     )
     publishThirdPartySong(fallbackSong, restorePosition = true)
 }
 
 internal fun LyriconSource.cancelThirdPartyFallback(reason: String) {
+    val hadActive = thirdPartyFallbackRequest.snapshot().pending || thirdPartyFallbackSongActive
+    if (hadActive) {
+        SystemUiLyricDiagnostics.updateSaltFallbackState("cancelled", reason)
+        SystemUiLyricDiagnostics.record(
+            stage = "salt_fallback",
+            event = "salt_fallback_cancelled",
+            reason = reason,
+            playerPkg = activeCentralPlayerPackageName.orEmpty(),
+        )
+    }
     if (thirdPartyFallbackRequest.snapshot().pending ||
         thirdPartyFallbackSongActive
     ) {

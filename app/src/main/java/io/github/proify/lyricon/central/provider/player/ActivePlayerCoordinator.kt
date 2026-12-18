@@ -11,6 +11,7 @@ import android.util.Log
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import io.github.proify.lyricon.central.ProviderFlowDiagnostics
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import io.github.proify.lyricon.central.Constants
 import io.github.proify.lyricon.central.provider.player.PlayerRecorder.LyricType.NONE
@@ -115,6 +116,13 @@ internal class ActivePlayerCoordinator(
         }
 
         if (shouldNotify) {
+            SystemUiLyricDiagnostics.updateCentralState(activeProviderPackage = "", activePlayerPackage = "")
+            SystemUiLyricDiagnostics.record(
+                stage = "central",
+                event = "provider_invalidated",
+                playerPkg = provider.playerPackageName,
+                providerPkg = provider.providerPackageName,
+            )
             broadcast {
                 it.onActiveProviderChanged(null)
                 it.onPlaybackStateChanged(false)
@@ -366,6 +374,63 @@ internal class ActivePlayerCoordinator(
                     "reportedPlaying=$reportedPlaying, effectivePlaying=$recorderPlaying, " +
                     "audioConflict=$audioConflict, audioSuppressed=$audioSuppressed, " +
                     "active=${resultingInfo?.playerPackageName}, listeners=${listeners.size}"
+            }
+        }
+        if (SystemUiLyricDiagnostics.enabled) {
+            if (isSwitched || resultingInfo != null) {
+                SystemUiLyricDiagnostics.updateCentralState(
+                    activeProviderPackage = resultingInfo?.providerPackageName.orEmpty(),
+                    activePlayerPackage = resultingInfo?.playerPackageName.orEmpty(),
+                )
+            }
+            if (diagnosticSong || isSwitched || transitionedFromSuppression || effectivePlaybackChanged ||
+                decision.startsWith("dropped_") || decision.startsWith("suppressed_")
+            ) {
+                val trackRef = recorder.song?.let { s ->
+                    SystemUiLyricDiagnostics.resolveTrackRef(
+                        packageName = recorderInfo.playerPackageName,
+                        title = s.name,
+                        artist = s.artist,
+                        songId = s.id,
+                    )
+                } ?: ""
+                val routeKind = when {
+                    diagnosticSong -> "song"
+                    isSwitched -> "switch"
+                    transitionedFromSuppression -> "unsuppress"
+                    audioSuppressed || decision.startsWith("dropped_") -> "suppressed_or_dropped"
+                    else -> "playback"
+                }
+                val shouldRecordRoute = diagnosticSong || isSwitched || transitionedFromSuppression ||
+                    effectivePlaybackChanged || SystemUiLyricDiagnostics.markChanged(
+                        "central_route/${recorderInfo.playerPackageName}",
+                        "$decision|$audioConflict|$audioConflictConfirmed|$audioSuppressed|${resultingInfo?.playerPackageName}",
+                    )
+                if (shouldRecordRoute) {
+                    SystemUiLyricDiagnostics.record(
+                        stage = "central",
+                        event = "central_route_$routeKind",
+                        reason = decision,
+                        playerPkg = recorderInfo.playerPackageName,
+                        providerPkg = recorderInfo.providerPackageName,
+                        trackRef = trackRef,
+                        lines = recorder.song?.lyrics?.size,
+                        durationMs = recorder.song?.duration,
+                        playing = recorderPlaying,
+                        extra = {
+                            mapOf(
+                                "switched" to isSwitched.toString(),
+                                "broadcast" to shouldBroadcastOriginal.toString(),
+                                "reportedPlaying" to reportedPlaying.toString(),
+                                "audioConflict" to audioConflict.toString(),
+                                "audioConfirmed" to audioConflictConfirmed.toString(),
+                                "audioSuppressed" to audioSuppressed.toString(),
+                                "unsuppressed" to transitionedFromSuppression.toString(),
+                                "activePlayer" to (resultingInfo?.playerPackageName ?: "none"),
+                            )
+                        },
+                    )
+                }
             }
         }
         diagnosticPosition?.let { position ->

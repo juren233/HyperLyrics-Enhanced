@@ -6,6 +6,7 @@
 
 package io.github.proify.lyricon.central.registration
 
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.reload.ModuleGeneration
 import android.content.Intent
 import android.util.Log
@@ -47,6 +48,7 @@ internal class RegistrationHandler(
 
             if (info?.providerPackageName.isNullOrBlank() || info.playerPackageName.isBlank()) {
                 LyricRuntimeDiagnostics.record("central_provider_rejected") { "reason=invalid_info" }
+                SystemUiLyricDiagnostics.record("central", "provider_rejected", reason = "invalid_info")
                 Log.e(TAG, "Provider info is invalid: $info")
                 return
             }
@@ -60,10 +62,23 @@ internal class RegistrationHandler(
             ProviderFlowDiagnostics.log("registration_callback_returned", info) {
                 connection.diagnosticState()
             }
+            SystemUiLyricDiagnostics.record(
+                stage = "central",
+                event = "provider_registered",
+                playerPkg = info.playerPackageName,
+                providerPkg = info.providerPackageName,
+            )
         } catch (e: Exception) {
             ProviderFlowDiagnostics.log("registration_failed", connection?.providerInfo) {
                 "connection=${ProviderFlowDiagnostics.id(connection)}, error=${e.javaClass.name}"
             }
+            SystemUiLyricDiagnostics.record(
+                stage = "central",
+                event = "provider_registration_failed",
+                reason = e.javaClass.simpleName,
+                playerPkg = connection?.providerInfo?.playerPackageName.orEmpty(),
+                providerPkg = connection?.providerInfo?.providerPackageName.orEmpty(),
+            )
             Log.e(TAG, "Provider registration failed", e)
             connection?.let { providers.unregister(it) }
         }
@@ -80,6 +95,7 @@ internal class RegistrationHandler(
 
             if (info?.packageName.isNullOrBlank() || info.processName.isBlank()) {
                 LyricRuntimeDiagnostics.record("central_subscriber_rejected") { "reason=invalid_info" }
+                SystemUiLyricDiagnostics.record("central", "subscriber_rejected", reason = "invalid_info")
                 Log.e(TAG, "Subscriber info is invalid: $info")
                 return
             }
@@ -93,8 +109,14 @@ internal class RegistrationHandler(
             LyricRuntimeDiagnostics.record("central_subscriber_callback_returned") {
                 "package=${info.packageName} process=${info.processName}"
             }
+            SystemUiLyricDiagnostics.record(
+                stage = "central",
+                event = "subscriber_registered",
+                playerPkg = info.packageName,
+            )
         } catch (e: Exception) {
             LyricRuntimeDiagnostics.record("central_subscriber_failed") { "error=${e.javaClass.name}" }
+            SystemUiLyricDiagnostics.record("central", "subscriber_registration_failed", reason = e.javaClass.simpleName)
             Log.e(TAG, "Subscriber registration failed", e)
             connection?.let { subscribers.unregister(it) }
         }

@@ -22,6 +22,7 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyC
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNativeBlurRange
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNotificationMode
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNotificationWhitelist
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyOrientationMode
 
 /** 锁屏 AOD 与自定义 AOD 两页各自的存储键与默认字号；歌曲信息五项只有自定义 AOD 有。 */
 internal data class AodSettingsSpec(
@@ -59,6 +60,7 @@ internal data class AodSettingsSpec(
     val standbyClockModeKey: String? = null,
     val standbyClockShowSecondsKey: String? = null,
     val standbyClockExtraFlagsKey: String? = null,
+    val standbyOrientationKey: String? = null,
     val standbyAnimatedCoverKey: String? = null,
     val standbyLockScreenCoverTapKey: String? = null,
     val standbyPreventScreenOffKey: String? = null,
@@ -113,6 +115,8 @@ internal data class AodSettingsSpec(
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
             standbyClockExtraFlagsKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
+            standbyOrientationKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION,
             standbyAnimatedCoverKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
             standbyLockScreenCoverTapKey =
@@ -330,6 +334,11 @@ internal class AodSettingsState(
             ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS
     )
         private set
+    var standbyOrientationMode by mutableIntStateOf(
+        spec.standbyOrientationKey?.let { prefs.readStandbyOrientationMode(it) }
+            ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION
+    )
+        private set
     var standbyAnimatedCoverMode by mutableIntStateOf(
         spec.standbyAnimatedCoverKey?.let { prefs.readStandbyAnimatedCoverMode(it) }
             ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
@@ -515,6 +524,12 @@ internal class AodSettingsState(
         val updated = StandbyClockPolicy.toggleExtraFlag(standbyClockExtraFlags, flag)
         standbyClockExtraFlags = updated
         save(key, updated)
+    }
+    fun updateStandbyOrientationMode(value: Int) {
+        val key = spec.standbyOrientationKey ?: return
+        val sanitized = StandbyAodPolicy.sanitizeOrientationMode(value)
+        standbyOrientationMode = sanitized
+        save(key, sanitized)
     }
     fun updateStandbyAnimatedCoverMode(value: Int) {
         val key = spec.standbyAnimatedCoverKey ?: return

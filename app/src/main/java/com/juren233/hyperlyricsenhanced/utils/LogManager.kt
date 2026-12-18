@@ -197,6 +197,20 @@ object LogManager : HyperLogger {
         return readXposedLogs(context)
     }
 
+    suspend fun exportSystemUiDiagnostics(
+        context: Context,
+        writer: Writer,
+    ): Boolean = withContext(ModuleDispatchers.IO) {
+        if (!BuildConfig.DEBUG || !SystemUiDiagnosticsExportClient.enabled) return@withContext false
+        val lines = runCatching {
+            SystemUiDiagnosticsExportClient.pullSectionLines(context)
+        }.getOrElse { error ->
+            listOf("SystemUI 诊断拉取失败: reason=${error.javaClass.simpleName}:${error.message.orEmpty()}")
+        }
+        lines.forEach(writer::appendLine)
+        true
+    }
+
     suspend fun exportLogs(
         context: Context,
         isAppLog: Boolean,
@@ -226,8 +240,8 @@ object LogManager : HyperLogger {
             arrayOf("su", "-c", buildXposedSourceCommand(source.files))
         )
         try {
-            val exportedEntries = BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
-                LogExportStream.copyXposedLogs(
+            val exportResult = BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                LogExportStream.copyXposedLogsWithStats(
                     reader = reader,
                     selectedLevel = selectedLevel,
                     cacheDir = context.cacheDir,
@@ -238,7 +252,15 @@ object LogManager : HyperLogger {
             if (exitCode != 0) {
                 throw IllegalStateException("LSPosed log process exited with code $exitCode")
             }
-            return exportedEntries
+            if (exportResult.exportedEntries == 0) {
+                writer.appendLine(
+                    LogExportStream.formatZeroMatchStats(
+                        stats = exportResult.stats,
+                        filesScanned = source.files.size,
+                    )
+                )
+            }
+            return exportResult.exportedEntries
         } catch (e: Exception) {
             if (process.isAlive) {
                 process.destroyForcibly()

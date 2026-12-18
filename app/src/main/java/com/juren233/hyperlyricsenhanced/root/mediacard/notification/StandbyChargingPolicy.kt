@@ -364,10 +364,11 @@ internal object StandbyChargingPolicy {
         val safeW = canvasWidthPx.coerceAtLeast(1).toFloat()
         val safeH = canvasHeightPx.coerceAtLeast(1).toFloat()
         val safeDensity = density.coerceAtLeast(0.01f)
-        val heightScale = (safeH / (StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP * safeDensity))
+        val shortSidePx = minOf(safeW, safeH)
+        val heightScale = (shortSidePx / (StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP * safeDensity))
             .coerceIn(0.72f, 1.35f)
 
-        val ringDiameter = (safeH * RING_DIAMETER_HEIGHT_FRACTION)
+        val ringDiameter = (shortSidePx * RING_DIAMETER_HEIGHT_FRACTION)
             .coerceAtMost(safeW * RING_DIAMETER_MAX_WIDTH_FRACTION)
             .coerceAtLeast(64f * safeDensity)
         val backdropDiameter = ringDiameter * RING_BACKDROP_DIAMETER_FRACTION

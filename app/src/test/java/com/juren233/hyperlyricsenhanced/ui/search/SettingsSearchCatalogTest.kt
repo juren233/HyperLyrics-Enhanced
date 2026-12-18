@@ -467,5 +467,19 @@ class SettingsSearchCatalogTest {
                     it.entry.title == R.string.title_aod_standby_lock_screen_cover_tap
             },
         )
+        assertTrue(
+            SettingsSearchIndex.search(zhItems, "Standby方向")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            SettingsSearchIndex.search(enItems, "Standby Orientation")
+                .any { it.entry.page == SettingsPage.LockScreenAod && it.entry.tab == 0 },
+        )
+        assertTrue(
+            zhItems.none {
+                it.entry.page == SettingsPage.ClassicAod &&
+                    it.entry.title == R.string.title_aod_standby_orientation
+            },
+        )
     }
 }

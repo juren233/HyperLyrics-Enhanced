@@ -865,6 +865,10 @@
     <string name="option_aod_standby_clock_extra_month_day">Date</string>
     <string name="option_aod_standby_clock_extra_lunar">Lunar Date</string>
     <string name="option_aod_standby_clock_extra_weekday">Weekday</string>
+    <string name="title_aod_standby_orientation">Standby Orientation</string>
+    <string name="option_aod_standby_orientation_auto">Auto</string>
+    <string name="option_aod_standby_orientation_portrait">Portrait</string>
+    <string name="option_aod_standby_orientation_landscape">Landscape</string>
     <string name="title_aod_standby_animated_cover">Animated Cover</string>
     <string name="summary_aod_standby_animated_cover">Currently supports Apple Music only</string>
     <string name="option_aod_standby_animated_cover_off">Off</string>
@@ -1139,6 +1143,7 @@
     <string name="format_export_music_app_version">Music App Version: %1$s</string>
     <string name="format_export_music_app_install_source">Install Source: %1$s</string>
     <string name="export_settings_title">Module Settings</string>
+    <string name="export_systemui_diagnostics_title">SystemUI Diagnostics</string>
     <string name="export_settings_note">Settings not listed use their default values</string>
     <string name="export_setting_secret_set">Set (hidden)</string>
     <string name="export_setting_secret_empty">Empty</string>

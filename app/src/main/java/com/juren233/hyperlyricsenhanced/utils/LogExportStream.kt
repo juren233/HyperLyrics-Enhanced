@@ -8,6 +8,21 @@ import java.util.regex.Pattern
 
 internal const val LOG_EXPORT_LEVEL_DEBUG = "DEBUG"
 
+internal data class XposedExportStats(
+    val totalLines: Int,
+    val totalBlocks: Int,
+    val unparsedLeadingLines: Int,
+    val excludedVerboseBlocks: Int,
+    val excludedLevelBlocks: Int,
+    val unmatchedModuleBlocks: Int,
+    val matchedBlocks: Int,
+)
+
+internal data class XposedExportResult(
+    val exportedEntries: Int,
+    val stats: XposedExportStats,
+)
+
 internal object LogExportStream {
     private const val MAX_PREFIX_MEMORY_CHARS = 128 * 1024
     private const val MODULE_IDENTIFIER = "hyperlyricsenhanced"
@@ -40,17 +55,32 @@ internal object LogExportStream {
         selectedLevel: String,
         cacheDir: File,
         writer: Writer
-    ): Int {
+    ): Int = copyXposedLogsWithStats(reader, selectedLevel, cacheDir, writer).exportedEntries
+
+    fun copyXposedLogsWithStats(
+        reader: BufferedReader,
+        selectedLevel: String,
+        cacheDir: File,
+        writer: Writer,
+    ): XposedExportResult {
         var pendingBlock: PendingBlock? = null
         var blockStarted = false
         var blockEligible = false
         var writingMatchedBlock = false
         var exportedEntries = 0
+        var totalLines = 0
+        var totalBlocks = 0
+        var unparsedLeadingLines = 0
+        var excludedVerboseBlocks = 0
+        var excludedLevelBlocks = 0
+        var unmatchedModuleBlocks = 0
 
         fun finishBlock() {
             if (writingMatchedBlock) {
                 writer.appendLine()
                 exportedEntries++
+            } else if (blockEligible) {
+                unmatchedModuleBlocks++
             }
             pendingBlock?.discard()
             pendingBlock = null
@@ -61,10 +91,23 @@ internal object LogExportStream {
 
         fun startBlock(firstLine: String) {
             blockStarted = true
+            totalBlocks++
             val levelMatcher = xposedLevelRegex.matcher(firstLine)
             val level = if (levelMatcher.find()) levelMatcher.group(1) ?: "I" else "I"
-            blockEligible = level != "V" && includesLevel(selectedLevel, level)
-            if (blockEligible) pendingBlock = PendingBlock(cacheDir)
+            when {
+                level == "V" -> {
+                    blockEligible = false
+                    excludedVerboseBlocks++
+                }
+                !includesLevel(selectedLevel, level) -> {
+                    blockEligible = false
+                    excludedLevelBlocks++
+                }
+                else -> {
+                    blockEligible = true
+                    pendingBlock = PendingBlock(cacheDir)
+                }
+            }
         }
 
         fun consumeLine(line: String) {
@@ -84,15 +127,43 @@ internal object LogExportStream {
 
         try {
             reader.lineSequence().forEach { line ->
-                if (xposedTimeRegex.matcher(line).find() && blockStarted) finishBlock()
-                if (!blockStarted) startBlock(line)
+                totalLines++
+                val isHeader = xposedTimeRegex.matcher(line).find()
+                if (isHeader && blockStarted) finishBlock()
+                if (!blockStarted) {
+                    if (!isHeader) unparsedLeadingLines++
+                    startBlock(line)
+                }
                 consumeLine(line)
             }
             if (blockStarted) finishBlock()
         } finally {
             pendingBlock?.discard()
         }
-        return exportedEntries
+        return XposedExportResult(
+            exportedEntries = exportedEntries,
+            stats = XposedExportStats(
+                totalLines = totalLines,
+                totalBlocks = totalBlocks,
+                unparsedLeadingLines = unparsedLeadingLines,
+                excludedVerboseBlocks = excludedVerboseBlocks,
+                excludedLevelBlocks = excludedLevelBlocks,
+                unmatchedModuleBlocks = unmatchedModuleBlocks,
+                matchedBlocks = exportedEntries,
+            ),
+        )
+    }
+
+    fun formatZeroMatchStats(stats: XposedExportStats, filesScanned: Int? = null): String = buildString {
+        append("[ModuleLogFilterStats] ")
+        filesScanned?.let { append("filesScanned=").append(it).append(", ") }
+        append("totalLines=").append(stats.totalLines)
+        append(", totalBlocks=").append(stats.totalBlocks)
+        append(", unparsedLeadingLines=").append(stats.unparsedLeadingLines)
+        append(", excludedVerbose=").append(stats.excludedVerboseBlocks)
+        append(", excludedLevel=").append(stats.excludedLevelBlocks)
+        append(", unmatchedModule=").append(stats.unmatchedModuleBlocks)
+        append(", matched=").append(stats.matchedBlocks)
     }
 
     private fun includesLevel(selectedLevel: String, entryLevel: String): Boolean =

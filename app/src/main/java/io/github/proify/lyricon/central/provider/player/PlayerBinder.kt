@@ -15,6 +15,7 @@ import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.media.NextTrackMetadataCache
 import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import io.github.proify.lyricon.central.inflate
 import io.github.proify.lyricon.central.ProviderFlowDiagnostics
@@ -138,10 +139,20 @@ internal class PlayerBinder(
 
     @OptIn(ExperimentalSerializationApi::class)
     override fun setSong(bytes: ByteArray?) {
+        val rxSeq = if (SystemUiLyricDiagnostics.enabled) SystemUiLyricDiagnostics.nextSetSongSequence() else 0L
         ProviderFlowDiagnostics.log("player_song_input", providerInfo) {
             "playerBinder=${ProviderFlowDiagnostics.id(this)}, bytes=${bytes?.size}, closed=${closed.get()}"
         }
-        if (closed.get()) return
+        if (closed.get()) {
+            SystemUiLyricDiagnostics.record(
+                stage = "set_song",
+                event = "set_song_dropped_closed",
+                playerPkg = providerInfo.playerPackageName,
+                providerPkg = providerInfo.providerPackageName,
+                extra = { mapOf("rxSeq" to rxSeq.toString(), "bytes" to (bytes?.size ?: -1).toString()) },
+            )
+            return
+        }
         lastLyric = LYRIC_SONG
         lastSongBytes = bytes
 
@@ -158,6 +169,14 @@ internal class PlayerBinder(
                     ProviderFlowDiagnostics.log("player_song_decode_failed", providerInfo) {
                         "playerBinder=${ProviderFlowDiagnostics.id(this@PlayerBinder)}, error=${error.javaClass.name}"
                     }
+                    SystemUiLyricDiagnostics.record(
+                        stage = "set_song",
+                        event = "set_song_decode_failed",
+                        reason = error.javaClass.simpleName,
+                        playerPkg = providerInfo.playerPackageName,
+                        providerPkg = providerInfo.providerPackageName,
+                        extra = { mapOf("rxSeq" to rxSeq.toString(), "bytes" to bytes.size.toString()) },
+                    )
                 }.getOrNull()
             }
 
@@ -165,6 +184,43 @@ internal class PlayerBinder(
             ProviderFlowDiagnostics.log("player_song_decoded", providerInfo) {
                 "playerBinder=${ProviderFlowDiagnostics.id(this@PlayerBinder)}, closed=${closed.get()}, " +
                     "songId=${normalized?.id}, lyrics=${normalized?.lyrics?.size ?: 0}"
+            }
+            if (SystemUiLyricDiagnostics.enabled) {
+                val trackRef = SystemUiLyricDiagnostics.resolveTrackRef(
+                    packageName = providerInfo.playerPackageName,
+                    title = normalized?.name,
+                    artist = normalized?.artist,
+                    songId = normalized?.id,
+                )
+                val lineCount = normalized?.lyrics?.size ?: 0
+                val nonBlankCount = normalized?.lyrics?.count { !it.text.isNullOrBlank() } ?: 0
+                val durationMs = normalized?.duration ?: 0L
+                val (deltaLines, deltaDuration) = SystemUiLyricDiagnostics.noteSetSongReceived(
+                    trackRef = trackRef,
+                    lines = lineCount,
+                    durationMs = durationMs,
+                )
+                val hasTranslation = normalized?.lyrics?.any { !it.translation.isNullOrBlank() } == true
+                SystemUiLyricDiagnostics.record(
+                    stage = "set_song",
+                    event = "set_song_decoded",
+                    reason = if (closed.get()) "closed_during_decode" else "decoded",
+                    playerPkg = providerInfo.playerPackageName,
+                    providerPkg = providerInfo.providerPackageName,
+                    trackRef = trackRef,
+                    lines = lineCount,
+                    nonBlankLines = nonBlankCount,
+                    durationMs = durationMs,
+                    extra = {
+                        buildMap {
+                            put("rxSeq", rxSeq.toString())
+                            put("bytes", (bytes?.size ?: -1).toString())
+                            put("hasTrans", hasTranslation.toString())
+                            deltaLines?.let { put("deltaLines", it.toString()) }
+                            deltaDuration?.let { put("deltaDurMs", it.toString()) }
+                        }
+                    },
+                )
             }
             recorder.song = normalized
             playerEvents.safeNotify { onSongChanged(recorder, normalized) }
@@ -198,6 +254,14 @@ internal class PlayerBinder(
 
         if (recorder.isPlaying != isPlaying) {
             recorder.isPlaying = isPlaying
+            SystemUiLyricDiagnostics.record(
+                stage = "central",
+                event = "player_playback_state",
+                reason = "legacy_boolean",
+                playerPkg = providerInfo.playerPackageName,
+                providerPkg = providerInfo.providerPackageName,
+                playing = isPlaying,
+            )
             playerEvents.safeNotify { onPlaybackStateChanged(recorder, isPlaying) }
         }
 
@@ -252,6 +316,14 @@ internal class PlayerBinder(
 
         if (recorder.isPlaying != isPlaying) {
             recorder.isPlaying = isPlaying
+            SystemUiLyricDiagnostics.record(
+                stage = "central",
+                event = "player_playback_state",
+                reason = "state2_${state.state}",
+                playerPkg = providerInfo.playerPackageName,
+                providerPkg = providerInfo.providerPackageName,
+                playing = isPlaying,
+            )
             playerEvents.safeNotify { onPlaybackStateChanged(recorder, isPlaying) }
         }
 

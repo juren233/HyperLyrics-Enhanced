@@ -445,6 +445,8 @@ internal class StandbyChargingLayer(context: Context) : FrameLayout(context) {
         visibility = if (frame.active) View.VISIBLE else View.GONE
     }
 
+    internal var resolveCanvasGeometry: ((Int, Int) -> StandbyCanvasGeometry)? = null
+
     fun resetAndHide() {
         lastFrame = StandbyChargingFrame.INACTIVE
         chargingCanvas.clearContent()
@@ -454,7 +456,8 @@ internal class StandbyChargingLayer(context: Context) : FrameLayout(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         val h = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(w, h)
+        val geometry = resolveCanvasGeometry?.invoke(w, h)
+            ?: StandbyAodPolicy.resolveCanvasGeometry(w, h)
         chargingCanvas.measure(
             MeasureSpec.makeMeasureSpec(max(geometry.canvasWidth, 1), MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(max(geometry.canvasHeight, 1), MeasureSpec.EXACTLY),
@@ -465,7 +468,8 @@ internal class StandbyChargingLayer(context: Context) : FrameLayout(context) {
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val w = (right - left).coerceAtLeast(1)
         val h = (bottom - top).coerceAtLeast(1)
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(w, h)
+        val geometry = resolveCanvasGeometry?.invoke(w, h)
+            ?: StandbyAodPolicy.resolveCanvasGeometry(w, h)
         val ox = geometry.offsetX.roundToInt()
         val oy = geometry.offsetY.roundToInt()
         chargingCanvas.layout(

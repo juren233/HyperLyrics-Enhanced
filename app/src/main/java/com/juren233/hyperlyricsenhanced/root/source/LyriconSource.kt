@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.juren233.hyperlyricsenhanced.BuildConfig
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.AppleMetadataFlowDiagnostics
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleOriginalMetadataPolicy
@@ -366,6 +367,18 @@ class LyriconSource : LyricSource {
         val sameContent = sameTrack && previousSong == song
         val preferOnline = isSaltPreferOnlineEnabled()
         val request = thirdPartyFallbackRequest.snapshot()
+        val trackRef = if (SystemUiLyricDiagnostics.enabled && song != null) {
+            SystemUiLyricDiagnostics.resolveTrackRef(
+                packageName = activeCentralPlayerPackageName,
+                title = song.name,
+                artist = song.artist,
+                songId = song.id,
+            )
+        } else {
+            "none"
+        }
+        val incomingLines = song?.lyrics?.size ?: 0
+        val incomingNonBlank = song?.lyrics?.count { !it.text.isNullOrBlank() } ?: 0
         if (ThirdPartySongUpdatePolicy.preserveOnline(
                 sameTrack = sameTrack,
                 sameContent = sameContent,
@@ -387,9 +400,29 @@ class LyriconSource : LyricSource {
                 )
             ) {
                 thirdPartyFallbackQuerySong = song
+                SystemUiLyricDiagnostics.record(
+                    stage = "source",
+                    event = "same_track_overwrite",
+                    reason = "refresh_pending_fallback_query",
+                    playerPkg = activeCentralPlayerPackageName.orEmpty(),
+                    trackRef = trackRef,
+                    lines = incomingLines,
+                    nonBlankLines = incomingNonBlank,
+                    durationMs = song.duration,
+                )
                 debug("更新等待中的椒盐在线兜底查询数据: title=${song.name}, duration=${song.duration}")
                 return
             }
+            SystemUiLyricDiagnostics.record(
+                stage = "source",
+                event = "same_track_overwrite",
+                reason = "preserve_online_ignored",
+                playerPkg = activeCentralPlayerPackageName.orEmpty(),
+                trackRef = trackRef,
+                lines = incomingLines,
+                nonBlankLines = incomingNonBlank,
+                durationMs = song?.duration,
+            )
             debug("忽略同一首歌的三方回调（保留在线结果）: title=${song?.name}")
             return
         }
@@ -400,10 +433,34 @@ class LyriconSource : LyricSource {
             reason = "third_party_song_updated",
         )
         publication.acceptThirdPartyInput(song)
+        SystemUiLyricDiagnostics.record(
+            stage = "source",
+            event = "third_party_song_accepted",
+            reason = if (sameTrack) "same_track_replace" else "new_or_cleared_track",
+            playerPkg = activeCentralPlayerPackageName.orEmpty(),
+            trackRef = trackRef,
+            lines = incomingLines,
+            nonBlankLines = incomingNonBlank,
+            durationMs = song?.duration,
+            extra = { mapOf("preferOnline" to preferOnline.toString(), "sameTrack" to sameTrack.toString()) },
+        )
         publishThirdPartySong(song, restorePosition = sameTrack, origin = LyricPublicationOrigin.NATIVE)
         if (song == null) return
         val playerPackage = activeCentralPlayerPackageName
-        if (!isOnlineTranslationEnabledFor(playerPackage)) return
+        if (!isOnlineTranslationEnabledFor(playerPackage)) {
+            if (playerPackage == OnlineTranslationSourcePreferences.SALT_PACKAGE) {
+                SystemUiLyricDiagnostics.updateSaltFallbackState("skipped", "online_disabled", trackRef, incomingLines)
+                SystemUiLyricDiagnostics.record(
+                    stage = "salt_fallback",
+                    event = "salt_fallback_skipped",
+                    reason = "online_disabled",
+                    playerPkg = playerPackage,
+                    trackRef = trackRef,
+                    lines = incomingLines,
+                )
+            }
+            return
+        }
         if (playerPackage == OnlineTranslationSourcePreferences.SALT_PACKAGE &&
             (preferOnline || song.lyrics.isNullOrEmpty())
         ) {
@@ -414,8 +471,21 @@ class LyriconSource : LyricSource {
                 baseSong = song,
                 delayMs = if (graceNeeded) SALT_LOCAL_LYRICS_GRACE_MS else 0L,
             )
-        } else if (needsOnlineEnrichment(song)) {
-            scheduleOnlineTranslation(song)
+        } else {
+            if (playerPackage == OnlineTranslationSourcePreferences.SALT_PACKAGE) {
+                SystemUiLyricDiagnostics.updateSaltFallbackState("skipped", "has_lyrics_not_prefer_online", trackRef, incomingLines)
+                SystemUiLyricDiagnostics.record(
+                    stage = "salt_fallback",
+                    event = "salt_fallback_skipped",
+                    reason = "has_lyrics_not_prefer_online",
+                    playerPkg = playerPackage,
+                    trackRef = trackRef,
+                    lines = incomingLines,
+                )
+            }
+            if (needsOnlineEnrichment(song)) {
+                scheduleOnlineTranslation(song)
+            }
         }
     }
 
@@ -778,6 +848,8 @@ internal val connectionListener = object : ConnectionListener {
             event = "connected",
             details = "subscriber=${MediaCardDiagnosticLogger.identity(subscriber)}",
         )
+        SystemUiLyricDiagnostics.updateCentralState(subscriberConnected = true)
+        SystemUiLyricDiagnostics.record("central", "subscriber_connected")
         HookLogger.i(TAG, "订阅连接已建立")
         diagnostic("stage=subscriber_connected")
         mainHandler.post {
@@ -793,6 +865,8 @@ internal val connectionListener = object : ConnectionListener {
             event = "reconnected",
             details = "subscriber=${MediaCardDiagnosticLogger.identity(subscriber)}",
         )
+        SystemUiLyricDiagnostics.updateCentralState(subscriberConnected = true)
+        SystemUiLyricDiagnostics.record("central", "subscriber_reconnected")
         HookLogger.i(TAG, "订阅连接已恢复")
         diagnostic("stage=subscriber_reconnected")
         mainHandler.post {
@@ -807,6 +881,12 @@ internal val connectionListener = object : ConnectionListener {
             stage = "subscriber",
             event = "disconnected",
             details = "subscriber=${MediaCardDiagnosticLogger.identity(subscriber)},activePlayer=${MediaCardDiagnosticLogger.sanitize(activeCentralPlayerPackageName)}",
+        )
+        SystemUiLyricDiagnostics.updateCentralState(subscriberConnected = false, activeProviderPackage = "", activePlayerPackage = "")
+        SystemUiLyricDiagnostics.record(
+            stage = "central",
+            event = "subscriber_disconnected",
+            playerPkg = activeCentralPlayerPackageName.orEmpty(),
         )
         centralAppleProviderActive = false
         centralAppleSongAvailable = false
@@ -823,6 +903,8 @@ internal val connectionListener = object : ConnectionListener {
             event = "connect_timeout",
             details = "subscriber=${MediaCardDiagnosticLogger.identity(subscriber)}",
         )
+        SystemUiLyricDiagnostics.updateCentralState(subscriberConnected = false, activeProviderPackage = "", activePlayerPackage = "")
+        SystemUiLyricDiagnostics.record("central", "subscriber_connect_timeout")
         centralAppleProviderActive = false
         centralAppleSongAvailable = false
         activeCentralPlayerPackageName = null
@@ -863,6 +945,16 @@ private fun createActivePlayerListener(generation: Long): ActivePlayerListener =
         )
         activeCentralPlayerPackageName = playerPackageName
         centralAppleSongAvailable = false
+        SystemUiLyricDiagnostics.updateCentralState(
+            activeProviderPackage = providerInfo?.providerPackageName.orEmpty(),
+            activePlayerPackage = playerPackageName.orEmpty(),
+        )
+        SystemUiLyricDiagnostics.record(
+            stage = "central",
+            event = "central_active_provider",
+            playerPkg = playerPackageName.orEmpty(),
+            providerPkg = providerInfo?.providerPackageName.orEmpty(),
+        )
         evaluateActiveMediaSessionGate()
         if (playerPackageName == null && currentAppleSong != null) {
             centralAppleProviderActive = false
@@ -947,7 +1039,34 @@ private fun createActivePlayerListener(generation: Long): ActivePlayerListener =
                 "activePlayer=$activeCentralPlayerPackageName, " +
                 "centralAppleProviderActive=$centralAppleProviderActive",
         )
-        if (isCentralPlayerBlockedByMediaSession()) {
+        val blockedByGate = isCentralPlayerBlockedByMediaSession()
+        if (SystemUiLyricDiagnostics.enabled) {
+            val trackRef = if (localSong == null) "none" else SystemUiLyricDiagnostics.resolveTrackRef(
+                packageName = activeCentralPlayerPackageName,
+                title = localSong.name,
+                artist = localSong.artist,
+                songId = localSong.id,
+            )
+            val lines = localSong?.lyrics?.size ?: 0
+            val nonBlank = localSong?.lyrics?.count { !it.text.isNullOrBlank() } ?: 0
+            SystemUiLyricDiagnostics.record(
+                stage = "source",
+                event = "central_song_callback",
+                reason = when {
+                    blockedByGate -> "blocked_by_gate"
+                    centralAppleProviderActive -> "apple_central"
+                    activeCentralPlayerPackageName == null -> "no_active_player"
+                    else -> "third_party_central"
+                },
+                playerPkg = activeCentralPlayerPackageName.orEmpty(),
+                providerPkg = activeProviderPackageName.orEmpty(),
+                trackRef = trackRef,
+                lines = lines,
+                nonBlankLines = nonBlank,
+                durationMs = localSong?.duration,
+            )
+        }
+        if (blockedByGate) {
             if (BuildConfig.DEBUG) AppleMetadataFlowDiagnostics.record("central_dropped") {
                 "reason=no_active_media_session incoming=${AppleMetadataFlowDiagnostics.local(localSong)}"
             }

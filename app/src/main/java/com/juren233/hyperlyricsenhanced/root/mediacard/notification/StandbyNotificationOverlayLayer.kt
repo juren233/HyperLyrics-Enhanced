@@ -249,6 +249,8 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
             cutoutRight = cutoutInsets.right.toFloat(),
             density = density,
             hasSubtitle = hasSubtitle,
+            cutoutTop = cutoutInsets.top.toFloat(),
+            cutoutBottom = cutoutInsets.bottom.toFloat(),
         )
     }
 
@@ -524,8 +526,11 @@ internal class StandbyNotificationLayer(context: Context) : FrameLayout(context)
         notificationCanvas.bindPayload(payload, mainIcon, badgeIcon)
     }
 
+    internal var resolveCanvasGeometry: ((Int, Int) -> StandbyCanvasGeometry)? = null
+
     fun resolveLayoutMetrics(containerW: Int, containerH: Int): StandbyNotificationLayout {
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
+        val geometry = resolveCanvasGeometry?.invoke(containerW, containerH)
+            ?: StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
         return notificationCanvas.resolveLayoutMetrics(geometry.canvasWidth, geometry.canvasHeight)
     }
 
@@ -547,7 +552,8 @@ internal class StandbyNotificationLayer(context: Context) : FrameLayout(context)
             MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY),
         )
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
+        val geometry = resolveCanvasGeometry?.invoke(width, height)
+            ?: StandbyAodPolicy.resolveCanvasGeometry(width, height)
         notificationCanvas.measure(
             MeasureSpec.makeMeasureSpec(geometry.canvasWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(geometry.canvasHeight, MeasureSpec.EXACTLY),
@@ -560,7 +566,8 @@ internal class StandbyNotificationLayer(context: Context) : FrameLayout(context)
         val height = (bottom - top).coerceAtLeast(1)
         scrimView.layout(0, 0, width, height)
 
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
+        val geometry = resolveCanvasGeometry?.invoke(width, height)
+            ?: StandbyAodPolicy.resolveCanvasGeometry(width, height)
         val childLeft = (width - geometry.canvasWidth) / 2
         val childTop = (height - geometry.canvasHeight) / 2
         notificationCanvas.layout(

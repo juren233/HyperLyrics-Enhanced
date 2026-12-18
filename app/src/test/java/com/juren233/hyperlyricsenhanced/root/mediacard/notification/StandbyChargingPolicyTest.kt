@@ -445,4 +445,17 @@ class StandbyChargingPolicyTest {
         assertEquals(0.58f, handoffStart.scrimAlpha, 0.001f)
         assertEquals(0.935f, handoffStart.underlayScale, 0.001f)
     }
+
+    @Test
+    fun `portrait charging layout uses short side scale and remains centered without exceeding width`() {
+        val portraitLayout = StandbyChargingPolicy.resolveLayout(
+            canvasWidthPx = 1080,
+            canvasHeightPx = 2400,
+            density = 3f,
+        )
+        assertEquals(540f, portraitLayout.ringCenterX, 0.01f)
+        assertTrue(portraitLayout.ringCenterY in 950f..1250f)
+        assertTrue(portraitLayout.backdropDiameterPx < 1080f)
+        assertTrue(portraitLayout.ringDiameterPx in 300f..550f)
+    }
 }

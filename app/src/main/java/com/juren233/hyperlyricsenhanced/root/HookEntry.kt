@@ -70,6 +70,7 @@ import com.juren233.hyperlyricsenhanced.timeline.model.TrackIdentity
 import com.juren233.hyperlyricsenhanced.root.aitrans.AITranslator
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshotIpc
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.LyricRuntimeDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.IslandSystemFontWeight
 import com.juren233.hyperlyricsenhanced.root.utils.RuntimePerfDiagnostics
@@ -617,6 +618,17 @@ class HookEntry : XposedModule() {
             check(Looper.myLooper() == Looper.getMainLooper()) { "Runtime startup requires main thread" }
             check(!SystemUiHookLifetime.retired) { "Runtime generation is retired" }
             runtimeEpoch++
+            SystemUiLyricDiagnostics.setRuntimeEpoch(runtimeEpoch)
+            SystemUiLyricDiagnostics.updateIslandState(
+                enabled = SystemUiEnhancementGate.isEnabled(),
+                runtimeMode = SystemUiEnhancementGate.lyricRuntimeMode().name,
+                lyricMode = prefs.getInt(RootConstants.KEY_HOOK_LYRIC_MODE, RootConstants.DEFAULT_HOOK_LYRIC_MODE),
+            )
+            SystemUiLyricDiagnostics.record(
+                stage = "process",
+                event = "runtime_init_started",
+                extra = { mapOf("versionCode" to com.juren233.hyperlyricsenhanced.BuildConfig.VERSION_CODE.toString()) },
+            )
             runtimeApp = app
             ChineseUtils.setRuntimeContext(app)
             startupStage = "preferences"
@@ -657,7 +669,13 @@ class HookEntry : XposedModule() {
             }
             registerPreferenceBroadcastReceiver(app)
             optionalRuntime("online_lyric_cache_receiver") { registerOnlineLyricCacheReceiver(app) }
+            val receiverEpoch = runtimeEpoch
             optionalRuntime("now_playing_snapshot_receiver") { registerNowPlayingSnapshotReceiver(app) }
+            optionalRuntime("systemui_lyric_diagnostics_ipc") {
+                SystemUiLyricDiagnostics.registerIpc(app) {
+                    !SystemUiHookLifetime.retired && receiverEpoch == runtimeEpoch && runtimeReady
+                }
+            }
 
             optionalRuntime("preference_diagnostics") {
                 PreferenceDiagnostics.logSnapshot("systemui_remote_init", prefs) { message ->
@@ -937,6 +955,7 @@ class HookEntry : XposedModule() {
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_INTERLUDE_DOTS,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_LYRIC_SCROLL,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE,
+                    RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP,
                     RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF,
@@ -1161,6 +1180,11 @@ class HookEntry : XposedModule() {
         val app = runtimeApp ?: return
         val manager = sourceManager ?: return
         val mode = SystemUiEnhancementGate.lyricRuntimeMode()
+        SystemUiLyricDiagnostics.updateIslandState(
+            enabled = SystemUiEnhancementGate.isEnabled(),
+            runtimeMode = mode.name,
+            lyricMode = activeMode,
+        )
         LyricRuntimeDiagnostics.record("runtime_mode_applying") {
             "previous=$lyricRuntimeMode requested=$mode centralRequired=${mode.requiresCentral}"
         }
@@ -1208,6 +1232,22 @@ class HookEntry : XposedModule() {
     private fun updateFeatureRuntime() {
         val hyperIslandEnabled = SystemUiEnhancementGate.isEnabled()
         val lyricRuntimeEnabled = SystemUiEnhancementGate.isLyricRuntimeEnabled()
+        SystemUiLyricDiagnostics.updateIslandState(
+            enabled = hyperIslandEnabled,
+            runtimeMode = SystemUiEnhancementGate.lyricRuntimeMode().name,
+            lyricMode = activeMode,
+        )
+        SystemUiLyricDiagnostics.record(
+            stage = "island",
+            event = "feature_runtime_updated",
+            extra = {
+                mapOf(
+                    "hyperIslandEnabled" to hyperIslandEnabled.toString(),
+                    "lyricRuntimeEnabled" to lyricRuntimeEnabled.toString(),
+                    "lyricMode" to activeMode.toString(),
+                )
+            },
+        )
         updateLyricRuntimeConnections()
         if (!lyricRuntimeEnabled) {
             localTimelineDriver?.stopDriving()
@@ -1242,6 +1282,13 @@ class HookEntry : XposedModule() {
     private fun cleanupRuntime(forHotReload: Boolean = false) {
         runtimeReady = false
         runtimeEpoch++
+        SystemUiLyricDiagnostics.record(
+            stage = "process",
+            event = "runtime_cleanup",
+            reason = if (forHotReload) "hot_reload" else "cleanup",
+        )
+        SystemUiLyricDiagnostics.unregisterAndRelease(runtimeApp)
+        SystemUiLyricDiagnostics.setRuntimeEpoch(runtimeEpoch)
         // Invalidate queued preference work before releasing sources or their timeline owner.
         mainHandler.removeCallbacksAndMessages(null)
         pendingSystemMediaProviderRefresh = null
@@ -1443,6 +1490,7 @@ class HookEntry : XposedModule() {
                     key == RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS ||
                     key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE ||
                     key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST ||
+                    key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION ||
                     key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER ||
                     key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP ||
                     key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF ||

@@ -10,6 +10,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
 import com.juren233.hyperlyricsenhanced.BuildConfig
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 
 /**
@@ -149,6 +150,26 @@ internal class SystemActiveAudioPlaybackMonitor(context: Context) : ActiveAudioP
         val next = Diagnostic(playerPackageName, result, activePackages, reason)
         val now = android.os.SystemClock.elapsedRealtime()
         val previous = lastDiagnostic
+        if (SystemUiLyricDiagnostics.enabled && previous != next) {
+            SystemUiLyricDiagnostics.updateAudioState(
+                conflict = result,
+                reason = reason,
+                playerPkg = playerPackageName,
+                suppressed = if (result == false) false else null,
+            )
+            SystemUiLyricDiagnostics.record(
+                stage = "audio",
+                event = "audio_conflict_changed",
+                reason = reason,
+                playerPkg = playerPackageName.orEmpty(),
+                extra = {
+                    mapOf(
+                        "conflict" to result.toString(),
+                        "activePkgs" to activePackages.sorted().joinToString(","),
+                    )
+                },
+            )
+        }
         if (previous == next && now - lastDiagnosticAtMs < DIAGNOSTIC_INTERVAL_MS) return
         lastDiagnostic = next
         lastDiagnosticAtMs = now

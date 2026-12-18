@@ -511,6 +511,9 @@ internal object StandbyNotificationPolicy {
         }
     }
 
+    private const val PORTRAIT_STAGE_TWO_ICON_WIDTH_FRACTION = 0.20f
+    private const val PORTRAIT_STAGE_TWO_ICON_TEXT_GAP_DP = 16f
+
     fun resolveLayout(
         canvasWidth: Float,
         canvasHeight: Float,
@@ -518,45 +521,80 @@ internal object StandbyNotificationPolicy {
         cutoutRight: Float,
         density: Float,
         hasSubtitle: Boolean,
+        cutoutTop: Float = 0f,
+        cutoutBottom: Float = 0f,
     ): StandbyNotificationLayout {
         val safeW = canvasWidth.coerceAtLeast(1f)
         val safeH = canvasHeight.coerceAtLeast(1f)
         val safeDensity = density.coerceAtLeast(0.01f)
-        val heightDp = safeH / safeDensity
-        val heightScale = (heightDp / StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP).coerceIn(0.85f, 1.35f)
+        val isPortrait = safeH > safeW
+        val shortSidePx = minOf(safeW, safeH)
+        val shortSideDp = shortSidePx / safeDensity
+        val heightScale = (shortSideDp / StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP).coerceIn(0.85f, 1.35f)
         val standbyMetrics = StandbyAodPolicy.resolveLayoutMetrics(
             canvasWidth = safeW,
             canvasHeight = safeH,
             cutoutLeft = cutoutLeft,
             cutoutRight = cutoutRight,
             density = safeDensity,
+            fullHeightFraction = 0f,
+            coverAspectRatio = 1f,
+            cutoutTop = cutoutTop,
+            cutoutBottom = cutoutBottom,
         )
 
-        val stageOneIconSide = (safeH * STAGE_ONE_ICON_HEIGHT_FRACTION).coerceAtLeast(1f)
-        val stageTwoIconSide = (safeH * STAGE_TWO_ICON_HEIGHT_FRACTION).coerceAtLeast(1f)
+        val stageOneIconSide = (shortSidePx * STAGE_ONE_ICON_HEIGHT_FRACTION).coerceAtLeast(1f)
+        val stageTwoIconSide = if (isPortrait) {
+            (shortSidePx * PORTRAIT_STAGE_TWO_ICON_WIDTH_FRACTION).coerceAtLeast(1f)
+        } else {
+            (safeH * STAGE_TWO_ICON_HEIGHT_FRACTION).coerceAtLeast(1f)
+        }
         val iconToTextGap = 16f * heightScale * safeDensity
         val estimatedTitleHeight = 34f * heightScale * safeDensity
         val estimatedSubtitleHeight = if (hasSubtitle) 34f * heightScale * safeDensity else 0f
         val stackHeight = stageOneIconSide + iconToTextGap + estimatedTitleHeight + estimatedSubtitleHeight
-        val stackTop = ((safeH - stackHeight) / 2f).coerceAtLeast(12f * safeDensity)
+        val minTopClearance = if (isPortrait) {
+            max(12f * safeDensity, cutoutTop.coerceAtLeast(0f) + 12f * safeDensity)
+        } else {
+            12f * safeDensity
+        }
+        val stackTop = ((safeH - stackHeight) / 2f).coerceAtLeast(minTopClearance)
 
         val stageOneIconCenterX = safeW / 2f
         val stageOneIconCenterY = stackTop + stageOneIconSide / 2f
         val stageOneTextTop = stackTop + stageOneIconSide + iconToTextGap
-        val stageOneTextWidth = (standbyMetrics.rightPanelRight - standbyMetrics.coverLeft)
+        val stageOneLeftEdge = if (isPortrait) standbyMetrics.rightPanelLeft else standbyMetrics.coverLeft
+        val stageOneTextWidth = (standbyMetrics.rightPanelRight - stageOneLeftEdge)
             .coerceAtLeast(safeW * 0.5f)
 
-        val safeCutoutLeftZone = max(
-            cutoutLeft.coerceAtLeast(0f),
-            StandbyAodPolicy.DEFAULT_CAMERA_ZONE_DP * safeDensity,
-        )
-        val stageTwoIconLeft = safeCutoutLeftZone + STAGE_TWO_LEFT_EXTRA_DP * safeDensity
-        val stageTwoIconCenterX = stageTwoIconLeft + stageTwoIconSide / 2f
-        val stageTwoIconCenterY = safeH / 2f
-        val stageTwoTextLeft = stageTwoIconLeft + stageTwoIconSide +
-            STAGE_TWO_ICON_TEXT_GAP_DP * heightScale * safeDensity
-        val stageTwoTextWidth = (standbyMetrics.rightPanelRight - stageTwoTextLeft)
-            .coerceAtLeast(safeW * 0.25f)
+        val stageTwoIconLeft: Float
+        val stageTwoIconCenterX: Float
+        val stageTwoIconCenterY: Float
+        val stageTwoTextLeft: Float
+        val stageTwoTextWidth: Float
+        if (isPortrait) {
+            stageTwoIconLeft = standbyMetrics.rightPanelLeft
+            stageTwoIconCenterX = stageTwoIconLeft + stageTwoIconSide / 2f
+            stageTwoIconCenterY = (safeH / 2f).coerceAtLeast(
+                minTopClearance + stageTwoIconSide / 2f,
+            )
+            stageTwoTextLeft = stageTwoIconLeft + stageTwoIconSide +
+                PORTRAIT_STAGE_TWO_ICON_TEXT_GAP_DP * heightScale * safeDensity
+            stageTwoTextWidth = (standbyMetrics.rightPanelRight - stageTwoTextLeft)
+                .coerceAtLeast(safeW * 0.35f)
+        } else {
+            val safeCutoutLeftZone = max(
+                cutoutLeft.coerceAtLeast(0f),
+                StandbyAodPolicy.DEFAULT_CAMERA_ZONE_DP * safeDensity,
+            )
+            stageTwoIconLeft = safeCutoutLeftZone + STAGE_TWO_LEFT_EXTRA_DP * safeDensity
+            stageTwoIconCenterX = stageTwoIconLeft + stageTwoIconSide / 2f
+            stageTwoIconCenterY = safeH / 2f
+            stageTwoTextLeft = stageTwoIconLeft + stageTwoIconSide +
+                STAGE_TWO_ICON_TEXT_GAP_DP * heightScale * safeDensity
+            stageTwoTextWidth = (standbyMetrics.rightPanelRight - stageTwoTextLeft)
+                .coerceAtLeast(safeW * 0.25f)
+        }
 
         return StandbyNotificationLayout(
             stageOneIconSide = stageOneIconSide,

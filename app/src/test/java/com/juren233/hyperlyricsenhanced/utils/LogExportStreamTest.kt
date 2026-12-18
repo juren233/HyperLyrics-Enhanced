@@ -159,4 +159,52 @@ class LogExportStreamTest {
             cacheDir.delete()
         }
     }
+
+    @Test
+    fun `zero match xposed stats report counts without leaking other module logs`() {
+        val input = buildString {
+            appendLine("2026-07-27T12:00:00.001 1000 V/Xposed: secret-verbose")
+            appendLine("com.other.secret.PluginA secret_payload_1")
+            appendLine("2026-07-27T12:00:01.002 1000 D/Xposed: secret-debug")
+            appendLine("com.other.secret.PluginB secret_payload_2")
+            appendLine("2026-07-27T12:00:02.003 1000 I/Xposed: secret-info")
+            appendLine("com.other.secret.PluginC secret_payload_3")
+        }
+        val cacheDir = Files.createTempDirectory("log-export-stats-test").toFile()
+        val output = StringWriter()
+
+        try {
+            val result = LogExportStream.copyXposedLogsWithStats(
+                reader = StringReader(input).buffered(),
+                selectedLevel = "I",
+                cacheDir = cacheDir,
+                writer = output,
+            )
+
+            assertEquals(0, result.exportedEntries)
+            assertEquals(6, result.stats.totalLines)
+            assertEquals(3, result.stats.totalBlocks)
+            assertEquals(1, result.stats.excludedVerboseBlocks)
+            assertEquals(1, result.stats.excludedLevelBlocks)
+            assertEquals(1, result.stats.unmatchedModuleBlocks)
+            assertEquals(0, result.stats.matchedBlocks)
+            assertTrue(output.toString().isEmpty())
+
+            val summary = LogExportStream.formatZeroMatchStats(result.stats, filesScanned = 2)
+            assertTrue(summary.contains("filesScanned=2"))
+            assertTrue(summary.contains("totalLines=6"))
+            assertTrue(summary.contains("totalBlocks=3"))
+            assertTrue(summary.contains("excludedVerbose=1"))
+            assertTrue(summary.contains("excludedLevel=1"))
+            assertTrue(summary.contains("unmatchedModule=1"))
+            assertTrue(summary.contains("matched=0"))
+            assertTrue(!summary.contains("PluginA"))
+            assertTrue(!summary.contains("PluginB"))
+            assertTrue(!summary.contains("PluginC"))
+            assertTrue(!summary.contains("secret_payload"))
+        } finally {
+            cacheDir.listFiles().orEmpty().forEach { it.delete() }
+            cacheDir.delete()
+        }
+    }
 }

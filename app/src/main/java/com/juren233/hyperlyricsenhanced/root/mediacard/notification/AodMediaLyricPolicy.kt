@@ -128,6 +128,8 @@ internal data class AodTextStyleConfig(
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_SHOW_SECONDS,
     val standbyClockExtraFlags: Int =
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
+    val standbyOrientationMode: Int =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION,
     val standbyAnimatedCoverMode: Int =
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
     val standbyNotificationMode: Int =

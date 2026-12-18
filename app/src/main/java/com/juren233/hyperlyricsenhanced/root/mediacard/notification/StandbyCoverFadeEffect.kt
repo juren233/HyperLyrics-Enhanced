@@ -43,11 +43,20 @@ internal object StandbyCoverFadeEffect {
     private val AGSL_PASS_H2 = buildPassAgsl(stage = 2, vertical = false, applyFinalAlpha = false)
     private val AGSL_PASS_V2 = buildPassAgsl(stage = 2, vertical = true, applyFinalAlpha = true)
 
+    private val AGSL_VERT_PASS_H1 = buildVerticalFadePassAgsl(stage = 1, vertical = false, applyFinalAlpha = false)
+    private val AGSL_VERT_PASS_V1 = buildVerticalFadePassAgsl(stage = 1, vertical = true, applyFinalAlpha = false)
+    private val AGSL_VERT_PASS_H2 = buildVerticalFadePassAgsl(stage = 2, vertical = false, applyFinalAlpha = false)
+    private val AGSL_VERT_PASS_V2 = buildVerticalFadePassAgsl(stage = 2, vertical = true, applyFinalAlpha = true)
+
     private class ShaderBundle(
         val h1: RuntimeShader,
         val v1: RuntimeShader,
         val h2: RuntimeShader,
         val v2: RuntimeShader,
+        val vh1: RuntimeShader,
+        val vv1: RuntimeShader,
+        val vh2: RuntimeShader,
+        val vv2: RuntimeShader,
     )
 
     private val shaderCache = ThreadLocal<ShaderBundle>()
@@ -71,6 +80,8 @@ internal object StandbyCoverFadeEffect {
         clipRightPx: Float = widthPx,
         clipBottomPx: Float = heightPx,
         clipCornerRadiusPx: Float = 0f,
+        verticalFade: Boolean = false,
+        coreBottomPx: Float = heightPx,
     ): RenderEffect? {
         if (!widthPx.isFinite() || widthPx <= 1f || !heightPx.isFinite() || heightPx <= 1f) {
             return null
@@ -80,16 +91,29 @@ internal object StandbyCoverFadeEffect {
 
         val safeCoreLeft = coreLeftPx.coerceIn(0f, (widthPx - 1f).coerceAtLeast(0f))
         val safeCoreWidth = coreWidthPx.coerceIn(1f, (widthPx - safeCoreLeft).coerceAtLeast(1f))
-        val safeCoreRight = (safeCoreLeft + safeCoreWidth).coerceIn(safeCoreLeft + 1f, widthPx)
-        val safeLeftBlur = leftBlurWidthPx.coerceIn(0f, widthPx)
+        val safeCoreRight = if (verticalFade) {
+            coreBottomPx.coerceIn(1f, heightPx)
+        } else {
+            (safeCoreLeft + safeCoreWidth).coerceIn(safeCoreLeft + 1f, widthPx)
+        }
+        val safeLeftBlur = if (verticalFade) 0f else leftBlurWidthPx.coerceIn(0f, widthPx)
         val safeClipLeft = clipLeftPx.coerceIn(0f, (widthPx - 1f).coerceAtLeast(0f))
         val safeClipTop = clipTopPx.coerceIn(0f, (heightPx - 1f).coerceAtLeast(0f))
         val safeClipRight = clipRightPx.coerceIn(safeClipLeft + 1f, widthPx)
         val safeClipBottom = clipBottomPx.coerceIn(safeClipTop + 1f, heightPx)
         val safeClipCorner = clipCornerRadiusPx.coerceAtLeast(0f)
-        val leftMaxSigma = heightPx * StandbyAodPolicy.FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION
-        val rightMaxSigma = heightPx * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
-        val stage1Cap = heightPx * StandbyAodPolicy.FULL_HEIGHT_PROGRESSIVE_BLUR_STAGE1_CAP_FRACTION
+        val leftMaxSigma = if (verticalFade) {
+            0f
+        } else {
+            heightPx * StandbyAodPolicy.FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION
+        }
+        val rightMaxSigma = if (verticalFade) {
+            widthPx * StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_MAX_SIGMA_FRACTION
+        } else {
+            heightPx * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
+        }
+        val stage1Cap = (if (verticalFade) widthPx else heightPx) *
+            StandbyAodPolicy.FULL_HEIGHT_PROGRESSIVE_BLUR_STAGE1_CAP_FRACTION
 
         val outcome = runCatching {
             val bundle = shaderCache.get() ?: ShaderBundle(
@@ -97,10 +121,19 @@ internal object StandbyCoverFadeEffect {
                 v1 = RuntimeShader(AGSL_PASS_V1),
                 h2 = RuntimeShader(AGSL_PASS_H2),
                 v2 = RuntimeShader(AGSL_PASS_V2),
+                vh1 = RuntimeShader(AGSL_VERT_PASS_H1),
+                vv1 = RuntimeShader(AGSL_VERT_PASS_V1),
+                vh2 = RuntimeShader(AGSL_VERT_PASS_H2),
+                vv2 = RuntimeShader(AGSL_VERT_PASS_V2),
             ).also { shaderCache.set(it) }
 
+            val h1Shader = if (verticalFade) bundle.vh1 else bundle.h1
+            val v1Shader = if (verticalFade) bundle.vv1 else bundle.v1
+            val h2Shader = if (verticalFade) bundle.vh2 else bundle.h2
+            val v2Shader = if (verticalFade) bundle.vv2 else bundle.v2
+
             val h1 = configurePassEffect(
-                shader = bundle.h1,
+                shader = h1Shader,
                 widthPx = widthPx,
                 heightPx = heightPx,
                 coreLeftPx = safeCoreLeft,
@@ -117,7 +150,7 @@ internal object StandbyCoverFadeEffect {
                 clipCornerRadiusPx = safeClipCorner,
             )
             val v1 = configurePassEffect(
-                shader = bundle.v1,
+                shader = v1Shader,
                 widthPx = widthPx,
                 heightPx = heightPx,
                 coreLeftPx = safeCoreLeft,
@@ -134,7 +167,7 @@ internal object StandbyCoverFadeEffect {
                 clipCornerRadiusPx = safeClipCorner,
             )
             val h2 = configurePassEffect(
-                shader = bundle.h2,
+                shader = h2Shader,
                 widthPx = widthPx,
                 heightPx = heightPx,
                 coreLeftPx = safeCoreLeft,
@@ -151,7 +184,7 @@ internal object StandbyCoverFadeEffect {
                 clipCornerRadiusPx = safeClipCorner,
             )
             val v2 = configurePassEffect(
-                shader = bundle.v2,
+                shader = v2Shader,
                 widthPx = widthPx,
                 heightPx = heightPx,
                 coreLeftPx = safeCoreLeft,
@@ -391,6 +424,175 @@ internal object StandbyCoverFadeEffect {
                 float boostRight = 1.0 + mirrorBoostFraction * (mRight * mRight * mRight * (mRight * (6.0 * mRight - 15.0) + 10.0));
                 float sigmaRight = uRightMaxSigma * uFade * (dRightBlur * sqrt(max(dRightBlur, 0.0))) * boostRight;
                 return max(sigmaLeft, sigmaRight);
+            }
+
+            half4 main(float2 coord) {
+                $body
+            }
+        """.trimIndent()
+    }
+
+    /** 竖屏动态封面底部向歌词区渐隐糊化的 4-Pass AGSL（`uCoreRightPx` 承载 `coreBottomPx`）。 */
+    private fun buildVerticalFadePassAgsl(
+        stage: Int,
+        vertical: Boolean,
+        applyFinalAlpha: Boolean,
+    ): String {
+        val sampleExpr = when {
+            stage == 1 && !vertical -> """
+                float2 samplePos = float2(clamp(coord.x + offset, 0.5, xMax), mirrorBottomY(coord.y, cMaxY));
+            """.trimIndent()
+            vertical -> "float2 samplePos = float2(clamp(coord.x, 0.5, xMax), clamp(coord.y + offset, 0.5, yMax));"
+            else -> "float2 samplePos = float2(clamp(coord.x + offset, 0.5, xMax), clamp(coord.y, 0.5, yMax));"
+        }
+
+        val blurLoop = """
+            float stepPx = max(0.5, (2.0 * s) / 8.0);
+            float invTwoSigmaSq = 1.0 / max(2.0 * s * s, 0.0001);
+            float4 accum = float4(0.0, 0.0, 0.0, 0.0);
+            float wSum = 0.0;
+            for (int i = -8; i <= 8; i++) {
+                float offset = float(i) * stepPx;
+                float w = exp(-(offset * offset) * invTwoSigmaSq);
+                $sampleExpr
+                accum += float4(contents.eval(samplePos)) * w;
+                wSum += w;
+            }
+        """.trimIndent()
+
+        val boundsSetup = """
+            float coreHeight = max(1.0, uCoreRightPx);
+            float blurStartY = mix(coreHeight - 1.0, coreHeight * ${StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION}, uFade);
+            float blurEndY = mix(coreHeight, uSize.y, uFade);
+        """.trimIndent()
+
+        val body = when {
+            stage == 1 && !vertical -> """
+                float y = coord.y;
+                float xMax = max(0.5, uSize.x - 0.5);
+                float yMax = max(0.5, uSize.y - 0.5);
+                float cMaxY = max(0.5, uCoreRightPx - 2.5);
+                $boundsSetup
+                float targetSigma = computeVerticalSigma(y, blurStartY, blurEndY);
+                if (targetSigma < 0.12 && y <= cMaxY) {
+                    return contents.eval(coord);
+                }
+                float s = min(targetSigma, uStage1Cap);
+                if (s < 0.12) {
+                    return contents.eval(float2(clamp(coord.x, 0.5, xMax), mirrorBottomY(y, cMaxY)));
+                }
+                $blurLoop
+                return half4(accum / max(wSum, 0.0001));
+            """.trimIndent()
+            stage == 1 && vertical -> """
+                float y = coord.y;
+                float xMax = max(0.5, uSize.x - 0.5);
+                float yMax = max(0.5, uSize.y - 0.5);
+                $boundsSetup
+                float targetSigma = computeVerticalSigma(y, blurStartY, blurEndY);
+                if (targetSigma < 0.12) {
+                    return contents.eval(coord);
+                }
+                float s = min(targetSigma, uStage1Cap);
+                if (s < 0.12) {
+                    return contents.eval(coord);
+                }
+                $blurLoop
+                return half4(accum / max(wSum, 0.0001));
+            """.trimIndent()
+            applyFinalAlpha -> """
+                float y = coord.y;
+                float xMax = max(0.5, uSize.x - 0.5);
+                float yMax = max(0.5, uSize.y - 0.5);
+                $boundsSetup
+                float alphaStartY = mix(coreHeight - 1.0, coreHeight * ${StandbyAodPolicy.PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION}, uFade);
+                float alphaEndY = mix(coreHeight, uSize.y, uFade);
+                float targetSigma = computeVerticalSigma(y, blurStartY, blurEndY);
+                bool hasClipMask = uClipCorner > 0.5 ||
+                    uClipRect.x > 0.5 ||
+                    uClipRect.y > 0.5 ||
+                    uClipRect.z < uSize.x - 0.5 ||
+                    uClipRect.w < uSize.y - 0.5;
+                if (!hasClipMask && targetSigma <= uStage1Cap + 0.05 && y <= alphaStartY) {
+                    return contents.eval(coord);
+                }
+                float4 blurColor;
+                if (targetSigma <= uStage1Cap + 0.05) {
+                    blurColor = float4(contents.eval(coord));
+                } else {
+                    float s = sqrt(max(0.0, targetSigma * targetSigma - uStage1Cap * uStage1Cap));
+                    if (s < 0.12) {
+                        blurColor = float4(contents.eval(coord));
+                    } else {
+                        $blurLoop
+                        blurColor = accum / max(wSum, 0.0001);
+                    }
+                }
+                float finalAlpha = 1.0;
+                if (y > alphaStartY) {
+                    float dBottomAlpha = clamp((y - alphaStartY) / max(alphaEndY - alphaStartY, 1.0), 0.0, 1.0);
+                    float invD = 1.0 - dBottomAlpha;
+                    finalAlpha = clamp(invD * invD * invD * (invD * (6.0 * invD - 15.0) + 10.0), 0.0, 1.0);
+                }
+                if (hasClipMask) {
+                    float2 halfSize = max(float2(1.0), (uClipRect.zw - uClipRect.xy) * 0.5);
+                    float2 center = (uClipRect.xy + uClipRect.zw) * 0.5;
+                    float r = uClipCorner > 0.5 ? min(uClipCorner, min(halfSize.x, halfSize.y)) : 0.0;
+                    float2 q = abs(coord - center) - (halfSize - float2(r));
+                    float sdf = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+                    float clipMask = 1.0 - smoothstep(-0.75, 0.75, sdf);
+                    finalAlpha *= clipMask;
+                }
+                return half4(blurColor * finalAlpha);
+            """.trimIndent()
+            else -> """
+                float y = coord.y;
+                float xMax = max(0.5, uSize.x - 0.5);
+                float yMax = max(0.5, uSize.y - 0.5);
+                $boundsSetup
+                float targetSigma = computeVerticalSigma(y, blurStartY, blurEndY);
+                if (targetSigma <= uStage1Cap + 0.05) {
+                    return contents.eval(coord);
+                }
+                float s = sqrt(max(0.0, targetSigma * targetSigma - uStage1Cap * uStage1Cap));
+                if (s < 0.12) {
+                    return contents.eval(coord);
+                }
+                $blurLoop
+                return half4(accum / max(wSum, 0.0001));
+            """.trimIndent()
+        }
+
+        return """
+            uniform shader contents;
+            uniform float2 uSize;
+            uniform float uCoreLeftPx;
+            uniform float uCoreRightPx;
+            uniform float uLeftBlurPx;
+            uniform float uLeftMaxSigma;
+            uniform float uRightMaxSigma;
+            uniform float uStage1Cap;
+            uniform float uFade;
+            uniform float4 uClipRect;
+            uniform float uClipCorner;
+
+            float mirrorBottomY(float rawY, float cMaxY) {
+                float my = rawY;
+                if (my > cMaxY) {
+                    my = cMaxY - (my - cMaxY) * 0.5;
+                }
+                return clamp(my, 0.5, cMaxY);
+            }
+
+            float computeVerticalSigma(float yPx, float blurStartY, float blurEndY) {
+                float mirrorBoostFraction = ${StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION};
+                float dBottom = clamp((yPx - blurStartY) / max(blurEndY - blurStartY, 1.0), 0.0, 1.0);
+                float mirrorSpan = blurEndY - uCoreRightPx;
+                float mBottom = mirrorSpan > 0.5
+                    ? clamp((yPx - uCoreRightPx) / max(mirrorSpan, 1.0), 0.0, 1.0)
+                    : 0.0;
+                float boostBottom = 1.0 + mirrorBoostFraction * (mBottom * mBottom * mBottom * (mBottom * (6.0 * mBottom - 15.0) + 10.0));
+                return uRightMaxSigma * uFade * (dBottom * sqrt(max(dBottom, 0.0))) * boostBottom;
             }
 
             half4 main(float2 coord) {

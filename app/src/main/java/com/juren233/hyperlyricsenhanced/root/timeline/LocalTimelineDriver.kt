@@ -23,6 +23,7 @@ import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.root.LyricsAvailability
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.SystemUiEnhancementGate
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.DiagnosticDecisionGate
 import com.juren233.hyperlyricsenhanced.root.utils.LyricRuntimeDiagnostics
@@ -255,6 +256,8 @@ class LocalTimelineDriver(
             clearStreamingContent()
             resetSourceClock()
             clearTimeline(showTrackFallback = true)
+            SystemUiLyricDiagnostics.updateTimelineState(activeSource = sourceId, decision = "source_selected")
+            SystemUiLyricDiagnostics.record("timeline", "timeline_source_selected", reason = sourceId)
             diagnostic("活动来源=$sourceId")
             primaryContentListener?.invoke()
         }
@@ -268,6 +271,8 @@ class LocalTimelineDriver(
             clearStreamingContent()
             resetSourceClock()
             clearTimeline(showTrackFallback = false)
+            SystemUiLyricDiagnostics.updateTimelineState(activeSource = "not_received", decision = "source_stopped", reason = sourceId)
+            SystemUiLyricDiagnostics.record("timeline", "timeline_source_stopped", reason = sourceId)
             primaryContentListener?.invoke()
         }
     }
@@ -549,11 +554,6 @@ class LocalTimelineDriver(
                     applyContent(pending)
                     return@runOnMain
                 }
-                // 锚点让位后切回的曲目：暂存内容不匹配（或没有）时回放缓存内容。
-                // 缓存键是锚点规范化键，应用时已经过一次身份校验；这里不再重复
-                // 标题级匹配，否则原名刷新后的回放会被组合键标题差异误拒。
-                // 车载歌词污染确认前，锚点键随歌词行翻转过；确认后键不再变化，
-                // 之前应用过的同曲内容按污染感知的身份匹配找回，而不是等来源重发。
                 val cached = appliedContentCache[track.normalizedKey()]
                     ?: if (track.polluted) {
                         appliedContentCache.values.lastOrNull {
@@ -564,9 +564,25 @@ class LocalTimelineDriver(
                         null
                     }
                 if (cached != null && cached.sourceId == activeSourceId) {
+                    SystemUiLyricDiagnostics.record(
+                        stage = "timeline",
+                        event = "timeline_cached_replayed",
+                        playerPkg = track.packageName,
+                        trackRef = trackRefOf(track, cached.song),
+                        lines = cached.song?.lyrics?.size ?: 0,
+                    )
                     applyContent(cached)
                     diagnostic("锚点切回，回放缓存内容: ${track.normalizedKey()}")
                 } else if (pending != null) {
+                    SystemUiLyricDiagnostics.updateTimelineState(pendingTrackRef = "none", decision = "DROP_PENDING_ON_TRACK_CHANGE", reason = "wrong_track")
+                    SystemUiLyricDiagnostics.record(
+                        stage = "timeline",
+                        event = "timeline_pending_discarded",
+                        reason = "wrong_track",
+                        playerPkg = track.packageName,
+                        trackRef = trackRefOf(pending.track, pending.song),
+                        lines = pending.song?.lyrics?.size ?: 0,
+                    )
                     diagnostic("锚点更新后丢弃仍不匹配的暂存内容: ${pending.track?.normalizedKey()}")
                 }
             }
@@ -667,6 +683,14 @@ class LocalTimelineDriver(
             )
         ) {
             renderedPlaying = effective
+            SystemUiLyricDiagnostics.updateTimelineState(renderedPlaying = effective)
+            SystemUiLyricDiagnostics.record(
+                stage = "timeline",
+                event = "timeline_playback_dispatched",
+                playerPkg = appliedPackageName ?: anchor.currentTrack?.packageName.orEmpty(),
+                trackRef = appliedTrackRefOrNone(),
+                playing = effective,
+            )
             renderSink.onPlaybackStateChanged(effective)
             diagnostic(
                 "同步渲染播放态: effective=$effective, cached=$cachedPlaying, " +
@@ -722,6 +746,19 @@ class LocalTimelineDriver(
             TimelineContentPolicy.keepsWordTimedFallback(activeSourceId, anchor.currentTrack, displayedContent, content)
         ) {
             recordContentDecision(content, "KEEP_WORD_TIMED_FALLBACK")
+            if (SystemUiLyricDiagnostics.enabled) {
+                val trackRef = trackRefOf(content.track ?: anchor.currentTrack, content.song)
+                SystemUiLyricDiagnostics.updateTimelineState(decision = "KEEP_WORD_TIMED_FALLBACK", reason = "word_timed_retained")
+                SystemUiLyricDiagnostics.record(
+                    stage = "timeline",
+                    event = "timeline_drop",
+                    reason = "keep_word_timed_fallback",
+                    playerPkg = (content.track ?: anchor.currentTrack)?.packageName.orEmpty(),
+                    trackRef = trackRef,
+                    lines = content.song?.lyrics?.size ?: 0,
+                    extra = { mapOf("source" to content.sourceId) },
+                )
+            }
             return
         }
         recordContentDecision(content, decision.name)
@@ -729,19 +766,72 @@ class LocalTimelineDriver(
             TimelineContentPolicy.Decision.APPLY -> applyContent(content)
             TimelineContentPolicy.Decision.HOLD_FOR_TRACK -> {
                 pendingContent = content
+                if (SystemUiLyricDiagnostics.enabled) {
+                    val trackRef = trackRefOf(content.track, content.song)
+                    SystemUiLyricDiagnostics.updateTimelineState(
+                        decision = "HOLD_FOR_TRACK",
+                        reason = "no_anchor_track",
+                        pendingTrackRef = trackRef,
+                    )
+                    SystemUiLyricDiagnostics.record(
+                        stage = "timeline",
+                        event = "timeline_hold",
+                        reason = "no_anchor_track",
+                        playerPkg = content.track?.packageName.orEmpty(),
+                        trackRef = trackRef,
+                        lines = content.song?.lyrics?.size ?: 0,
+                        extra = { mapOf("source" to content.sourceId) },
+                    )
+                }
                 diagnostic("等待媒体身份: source=${content.sourceId}, title=${content.track?.title}")
             }
             TimelineContentPolicy.Decision.DROP_WRONG_TRACK -> {
                 // 来源可能比 MediaSession 更早切歌，暂存一次；锚点更新后只会在严格匹配时应用。
                 pendingContent = content
+                if (SystemUiLyricDiagnostics.enabled) {
+                    val trackRef = trackRefOf(content.track, content.song)
+                    SystemUiLyricDiagnostics.updateTimelineState(
+                        decision = "DROP_WRONG_TRACK",
+                        reason = "track_mismatch_held",
+                        pendingTrackRef = trackRef,
+                    )
+                    SystemUiLyricDiagnostics.record(
+                        stage = "timeline",
+                        event = "timeline_hold",
+                        reason = "wrong_track_mismatch",
+                        playerPkg = content.track?.packageName.orEmpty(),
+                        trackRef = trackRef,
+                        lines = content.song?.lyrics?.size ?: 0,
+                        extra = {
+                            mapOf(
+                                "source" to content.sourceId,
+                                "anchorTrack" to trackRefOf(anchor.currentTrack, null),
+                            )
+                        },
+                    )
+                }
                 diagnostic(
                     "暂存身份不符内容: source=${content.sourceId}, " +
                         "content=${content.track?.normalizedKey()}, anchor=${anchor.currentTrack?.normalizedKey()}"
                 )
             }
-            TimelineContentPolicy.Decision.DROP_INACTIVE_SOURCE -> diagnostic(
-                "拒绝非活动来源: active=$activeSourceId, incoming=${content.sourceId}"
-            )
+            TimelineContentPolicy.Decision.DROP_INACTIVE_SOURCE -> {
+                if (SystemUiLyricDiagnostics.enabled) {
+                    SystemUiLyricDiagnostics.updateTimelineState(decision = "DROP_INACTIVE_SOURCE", reason = content.sourceId)
+                    SystemUiLyricDiagnostics.record(
+                        stage = "timeline",
+                        event = "timeline_drop",
+                        reason = "inactive_source",
+                        playerPkg = content.track?.packageName.orEmpty(),
+                        trackRef = trackRefOf(content.track, content.song),
+                        lines = content.song?.lyrics?.size ?: 0,
+                        extra = { mapOf("incoming" to content.sourceId, "active" to (activeSourceId ?: "none")) },
+                    )
+                }
+                diagnostic(
+                    "拒绝非活动来源: active=$activeSourceId, incoming=${content.sourceId}"
+                )
+            }
         }
     }
 
@@ -801,6 +891,14 @@ class LocalTimelineDriver(
         pendingFallbackSwitch = null
         if (!SystemUiEnhancementGate.isLyricRuntimeEnabled()) {
             recordContentDecision(content, "FEATURE_DISABLED")
+            SystemUiLyricDiagnostics.updateTimelineState(decision = "DROP_FEATURE_DISABLED", reason = "feature_disabled")
+            SystemUiLyricDiagnostics.record(
+                stage = "timeline",
+                event = "timeline_drop",
+                reason = "feature_disabled",
+                playerPkg = content.track?.packageName.orEmpty(),
+                trackRef = trackRefOf(content.track, content.song),
+            )
             return
         }
 
@@ -808,6 +906,14 @@ class LocalTimelineDriver(
         val track = anchor.currentTrack ?: content.track
         if (track == null) {
             pendingContent = content
+            SystemUiLyricDiagnostics.updateTimelineState(decision = "HOLD_TRACK_NULL", reason = "track_null")
+            SystemUiLyricDiagnostics.record(
+                stage = "timeline",
+                event = "timeline_hold",
+                reason = "track_null",
+                lines = content.song?.lyrics?.size ?: 0,
+                extra = { mapOf("source" to content.sourceId) },
+            )
             return
         }
         TimelineContentPolicy.sourceDeclaredPlayer(content, track)?.let(onLyricPlayerConfirmed)
@@ -833,6 +939,21 @@ class LocalTimelineDriver(
             val queuedAt = pendingSameTrackReplace?.takeIf { it.trackKey == incomingTrackKey }?.queuedAtMs
                 ?: SystemClock.elapsedRealtime()
             pendingSameTrackReplace = PendingSameTrackReplace(content, incomingTrackKey, queuedAt)
+            SystemUiLyricDiagnostics.updateTimelineState(
+                decision = "DEFER_SAME_TRACK",
+                reason = "awaiting_line_change",
+                deferredSameTrack = true,
+            )
+            SystemUiLyricDiagnostics.record(
+                stage = "timeline",
+                event = "timeline_defer_same_track",
+                reason = "awaiting_line_change",
+                playerPkg = track.packageName,
+                trackRef = trackRefOf(track, song),
+                lines = song.lyrics?.size ?: 0,
+                durationMs = song.duration,
+                extra = { mapOf("source" to content.sourceId) },
+            )
             diagnostic(
                 "同曲内容替换等换句再应用: source=${content.sourceId}, " +
                     "lines=${song.lyrics?.size ?: 0}, position=${displayClock.displayed}"
@@ -874,6 +995,29 @@ class LocalTimelineDriver(
         }
         refreshRenderPlaybackState()
         if (content.sourceId == activeSourceId) primaryContentListener?.invoke()
+        if (SystemUiLyricDiagnostics.enabled) {
+            val appliedRef = trackRefOf(track, song)
+            SystemUiLyricDiagnostics.updateTimelineState(
+                decision = "APPLIED",
+                reason = if (replaced) "same_song_replaced" else "song_updated",
+                appliedTrackRef = appliedRef,
+                pendingTrackRef = "none",
+                deferredSameTrack = false,
+                renderedPlaying = renderedPlaying,
+            )
+            SystemUiLyricDiagnostics.record(
+                stage = "timeline",
+                event = "timeline_applied",
+                reason = if (replaced) "same_song_replaced" else "applied",
+                playerPkg = track.packageName,
+                trackRef = appliedRef,
+                lines = song.lyrics?.size ?: 0,
+                nonBlankLines = song.lyrics?.count { !it.text.isNullOrBlank() } ?: 0,
+                durationMs = song.duration,
+                playing = renderedPlaying,
+                extra = { mapOf("source" to content.sourceId, "sameTrack" to sameTrack.toString(), "replaced" to replaced.toString()) },
+            )
+        }
         HookLogger.i(
             TAG,
             "[TIMELINE] 已应用完整内容: source=${content.sourceId}, title=${track.title}, " +
@@ -917,6 +1061,26 @@ class LocalTimelineDriver(
             }
         }
         publishTitleFallback(track, fallbackTitle)
+        if (SystemUiLyricDiagnostics.enabled) {
+            val ref = trackRefOf(track, null)
+            SystemUiLyricDiagnostics.updateTimelineState(
+                decision = "TITLE_FALLBACK",
+                reason = fallbackAction.name,
+                appliedTrackRef = ref,
+                deferredSameTrack = false,
+                renderedPlaying = renderedPlaying,
+            )
+            SystemUiLyricDiagnostics.record(
+                stage = "timeline",
+                event = "timeline_title_fallback",
+                reason = fallbackAction.name,
+                playerPkg = track.packageName,
+                trackRef = ref,
+                lines = 0,
+                durationMs = track.durationMs,
+                playing = renderedPlaying,
+            )
+        }
         diagnostic(
             "空歌词内容回退: action=$fallbackAction, pkg=${track.packageName}, " +
                 "title=${track.title}, renderedPlaying=$renderedPlaying"
@@ -924,6 +1088,8 @@ class LocalTimelineDriver(
     }
 
     private fun clearTimeline(showTrackFallback: Boolean) {
+        val prevAppliedPkg = appliedPackageName
+        val prevAppliedRef = appliedTrackRefOrNone()
         pendingFallbackSwitch = null
         pendingSameTrackReplace = null
         displayedContent = null
@@ -931,6 +1097,20 @@ class LocalTimelineDriver(
         appliedTrackKey = null
         appliedPackageName = null
         renderedPlaying = null
+        SystemUiLyricDiagnostics.clearTimelineRenderedPlaying()
+        SystemUiLyricDiagnostics.updateTimelineState(
+            decision = "CLEARED",
+            reason = if (showTrackFallback) "show_track_fallback" else "cleared",
+            appliedTrackRef = "none",
+            deferredSameTrack = false,
+        )
+        SystemUiLyricDiagnostics.record(
+            stage = "timeline",
+            event = "timeline_cleared",
+            reason = if (showTrackFallback) "show_track_fallback" else "cleared",
+            playerPkg = prevAppliedPkg.orEmpty(),
+            trackRef = prevAppliedRef,
+        )
         resetSourceClock()
         displayClock.reset()
         renderSink.onStop()
@@ -1140,6 +1320,32 @@ class LocalTimelineDriver(
             activeConsumerWordSync = PositionUpdateDemand.active.requiresFrequentUpdates(),
         )
     }
+
+    private fun trackRefOf(track: TrackIdentity?, song: Song?): String =
+        if (!SystemUiLyricDiagnostics.enabled) {
+            "none"
+        } else if (track != null) {
+            SystemUiLyricDiagnostics.resolveTrackRef(
+                packageName = track.packageName,
+                title = track.title.ifBlank { song?.name.orEmpty() },
+                artist = track.artist.ifBlank { song?.artist.orEmpty() },
+                songId = song?.id,
+                mediaId = track.mediaId,
+                trackToken = track.trackToken,
+            )
+        } else if (song != null) {
+            SystemUiLyricDiagnostics.resolveTrackRef(
+                packageName = appliedPackageName,
+                title = song.name,
+                artist = song.artist,
+                songId = song.id,
+            )
+        } else {
+            "none"
+        }
+
+    private fun appliedTrackRefOrNone(): String =
+        trackRefOf(anchor.currentTrack ?: displayedContent?.track, displayedContent?.song)
 
     private fun diagnostic(message: String) {
         if (BuildConfig.DEBUG) HookLogger.d(TAG, "[TIMELINE] $message")

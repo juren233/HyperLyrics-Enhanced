@@ -15,6 +15,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
 import com.juren233.hyperlyricsenhanced.lyric.view.TimedLine
 import com.juren233.hyperlyricsenhanced.lyric.view.TitleSlot
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.DisplayDiagnosticLogger
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.MediaCardDiagnosticLogger
@@ -102,6 +103,7 @@ object LyriconDataBridge : StateResetter {
     }
 
     fun updateLyricPackage(packageName: String?) {
+        val previousPackage = currentLyricPackageName
         MediaCardDiagnosticLogger.log(
             stage = "bridge",
             event = "package_update_begin",
@@ -109,6 +111,14 @@ object LyriconDataBridge : StateResetter {
         )
         activePackageName = packageName
         currentLyricPackageName = packageName
+        if (SystemUiLyricDiagnostics.enabled && previousPackage != packageName) {
+            syncDiagnosticBridgeState()
+            SystemUiLyricDiagnostics.record(
+                stage = "bridge",
+                event = "bridge_package_updated",
+                playerPkg = packageName.orEmpty(),
+            )
+        }
         DisplayDiagnosticLogger.log(
             channel = "BRIDGE",
             result = if (packageName.isNullOrBlank()) "skipped" else "accepted",
@@ -237,6 +247,28 @@ object LyriconDataBridge : StateResetter {
         if (song != null) {
             songChangedListeners.forEach { listener -> listener() }
         }
+        if (SystemUiLyricDiagnostics.enabled) {
+            syncDiagnosticBridgeState()
+            val lines = song?.lyrics.orEmpty()
+            SystemUiLyricDiagnostics.record(
+                stage = "bridge",
+                event = "bridge_song_updated",
+                reason = if (song == null) "cleared" else if (lines.isEmpty()) "empty_lyrics" else "has_lyrics",
+                playerPkg = (currentLyricPackageName ?: activePackageName).orEmpty(),
+                trackRef = currentTrackRef(),
+                lines = lines.size,
+                nonBlankLines = lines.count { !it.text.isNullOrBlank() },
+                durationMs = song?.duration,
+                playing = currentPlaybackState,
+                extra = {
+                    mapOf(
+                        "hasSong" to (song != null).toString(),
+                        "songVer" to songVersionCounter.get().toString(),
+                        "ver" to versionCounter.get().toString(),
+                    )
+                },
+            )
+        }
         notifyDisplayChanged()
     }
 
@@ -255,6 +287,26 @@ object LyriconDataBridge : StateResetter {
         lastPreviewLyricLine = null
         prepareSong(song)
         versionCounter.incrementAndGet()
+        if (SystemUiLyricDiagnostics.enabled) {
+            syncDiagnosticBridgeState()
+            val lines = song.lyrics.orEmpty()
+            SystemUiLyricDiagnostics.record(
+                stage = "bridge",
+                event = "bridge_same_song_replaced",
+                playerPkg = (currentLyricPackageName ?: activePackageName).orEmpty(),
+                trackRef = currentTrackRef(),
+                lines = lines.size,
+                nonBlankLines = lines.count { !it.text.isNullOrBlank() },
+                durationMs = song.duration,
+                playing = currentPlaybackState,
+                extra = {
+                    mapOf(
+                        "songVer" to songVersionCounter.get().toString(),
+                        "ver" to versionCounter.get().toString(),
+                    )
+                },
+            )
+        }
         DisplayDiagnosticLogger.log(
             channel = "BRIDGE",
             result = "accepted",
@@ -272,6 +324,19 @@ object LyriconDataBridge : StateResetter {
         lastPreviewLyricLine = null
         prepareSong(translatedSong)
         applyPosition(currentPosition)
+        if (SystemUiLyricDiagnostics.enabled) {
+            syncDiagnosticBridgeState()
+            val lines = translatedSong.lyrics.orEmpty()
+            SystemUiLyricDiagnostics.record(
+                stage = "bridge",
+                event = "bridge_translation_applied",
+                playerPkg = (currentLyricPackageName ?: activePackageName).orEmpty(),
+                trackRef = currentTrackRef(),
+                lines = lines.size,
+                nonBlankLines = lines.count { !it.text.isNullOrBlank() },
+                extra = { mapOf("ver" to versionCounter.get().toString()) },
+            )
+        }
         notifyDisplayChanged()
     }
 
@@ -414,13 +479,24 @@ object LyriconDataBridge : StateResetter {
     }
 
     fun updatePlaybackState(isPlaying: Boolean) {
+        val previousPlayback = currentPlaybackState
         MediaCardDiagnosticLogger.log(
             stage = "bridge",
             event = "playback_state_update",
-            details = "isPlaying=$isPlaying,previous=$currentPlaybackState",
+            details = "isPlaying=$isPlaying,previous=$previousPlayback",
         )
         currentPlaybackState = isPlaying
         playbackPositionEstimator.setPlaying(isPlaying, monotonicTimeMs())
+        if (SystemUiLyricDiagnostics.enabled && previousPlayback != isPlaying) {
+            syncDiagnosticBridgeState()
+            SystemUiLyricDiagnostics.record(
+                stage = "bridge",
+                event = "bridge_playback_state",
+                playerPkg = (currentLyricPackageName ?: activePackageName).orEmpty(),
+                trackRef = currentTrackRef(),
+                playing = isPlaying,
+            )
+        }
         DisplayDiagnosticLogger.log(
             channel = "BRIDGE",
             result = "accepted",
@@ -454,6 +530,7 @@ object LyriconDataBridge : StateResetter {
         val foundLine = timingNavigator.lineAtOrPrevious(position)
         val previousLine = currentLyricLine
         val previousInterlude = currentInterlude
+        val previousLyricText = currentLyric
         val interlude = interludeTracker.evaluate(
             position,
             foundLine,
@@ -505,6 +582,7 @@ object LyriconDataBridge : StateResetter {
 
         val previousLine = currentLyricLine
         val previousInterlude = currentInterlude
+        val previousLyricText = currentLyric
         val interlude = interludeTracker.evaluate(
             position,
             foundLine,
@@ -551,6 +629,36 @@ object LyriconDataBridge : StateResetter {
 
         currentLyric = newText
         if (changed) {
+            if (SystemUiLyricDiagnostics.enabled) {
+                val interludeNow = interlude != null
+                val interludeBefore = previousInterlude != null
+                val wasEmpty = previousLine == null || previousLyricText.isNullOrBlank()
+                val nowEmpty = displayLine == null || newText.isBlank()
+                if (interludeNow != interludeBefore || interlude?.type != previousInterlude?.type) {
+                    syncDiagnosticBridgeState()
+                    SystemUiLyricDiagnostics.record(
+                        stage = "bridge",
+                        event = "bridge_interlude_changed",
+                        reason = if (interlude != null) interlude.type.name.lowercase() else "exited",
+                        playerPkg = (currentLyricPackageName ?: activePackageName).orEmpty(),
+                        trackRef = currentTrackRef(),
+                        lines = lyrics.size,
+                        playing = currentPlaybackState,
+                        extra = { mapOf("interlude" to interludeNow.toString()) },
+                    )
+                } else if (nowEmpty != wasEmpty && !interludeNow) {
+                    syncDiagnosticBridgeState()
+                    SystemUiLyricDiagnostics.record(
+                        stage = "bridge",
+                        event = if (nowEmpty) "bridge_line_empty" else "bridge_line_recovered",
+                        reason = if (nowEmpty) "no_line_for_position" else "line_present",
+                        playerPkg = (currentLyricPackageName ?: activePackageName).orEmpty(),
+                        trackRef = currentTrackRef(),
+                        lines = lyrics.size,
+                        playing = currentPlaybackState,
+                    )
+                }
+            }
             DisplayDiagnosticLogger.log(
                 channel = "BRIDGE",
                 result = if (displayLine == null) "skipped" else "accepted",
@@ -657,6 +765,10 @@ object LyriconDataBridge : StateResetter {
     }
 
     override fun clearState() {
+        val prevSong = currentSong
+        val prevPkg = currentLyricPackageName ?: activePackageName
+        val prevPlaying = currentPlaybackState
+        val prevTrackRef = if (SystemUiLyricDiagnostics.enabled) currentTrackRef() else "none"
         MediaCardDiagnosticLogger.log(
             stage = "bridge",
             event = "clear_begin",
@@ -688,6 +800,24 @@ object LyriconDataBridge : StateResetter {
 
         versionCounter.incrementAndGet()
         songVersionCounter.incrementAndGet()
+        if (SystemUiLyricDiagnostics.enabled) {
+            syncDiagnosticBridgeState()
+            SystemUiLyricDiagnostics.record(
+                stage = "bridge",
+                event = "bridge_cleared",
+                playerPkg = prevPkg.orEmpty(),
+                trackRef = prevTrackRef,
+                lines = prevSong?.lyrics?.size ?: 0,
+                playing = prevPlaying,
+                extra = {
+                    mapOf(
+                        "hadSong" to (prevSong != null).toString(),
+                        "songVer" to songVersionCounter.get().toString(),
+                        "ver" to versionCounter.get().toString(),
+                    )
+                },
+            )
+        }
         MediaCardDiagnosticLogger.log(
             stage = "bridge",
             event = "clear_complete",
@@ -979,6 +1109,39 @@ object LyriconDataBridge : StateResetter {
 
     private fun TimingNavigator<TimedLine>.lineAtOrPrevious(position: Long): TimedLine? =
         findPreviousEntry(position)
+
+    private fun currentTrackRef(): String {
+        val song = currentSong ?: return "none"
+        val pkg = currentLyricPackageName ?: activePackageName
+        return SystemUiLyricDiagnostics.resolveTrackRef(
+            packageName = pkg,
+            title = song.name,
+            artist = song.artist,
+            songId = song.id,
+        )
+    }
+
+    private fun syncDiagnosticBridgeState() {
+        val song = currentSong
+        val lyrics = song?.lyrics.orEmpty()
+        val nonBlank = lyrics.count { !it.text.isNullOrBlank() }
+        val interlude = currentInterlude != null
+        val interludeType = currentInterludeType?.name?.lowercase() ?: "none"
+        SystemUiLyricDiagnostics.updateBridgeState(
+            hasSong = song != null,
+            pkg = currentLyricPackageName ?: activePackageName,
+            trackRef = currentTrackRef(),
+            lines = lyrics.size,
+            nonBlankLines = nonBlank,
+            durationMs = song?.duration ?: 0L,
+            playing = currentPlaybackState,
+            textMode = isTextMode,
+            interlude = interlude,
+            interludeType = interludeType,
+            songVersion = songVersionCounter.get(),
+            version = versionCounter.get(),
+        )
+    }
 
     private fun isSameSong(first: Song, second: Song): Boolean {
         val firstId = first.id?.takeIf { it.isNotBlank() }

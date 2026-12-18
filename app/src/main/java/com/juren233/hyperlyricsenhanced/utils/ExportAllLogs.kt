@@ -23,8 +23,149 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.SnackbarDuration
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import java.io.IOException
+import java.io.Writer
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+
+internal data class ExportAllLogsLabels(
+    val exportHeader: String,
+    val exportTimeFormat: String,
+    val exportEnvironmentTitle: String,
+    val exportModuleVersionFormat: String,
+    val exportEnabledPluginsTitle: String,
+    val exportEnabledPluginFormat: String,
+    val exportNone: String,
+    val exportDeviceModelFormat: String,
+    val exportSystemVersionFormat: String,
+    val exportAndroidVersionFormat: String,
+    val exportCurrentMusicAppFormat: String,
+    val exportMusicAppVersionFormat: String,
+    val exportMusicAppInstallSourceFormat: String,
+    val exportNotDetected: String,
+    val exportUnknown: String,
+    val exportSettingsTitle: String,
+    val exportSettingsNote: String,
+    val settingLabels: LogExportSettingLabels,
+    val systemUiDiagnosticsTitle: String,
+    val appLogsTitle: String,
+    val moduleLogsTitle: String,
+    val noLogsFoundMsg: String,
+)
+
+internal suspend fun exportAllLogsToWriter(
+    context: Context,
+    writer: Writer,
+    labels: ExportAllLogsLabels,
+    pullSystemUiDiagnostics: suspend (Context, Writer) -> Boolean = LogManager::exportSystemUiDiagnostics,
+    exportAppLogs: suspend (Context, Writer) -> Int = { ctx, w ->
+        LogManager.exportLogs(
+            context = ctx,
+            isAppLog = true,
+            selectedLevel = LOG_EXPORT_LEVEL_DEBUG,
+            writer = w,
+        )
+    },
+    exportModuleLogs: suspend (Context, Writer) -> Int = { ctx, w ->
+        LogManager.exportLogs(
+            context = ctx,
+            isAppLog = false,
+            selectedLevel = LOG_EXPORT_LEVEL_DEBUG,
+            writer = w,
+        )
+    },
+) {
+    writer.appendLine(labels.exportHeader)
+    writer.appendLine(
+        String.format(
+            labels.exportTimeFormat,
+            LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
+        )
+    )
+    writer.appendLine()
+
+    val environment = LogExportEnvironmentCollector.collect(context)
+    val musicApp = environment.musicApp
+    val musicAppIdentity = musicApp?.let { "${it.label} (${it.packageName})" }
+        ?: labels.exportNotDetected
+    val musicAppVersion = musicApp?.let { app ->
+        val versionName = app.versionName.ifBlank { labels.exportUnknown }
+        app.versionCode?.let { "$versionName ($it)" } ?: versionName
+    } ?: labels.exportNotDetected
+    val installSource = when {
+        musicApp == null -> labels.exportNotDetected
+        musicApp.installSourcePackageName == null -> labels.exportUnknown
+        else -> {
+            val packageName = musicApp.installSourcePackageName
+            val label = musicApp.installSourceLabel
+                ?.ifBlank { packageName }
+                ?: packageName
+            "$label ($packageName)"
+        }
+    }
+
+    writer.appendLine("========== ${labels.exportEnvironmentTitle} ==========")
+    writer.appendLine(
+        String.format(
+            labels.exportModuleVersionFormat,
+            formatPluginVersion(environment.moduleVersionName, environment.moduleVersionCode),
+        )
+    )
+    if (environment.enabledPlugins.isEmpty()) {
+        writer.appendLine("${labels.exportEnabledPluginsTitle}: ${labels.exportNone}")
+    } else {
+        writer.appendLine("${labels.exportEnabledPluginsTitle}:")
+        environment.enabledPlugins.forEach { plugin ->
+            writer.appendLine(
+                String.format(
+                    labels.exportEnabledPluginFormat,
+                    plugin.displayName,
+                    plugin.id,
+                    formatPluginVersion(plugin.versionName, plugin.versionCode),
+                )
+            )
+        }
+    }
+    writer.appendLine(String.format(labels.exportDeviceModelFormat, environment.deviceModel))
+    writer.appendLine(String.format(labels.exportSystemVersionFormat, environment.systemVersion))
+    writer.appendLine(String.format(labels.exportAndroidVersionFormat, environment.androidVersion))
+    writer.appendLine(String.format(labels.exportCurrentMusicAppFormat, musicAppIdentity))
+    writer.appendLine(String.format(labels.exportMusicAppVersionFormat, musicAppVersion))
+    writer.appendLine(String.format(labels.exportMusicAppInstallSourceFormat, installSource))
+    writer.appendLine()
+
+    writer.appendLine("========== ${labels.exportSettingsTitle} ==========")
+    writer.appendLine(labels.exportSettingsNote)
+    val settingLines = LogExportSettings.lines(
+        context.getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE).all,
+        labels.settingLabels,
+    )
+    if (settingLines.isEmpty()) {
+        writer.appendLine(labels.exportNone)
+    } else {
+        settingLines.forEach(writer::appendLine)
+    }
+    writer.appendLine()
+
+    if (com.juren233.hyperlyricsenhanced.BuildConfig.DEBUG && SystemUiDiagnosticsExportClient.enabled) {
+        writer.appendLine("========== ${labels.systemUiDiagnosticsTitle} ==========")
+        runCatching {
+            val written = pullSystemUiDiagnostics(context, writer)
+            if (!written) writer.appendLine(labels.exportNone)
+        }.onFailure { error ->
+            writer.appendLine("SystemUI 诊断拉取失败: reason=${error.javaClass.simpleName}:${error.message.orEmpty()}")
+        }
+        writer.appendLine()
+    }
+
+    writer.appendLine("========== ${labels.appLogsTitle} ==========")
+    val appEntries = exportAppLogs(context, writer)
+    if (appEntries == 0) writer.appendLine(labels.noLogsFoundMsg)
+    writer.appendLine()
+
+    writer.appendLine("========== ${labels.moduleLogsTitle} ==========")
+    val moduleEntries = exportModuleLogs(context, writer)
+    if (moduleEntries == 0) writer.appendLine(labels.noLogsFoundMsg)
+}
 
 /**
  * 「导出全部日志」：环境信息、模块设置、应用日志与模块日志合并成一个文件。
@@ -60,10 +201,35 @@ fun rememberExportAllLogs(snackbarHostState: SnackbarHostState): () -> Unit {
         customValue = stringResource(R.string.export_setting_custom),
     )
     val appLogsTitle = stringResource(R.string.title_app_logs)
+    val systemUiDiagnosticsTitle = stringResource(R.string.export_systemui_diagnostics_title)
     val moduleLogsTitle = stringResource(R.string.title_module_logs)
     val noLogsFoundMsg = stringResource(R.string.no_logs_found)
     val exportSuccessMsg = stringResource(R.string.export_success)
     val exportFailedMsg = stringResource(R.string.format_export_failed)
+    val labels = ExportAllLogsLabels(
+        exportHeader = exportHeader,
+        exportTimeFormat = exportTimeFormat,
+        exportEnvironmentTitle = exportEnvironmentTitle,
+        exportModuleVersionFormat = exportModuleVersionFormat,
+        exportEnabledPluginsTitle = exportEnabledPluginsTitle,
+        exportEnabledPluginFormat = exportEnabledPluginFormat,
+        exportNone = exportNone,
+        exportDeviceModelFormat = exportDeviceModelFormat,
+        exportSystemVersionFormat = exportSystemVersionFormat,
+        exportAndroidVersionFormat = exportAndroidVersionFormat,
+        exportCurrentMusicAppFormat = exportCurrentMusicAppFormat,
+        exportMusicAppVersionFormat = exportMusicAppVersionFormat,
+        exportMusicAppInstallSourceFormat = exportMusicAppInstallSourceFormat,
+        exportNotDetected = exportNotDetected,
+        exportUnknown = exportUnknown,
+        exportSettingsTitle = exportSettingsTitle,
+        exportSettingsNote = exportSettingsNote,
+        settingLabels = exportSettingLabels,
+        systemUiDiagnosticsTitle = systemUiDiagnosticsTitle,
+        appLogsTitle = appLogsTitle,
+        moduleLogsTitle = moduleLogsTitle,
+        noLogsFoundMsg = noLogsFoundMsg,
+    )
     val exportAllLogsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain"),
         onResult = { uri ->
@@ -73,98 +239,11 @@ fun rememberExportAllLogs(snackbarHostState: SnackbarHostState): () -> Unit {
                     val output = context.contentResolver.openOutputStream(uri, "wt")
                         ?: throw IOException("Unable to open the selected file")
                     output.bufferedWriter(Charsets.UTF_8).use { writer ->
-                        writer.appendLine(exportHeader)
-                        writer.appendLine(
-                            String.format(
-                                exportTimeFormat,
-                                LocalDateTime.now().format(
-                                    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
-                                )
-                            )
-                        )
-                        writer.appendLine()
-
-                        val environment = LogExportEnvironmentCollector.collect(context)
-                        val musicApp = environment.musicApp
-                        val musicAppIdentity = musicApp?.let { "${it.label} (${it.packageName})" }
-                            ?: exportNotDetected
-                        val musicAppVersion = musicApp?.let { app ->
-                            val versionName = app.versionName.ifBlank { exportUnknown }
-                            app.versionCode?.let { "$versionName ($it)" } ?: versionName
-                        } ?: exportNotDetected
-                        val installSource = when {
-                            musicApp == null -> exportNotDetected
-                            musicApp.installSourcePackageName == null -> exportUnknown
-                            else -> {
-                                val packageName = musicApp.installSourcePackageName
-                                val label = musicApp.installSourceLabel
-                                    ?.ifBlank { packageName }
-                                    ?: packageName
-                                "$label ($packageName)"
-                            }
-                        }
-
-                        writer.appendLine("========== $exportEnvironmentTitle ==========")
-                        writer.appendLine(
-                            String.format(
-                                exportModuleVersionFormat,
-                                formatPluginVersion(environment.moduleVersionName, environment.moduleVersionCode),
-                            )
-                        )
-                        if (environment.enabledPlugins.isEmpty()) {
-                            writer.appendLine("$exportEnabledPluginsTitle: $exportNone")
-                        } else {
-                            writer.appendLine("$exportEnabledPluginsTitle:")
-                            environment.enabledPlugins.forEach { plugin ->
-                                writer.appendLine(
-                                    String.format(
-                                        exportEnabledPluginFormat,
-                                        plugin.displayName,
-                                        plugin.id,
-                                        formatPluginVersion(plugin.versionName, plugin.versionCode),
-                                    )
-                                )
-                            }
-                        }
-                        writer.appendLine(String.format(exportDeviceModelFormat, environment.deviceModel))
-                        writer.appendLine(String.format(exportSystemVersionFormat, environment.systemVersion))
-                        writer.appendLine(String.format(exportAndroidVersionFormat, environment.androidVersion))
-                        writer.appendLine(String.format(exportCurrentMusicAppFormat, musicAppIdentity))
-                        writer.appendLine(String.format(exportMusicAppVersionFormat, musicAppVersion))
-                        writer.appendLine(String.format(exportMusicAppInstallSourceFormat, installSource))
-                        writer.appendLine()
-
-                        writer.appendLine("========== $exportSettingsTitle ==========")
-                        writer.appendLine(exportSettingsNote)
-                        val settingLines = LogExportSettings.lines(
-                            context.getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE).all,
-                            exportSettingLabels,
-                        )
-                        if (settingLines.isEmpty()) {
-                            writer.appendLine(exportNone)
-                        } else {
-                            settingLines.forEach(writer::appendLine)
-                        }
-                        writer.appendLine()
-
-                        writer.appendLine("========== $appLogsTitle ==========")
-                        val appEntries = LogManager.exportLogs(
+                        exportAllLogsToWriter(
                             context = context,
-                            isAppLog = true,
-                            selectedLevel = LOG_EXPORT_LEVEL_DEBUG,
                             writer = writer,
+                            labels = labels,
                         )
-                        if (appEntries == 0) writer.appendLine(noLogsFoundMsg)
-                        writer.appendLine()
-
-                        writer.appendLine("========== $moduleLogsTitle ==========")
-                        val moduleEntries = LogManager.exportLogs(
-                            context = context,
-                            isAppLog = false,
-                            selectedLevel = LOG_EXPORT_LEVEL_DEBUG,
-                            writer = writer,
-                        )
-                        if (moduleEntries == 0) writer.appendLine(noLogsFoundMsg)
                     }
                     withContext(Dispatchers.Main) {
                         snackbarHostState.showSnackbar(

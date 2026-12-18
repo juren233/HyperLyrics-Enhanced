@@ -6,6 +6,7 @@
 
 package com.juren233.hyperlyricsenhanced.root
 
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -46,6 +47,8 @@ internal object LyricsAvailability {
     /** 时间轴收到带「歌词确认缺失」标记的占位歌曲。 */
     fun onFirstPartyReported() {
         firstPartyReported = true
+        SystemUiLyricDiagnostics.updateIslandState(firstPartyReported = true)
+        SystemUiLyricDiagnostics.record("availability", "first_party_unavailable")
         evaluate()
     }
 
@@ -59,7 +62,11 @@ internal object LyricsAvailability {
             wasFinal = finalUnavailable
             finalUnavailable = false
         }
-        if (wasFinal) notifyListeners()
+        SystemUiLyricDiagnostics.updateIslandState(firstPartyReported = false, finalUnavailable = false)
+        if (wasFinal) {
+            SystemUiLyricDiagnostics.record("availability", "availability_reset")
+            notifyListeners()
+        }
     }
 
     private fun evaluate() {
@@ -69,7 +76,11 @@ internal object LyricsAvailability {
             finalUnavailable = true
             true
         }
-        if (changed) notifyListeners()
+        if (changed) {
+            SystemUiLyricDiagnostics.updateIslandState(finalUnavailable = true)
+            SystemUiLyricDiagnostics.record("availability", "final_lyrics_unavailable")
+            notifyListeners()
+        }
     }
 
     private fun notifyListeners() = listeners.forEach { it() }

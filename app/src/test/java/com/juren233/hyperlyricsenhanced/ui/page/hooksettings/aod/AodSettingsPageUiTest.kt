@@ -1034,6 +1034,38 @@ class AodSettingsPageUiTest {
     }
 
     @Test
+    fun `standby orientation card appears directly above animated cover card with auto portrait landscape options`() {
+        prefs.edit(commit = true) {
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+        }
+        launch { LockScreenAodSettingsPage() }
+
+        val orientationLabel = RuntimeEnvironment.getApplication().getString(R.string.title_aod_standby_orientation)
+        val animatedCoverLabel = RuntimeEnvironment.getApplication().getString(R.string.title_aod_standby_animated_cover)
+        val autoLabel = RuntimeEnvironment.getApplication().getString(R.string.option_aod_standby_orientation_auto)
+        val portraitLabel = RuntimeEnvironment.getApplication().getString(R.string.option_aod_standby_orientation_portrait)
+        val landscapeLabel = RuntimeEnvironment.getApplication().getString(R.string.option_aod_standby_orientation_landscape)
+
+        val orientationBounds = compose.onNodeWithText(orientationLabel).getUnclippedBoundsInRoot()
+        val animatedBounds = compose.onNodeWithText(animatedCoverLabel).getUnclippedBoundsInRoot()
+        assertTrue(orientationBounds.top < animatedBounds.top)
+        assertEquals(1, count(autoLabel))
+
+        compose.onNodeWithText(orientationLabel).performClick()
+        compose.waitForIdle()
+        assertTrue(count(autoLabel) >= 1)
+        assertEquals(1, count(portraitLabel))
+        assertEquals(1, count(landscapeLabel))
+
+        compose.onNodeWithText(portraitLabel).performClick()
+        compose.waitForIdle()
+        assertEquals(
+            RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION, -1),
+        )
+    }
+
+    @Test
     fun `standby animated cover card renders above time card and updates full-height preview without black borders`() {
         val brightCover = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
             eraseColor(AndroidColor.rgb(255, 190, 90))
@@ -1041,6 +1073,10 @@ class AodSettingsPageUiTest {
         val brightPlaying = playing().copy(cover = brightCover)
         prefs.edit(commit = true) {
             putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+            putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION,
+                RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE,
+            )
         }
         controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller!!.get()

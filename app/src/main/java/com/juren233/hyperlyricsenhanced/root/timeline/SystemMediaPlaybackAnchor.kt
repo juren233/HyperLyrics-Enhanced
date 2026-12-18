@@ -21,6 +21,7 @@ import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.common.media.MediaSessionMetadataAdapter
 import com.juren233.hyperlyricsenhanced.common.media.MediaSessionMetadataSanitizer
 import com.juren233.hyperlyricsenhanced.common.media.SanitizedTrack
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.RuntimeResourceCleanup
 import com.juren233.hyperlyricsenhanced.root.utils.RuntimeCallbackGate
@@ -299,6 +300,12 @@ class SystemMediaPlaybackAnchor(
                 if (BuildConfig.DEBUG) {
                     HookLogger.d(TAG, "活动会话切换: pkg=${preferred?.packageName}")
                 }
+                SystemUiLyricDiagnostics.record(
+                    stage = "anchor",
+                    event = "anchor_session_selected",
+                    playerPkg = preferred?.packageName.orEmpty(),
+                    extra = { mapOf("sessions" to controllers.size.toString()) },
+                )
                 sampleController(preferred)
             } else {
                 // 保持同一会话也要低频补采样（MIUI 息屏后可能不派发回调）。
@@ -314,6 +321,14 @@ class SystemMediaPlaybackAnchor(
             if (currentTrack != null) {
                 currentTrack = null
                 currentAnchor = null
+                SystemUiLyricDiagnostics.updateAnchorState(
+                    pkg = null,
+                    trackRef = "none",
+                    durationMs = 0L,
+                    usable = false,
+                    playing = false,
+                )
+                SystemUiLyricDiagnostics.record("anchor", "anchor_cleared")
                 listeners.forEach { it.onTrackChanged(null) }
             }
             timelineAdvancing = false
@@ -330,6 +345,31 @@ class SystemMediaPlaybackAnchor(
             // 新会话/新曲目未采到自己的位置前，旧锚点绝不得被新内容沿用。
             currentAnchor = null
             HookLogger.i(TAG, "媒体身份变化: pkg=${track?.packageName}, title=${track?.title}")
+            if (SystemUiLyricDiagnostics.enabled) {
+                val trackRef = if (track == null) "none" else SystemUiLyricDiagnostics.resolveTrackRef(
+                    packageName = track.packageName,
+                    title = track.title,
+                    artist = track.artist,
+                    songId = null,
+                    mediaId = track.mediaId,
+                    trackToken = track.trackToken,
+                )
+                SystemUiLyricDiagnostics.updateAnchorState(
+                    pkg = track?.packageName,
+                    trackRef = trackRef,
+                    durationMs = track?.durationMs ?: 0L,
+                    usable = sessionUsable,
+                    playing = playbackActive,
+                )
+                SystemUiLyricDiagnostics.record(
+                    stage = "anchor",
+                    event = "anchor_track_changed",
+                    playerPkg = track?.packageName.orEmpty(),
+                    trackRef = trackRef,
+                    durationMs = track?.durationMs,
+                    extra = { mapOf("polluted" to (track?.polluted == true).toString()) },
+                )
+            }
             listeners.forEach { it.onTrackChanged(track) }
         } else if (track != null && track != currentTrack) {
             // 同一曲（键不变）展示信息变化：如 Apple Music 原名恢复后重发元数据。
@@ -369,6 +409,31 @@ class SystemMediaPlaybackAnchor(
     private fun publishSessionValidity(usable: Boolean) {
         if (sessionUsable == usable) return
         sessionUsable = usable
+        if (SystemUiLyricDiagnostics.enabled) {
+            val track = currentTrack
+            val trackRef = if (track == null) "none" else SystemUiLyricDiagnostics.resolveTrackRef(
+                packageName = track.packageName,
+                title = track.title,
+                artist = track.artist,
+                songId = null,
+                mediaId = track.mediaId,
+                trackToken = track.trackToken,
+            )
+            SystemUiLyricDiagnostics.updateAnchorState(
+                pkg = track?.packageName,
+                trackRef = trackRef,
+                durationMs = track?.durationMs ?: 0L,
+                usable = usable,
+                playing = playbackActive,
+            )
+            SystemUiLyricDiagnostics.record(
+                stage = "anchor",
+                event = "anchor_validity_changed",
+                playerPkg = track?.packageName.orEmpty(),
+                trackRef = trackRef,
+                extra = { mapOf("usable" to usable.toString()) },
+            )
+        }
         listeners.forEach { it.onSessionValidityChanged(usable) }
     }
 
@@ -376,6 +441,31 @@ class SystemMediaPlaybackAnchor(
         if (!running) return
         if (active == playbackActive) return
         playbackActive = active
+        if (SystemUiLyricDiagnostics.enabled) {
+            val track = currentTrack
+            val trackRef = if (track == null) "none" else SystemUiLyricDiagnostics.resolveTrackRef(
+                packageName = track.packageName,
+                title = track.title,
+                artist = track.artist,
+                songId = null,
+                mediaId = track.mediaId,
+                trackToken = track.trackToken,
+            )
+            SystemUiLyricDiagnostics.updateAnchorState(
+                pkg = track?.packageName,
+                trackRef = trackRef,
+                durationMs = track?.durationMs ?: 0L,
+                usable = sessionUsable,
+                playing = active,
+            )
+            SystemUiLyricDiagnostics.record(
+                stage = "anchor",
+                event = "anchor_playback_changed",
+                playerPkg = track?.packageName.orEmpty(),
+                trackRef = trackRef,
+                playing = active,
+            )
+        }
         listeners.forEach { it.onPlaybackStateChanged(active) }
     }
 

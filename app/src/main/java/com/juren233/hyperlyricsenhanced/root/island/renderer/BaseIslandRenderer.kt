@@ -13,6 +13,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.SpaceGateRichLyricLineView
 import com.juren233.hyperlyricsenhanced.root.HookEntry
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.SystemUiScreenStateMonitor
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.island.IslandAlbumCoverStyleHooker
 import com.juren233.hyperlyricsenhanced.root.island.IslandContentUpdateCoordinator
 import com.juren233.hyperlyricsenhanced.root.island.IslandGaplessSeam
@@ -210,21 +211,25 @@ object BaseIslandRenderer : IslandRenderer {
         }
         if (!prefs.getBoolean(RootConstants.KEY_HOOK_ENABLE_HYPER_ISLAND, RootConstants.DEFAULT_HOOK_ENABLE_HYPER_ISLAND)) {
             clearAllViews()
+            recordIslandState("hidden", "feature_disabled", 0, 0)
             DisplayDiagnosticLogger.log("ISLAND", "hidden", "feature_disabled")
             return
         }
         if (!shouldRenderInjectedIsland()) {
             if (isPureMusicNativeActive()) {
                 refreshPureMusicNative(prefs)
+                recordIslandState("hidden", "pure_music_system_compact", 0, 0)
                 DisplayDiagnosticLogger.log("ISLAND", "hidden", "pure_music_system_compact")
                 return
             }
             clearActiveViewsForPause()
+            recordIslandState("hidden", "pause_policy", 0, 0)
             DisplayDiagnosticLogger.log("ISLAND", "hidden", "pause_policy")
             return
         }
 
         val lyricPkg = LyriconDataBridge.currentLyricPackageName?.takeIf { it.isNotEmpty() } ?: run {
+            recordIslandState("skipped", "package_missing", 0, 0)
             DisplayDiagnosticLogger.log("ISLAND", "skipped", "package_missing")
             return
         }
@@ -240,6 +245,7 @@ object BaseIslandRenderer : IslandRenderer {
             return
         }
         if (activeViews.isEmpty()) {
+            recordIslandState("skipped", "no_attached_view", 0, 0)
             DisplayDiagnosticLogger.log("ISLAND", "skipped", "no_attached_view")
             // 双播冲突断供窗口：重挂无目标时用最后一次媒体数据驱动原生重建媒体岛。
             IslandMediaReinstater.reinstateIfEligible(lyricPkg, reason = "no_attached_view")
@@ -274,6 +280,12 @@ object BaseIslandRenderer : IslandRenderer {
                     IslandHostFacade.triggerSystemRelayout(cv)
                 }
                 val injected = IslandLyricTextInjector.hasInjectedLyricView(cv)
+                recordIslandState(
+                    state = if (injected) "present" else "skipped",
+                    reason = if (injected) "injected_view_present" else "injection_unavailable",
+                    attachedViews = activeViews.size,
+                    injectedViews = if (injected) activeViews.size else 0,
+                )
                 val hostDiagnostic = if (BuildConfig.DEBUG) runCatching {
                     val shown = cv.isShown
                     val attached = cv.isAttachedToWindow
@@ -334,6 +346,7 @@ object BaseIslandRenderer : IslandRenderer {
             return
         }
         if (activeViews.isEmpty()) {
+            recordIslandState("skipped", "no_attached_view", 0, 0)
             DisplayDiagnosticLogger.log("ISLAND", "skipped", "no_attached_view")
             // 双播冲突断供窗口：重挂无目标时用最后一次媒体数据驱动原生重建媒体岛。
             IslandMediaReinstater.reinstateIfEligible(lyricPkg, reason = "no_attached_view")
@@ -377,6 +390,7 @@ object BaseIslandRenderer : IslandRenderer {
                             } else {
                                 injectionRecoveryFailures[cv] = consecutiveFailures
                             }
+                            recordIslandState("skipped", "injected_view_recovery_failed", activeViews.size, 0)
                             DisplayDiagnosticLogger.logLazy(
                                 channel = "ISLAND",
                                 result = "skipped",
@@ -505,6 +519,15 @@ object BaseIslandRenderer : IslandRenderer {
         playbackActive = isPlaying
         IslandAlbumCoverStyleHooker.onPlaybackStateChanged(isPlaying)
         IslandProgressGlowController.onPlaybackStateChanged(isPlaying)
+        SystemUiLyricDiagnostics.updateIslandState(playbackActive = isPlaying)
+        SystemUiLyricDiagnostics.record(
+            stage = "island",
+            event = "island_playback_state",
+            reason = transition.name.lowercase(),
+            playerPkg = LyriconDataBridge.currentLyricPackageName.orEmpty(),
+            playing = isPlaying,
+            extra = { mapOf("behaviorAfterPause" to behavior.toString()) },
+        )
         HookLogger.d("BaseIslandRenderer", "播放状态变化: 正在播放=$isPlaying")
 
         when (transition) {
@@ -562,6 +585,7 @@ object BaseIslandRenderer : IslandRenderer {
     private fun commitDeferredNativeRestore() {
         if (!pauseTransitionGuard.consumeNativeRestore(playbackActive)) return
         clearActiveViewsForPause()
+        recordIslandState("hidden", "pause_policy_restore_native", 0, 0)
         DisplayDiagnosticLogger.log(
             channel = "ISLAND",
             result = "hidden",
@@ -678,6 +702,13 @@ object BaseIslandRenderer : IslandRenderer {
         pauseTransitionGuard.reset()
         playbackActive = false
         clearedByPause = true
+        SystemUiLyricDiagnostics.updateIslandState(playbackActive = false, lastState = "cleared", lastReason = "clear_all_views", attachedViews = 0, injectedViews = 0)
+        SystemUiLyricDiagnostics.record(
+            stage = "island",
+            event = "island_views_cleared",
+            playerPkg = LyriconDataBridge.currentLyricPackageName.orEmpty(),
+            playing = false,
+        )
         IslandViewRegistry.snapshotAttached()
             .forEach { (cv, _) ->
                 cv.post {
@@ -878,6 +909,47 @@ object BaseIslandRenderer : IslandRenderer {
         val leftRestored = updateSlot(cv, IslandProbeUtils.LEFT_TEST_VIEW_TAG, config.leftMode, prefs, config, mediaInfo)
         val rightRestored = updateSlot(cv, IslandProbeUtils.RIGHT_TEST_VIEW_TAG, config.rightMode, prefs, config, mediaInfo)
         return leftRestored || rightRestored || iconVisibilityChanged
+    }
+
+    private fun recordIslandState(
+        state: String,
+        reason: String,
+        attachedViews: Int,
+        injectedViews: Int,
+    ) {
+        if (!SystemUiLyricDiagnostics.enabled) return
+        val song = LyriconDataBridge.currentSong
+        val lines = song?.lyrics?.size ?: 0
+        val nonBlank = song?.lyrics?.count { !it.text.isNullOrBlank() } ?: 0
+        val pkg = LyriconDataBridge.currentLyricPackageName.orEmpty()
+        val isInterlude = LyriconDataBridge.currentInterludeType != null
+        val emptyWhilePlaying = playbackActive && nonBlank == 0 && !isInterlude && !LyriconDataBridge.isTextMode
+        SystemUiLyricDiagnostics.updateIslandState(
+            playbackActive = playbackActive,
+            lastState = state,
+            lastReason = reason,
+            attachedViews = attachedViews,
+            injectedViews = injectedViews,
+        )
+        val sig = "$state|$reason|$pkg|$playbackActive|$lines|$nonBlank|$attachedViews|$injectedViews|$emptyWhilePlaying"
+        SystemUiLyricDiagnostics.recordIfChanged(
+            dedupeKey = "island/render_state",
+            signature = sig,
+            stage = "island",
+            event = if (emptyWhilePlaying) "island_empty_while_playing" else "island_render_state",
+            reason = reason,
+            playerPkg = pkg,
+            lines = lines,
+            nonBlankLines = nonBlank,
+            playing = playbackActive,
+            extra = {
+                mapOf(
+                    "state" to state,
+                    "attached" to attachedViews.toString(),
+                    "injected" to injectedViews.toString(),
+                )
+            },
+        )
     }
 
     private fun refreshLyricTimingCache(song: Song?) {

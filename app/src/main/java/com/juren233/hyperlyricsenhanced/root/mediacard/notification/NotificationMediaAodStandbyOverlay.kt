@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -28,6 +29,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
+import android.hardware.SensorManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -43,6 +45,7 @@ import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.OrientationEventListener
 import android.view.RoundedCorner
 import android.view.TextureView
 import android.view.View
@@ -148,6 +151,12 @@ internal class StandbyOverlay(
     private var lastBindPackageName: String? = null
     private var lastBindAnimatedCoverMode: Int =
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER
+    private var appliedOrientationMode: Int =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION
+    private var orientationEventListener: OrientationEventListener? = null
+    private var orientationListenerEnabled: Boolean = false
+    internal val isOrientationListenerEnabledForTest: Boolean
+        get() = orientationListenerEnabled
     private var animatedArtworkCacheListenerRegistered: Boolean = false
     private val animatedArtworkCacheListener: () -> Unit = {
         mainHandler.post { refreshAnimatedArtworkFromCache() }
@@ -273,6 +282,7 @@ internal class StandbyOverlay(
     internal fun setCoverAspectRatioForTest(aspectRatio: Float) {
         currentCoverAspectRatio = aspectRatio
         root.heroCoverLayer.setCoverAspectRatio(aspectRatio)
+        contentRowView?.setCoverAspectRatio(aspectRatio)
         applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = true)
     }
     internal var isMorphBlurAppliedForTest: Boolean = false
@@ -361,7 +371,15 @@ internal class StandbyOverlay(
 
     init {
         root.coverHitTargetProvider = { coverCard }
+        root.onAttachedToWindowCallback = {
+            root.refreshDisplayRotationAndState()
+            syncOrientationListener()
+        }
+        root.onOrientationStateChanged = {
+            handleRootOrientationStateChanged()
+        }
         root.onDetachedFromWindowCallback = {
+            syncOrientationListener()
             setPreventScreenOffEnabled(false)
             stopChargingUpdates()
             NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
@@ -396,11 +414,68 @@ internal class StandbyOverlay(
                 v.pivotX = fadeLayout?.let {
                     it.resolvedCoreLeftPx(v.width) + it.resolvedCoreWidthPx(v.width) / 2f
                 } ?: (v.width / 2f)
-                v.pivotY = v.height / 2f
+                v.pivotY = fadeLayout?.let {
+                    it.resolvedCoreHeightPx(v.height) / 2f
+                } ?: (v.height / 2f)
                 if (!released && (enterAnimator != null || exitAnimator != null || transitionProgress < 0.999f)) {
                     applyMorphFrame(transitionProgress, entering = !isExiting)
                 }
             }
+        }
+    }
+
+    private fun shouldMonitorOrientationSensor(): Boolean =
+        !released &&
+            !isExiting &&
+            lifetime.allowsUpdates &&
+            appliedOrientationMode == RootConstants.AOD_STANDBY_ORIENTATION_AUTO &&
+            root.isAttachedToWindow &&
+            root.isShown &&
+            root.windowVisibility == View.VISIBLE
+
+    internal fun syncOrientationListener() {
+        val wantEnabled = shouldMonitorOrientationSensor()
+        if (wantEnabled) {
+            val listener = orientationEventListener ?: object : OrientationEventListener(
+                root.context,
+                SensorManager.SENSOR_DELAY_NORMAL,
+            ) {
+                override fun onOrientationChanged(orientation: Int) {
+                    if (released || isExiting || !orientationListenerEnabled) return
+                    root.onSensorOrientationSample(orientation)
+                }
+            }.also { orientationEventListener = it }
+            if (!orientationListenerEnabled) {
+                orientationListenerEnabled = true
+                runCatching { listener.enable() }
+            }
+        } else if (orientationListenerEnabled || released || isExiting) {
+            orientationListenerEnabled = false
+            runCatching { orientationEventListener?.disable() }
+            if (released || isExiting) {
+                orientationEventListener = null
+            }
+        }
+    }
+
+    private fun handleRootOrientationStateChanged() {
+        if (released) return
+        if (transitionProgress < 0.999f) {
+            applyMorphFrame(transitionProgress, entering = !isExiting)
+        } else {
+            applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = false)
+        }
+        animatedCoverPlayer?.refreshTransform()
+        if (currentNotificationFrame.active) {
+            root.notificationLayer.requestLayout()
+            root.notificationLayer.applyFrame(currentNotificationFrame)
+        }
+        if (currentChargingFrame.active) {
+            root.chargingLayer.requestLayout()
+            root.chargingLayer.applyFrame(currentChargingFrame)
+        }
+        if (currentNotificationFrame.active || currentChargingFrame.active) {
+            applyStandbyOverlayUnderlayEffects()
         }
     }
 
@@ -468,6 +543,10 @@ internal class StandbyOverlay(
         if (released || isExiting || !lifetime.allowsUpdates) return
         val activePlayback = playing && aodActive
         appliedPlaying = activePlayback
+        val targetOrientationMode = StandbyAodPolicy.sanitizeOrientationMode(style.standbyOrientationMode)
+        appliedOrientationMode = targetOrientationMode
+        root.updateOrientationMode(targetOrientationMode)
+        syncOrientationListener()
         if (!StandbyNotificationPolicy.isEnabled(style.standbyNotificationMode) && currentNotificationFrame.active) {
             cancelNotification()
         }
@@ -1101,6 +1180,7 @@ internal class StandbyOverlay(
     ) {
         if (released || isExiting) return
         isExiting = true
+        syncOrientationListener()
         onChargingPlaybackCompleted = null
         onChargingCancelledByUnplug = null
         setManualLockScreenMode(
@@ -1292,7 +1372,7 @@ internal class StandbyOverlay(
     }
 
     private fun resolveCoverMetrics(containerW: Int, containerH: Int): StandbyLayoutMetrics {
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
+        val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
         val insets = root.landscapeCutoutInsets
         return StandbyAodPolicy.resolveLayoutMetrics(
             canvasWidth = geometry.canvasWidth.toFloat(),
@@ -1302,6 +1382,8 @@ internal class StandbyOverlay(
             density = density,
             fullHeightFraction = fullHeightCoverFraction,
             coverAspectRatio = currentCoverAspectRatio,
+            cutoutTop = insets.top.toFloat(),
+            cutoutBottom = insets.bottom.toFloat(),
         )
     }
 
@@ -1333,6 +1415,7 @@ internal class StandbyOverlay(
         val clamped = progress.coerceIn(0f, 1f)
         transitionProgress = clamped
         val (containerW, containerH) = resolveContainerDimensions()
+        val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
         val coverRect = resolveCoverRectInCanvas(containerW, containerH)
         val fadeLayout = coverCard as? StandbyCoverFadeFrameLayout
         val metrics = resolveCoverMetrics(containerW, containerH)
@@ -1347,13 +1430,14 @@ internal class StandbyOverlay(
             metrics.coverCoreLeftOffset
         }
         val coreW = coverRect.width.coerceAtLeast(1f)
-        if (coverCard.width > 0 && coverCard.height > 0) {
-            coverCard.pivotX = coreLeft + coreW / 2f
-            coverCard.pivotY = coverCard.height / 2f
+        val viewH = (coverCard.height.takeIf { it > 0 }?.toFloat() ?: coverRect.height).coerceAtLeast(1f)
+        val resolvedCoreH = if (coverCard.height > 0) {
+            fadeLayout?.resolvedCoreHeightPx(coverCard.height)?.toFloat() ?: viewH
         } else {
-            coverCard.pivotX = coreLeft + coreW / 2f
-            coverCard.pivotY = coverRect.height / 2f
+            metrics.coverCoreHeight.coerceIn(1f, viewH)
         }
+        coverCard.pivotX = coreLeft + coreW / 2f
+        coverCard.pivotY = resolvedCoreH / 2f
         val coverHasArtwork = ownedCoverBitmap != null || coverImageView.drawable != null
         val frame = StandbyAodPolicy.evaluateMorphState(
             progress = clamped,
@@ -1366,6 +1450,9 @@ internal class StandbyOverlay(
             coverHasArtwork = coverHasArtwork,
             screenCornerRadiusPx = root.screenCornerRadiusPx,
             fullHeightFraction = fullHeightCoverFraction,
+            geometry = geometry,
+            coverCoreHeightPx = resolvedCoreH,
+            isPortraitLayout = metrics.isPortraitLayout,
         )
         root.alpha = 1f
         root.backdropScrim.alpha = frame.backdropAlpha
@@ -1382,7 +1469,6 @@ internal class StandbyOverlay(
             flowBackground.pivotX = flowBackground.width / 2f
             flowBackground.pivotY = flowBackground.height / 2f
         } else {
-            val geometry = StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
             flowBackground.pivotX = geometry.canvasWidth / 2f
             flowBackground.pivotY = geometry.canvasHeight / 2f
         }
@@ -1404,13 +1490,16 @@ internal class StandbyOverlay(
             coverCard.elevation = targetElevation
         }
 
-        val viewH = (coverCard.height.takeIf { it > 0 }?.toFloat() ?: coverRect.height).coerceAtLeast(1f)
         val targetCorner = if (clamped >= 0.999f) {
             when {
                 fullHeightCoverFraction >= 0.999f -> 0f
                 fullHeightCoverFraction > 0.001f -> {
-                    val sidePx = minOf(coreW, viewH)
-                    StandbyAodPolicy.resolveCoverCornerRadiusPx(sidePx, fullHeightCoverFraction)
+                    val sidePx = minOf(coreW, resolvedCoreH)
+                    StandbyAodPolicy.resolveCoverCornerRadiusPx(
+                        sidePx,
+                        fullHeightCoverFraction,
+                        isPortraitLayout = metrics.isPortraitLayout,
+                    )
                 }
                 else -> null
             }
@@ -1429,6 +1518,7 @@ internal class StandbyOverlay(
             fadeFraction = frame.coverFadeFraction,
             albumAspectRatio = albumAspectRatio,
             coreExpandFraction = frame.coverCoreExpandFraction,
+            coreHeightPx = resolvedCoreH,
         )
         val (visibleCoreW, visibleCoreH) = StandbyAodPolicy.resolveDynamicCoverStaticVisibleSize(
             coreWidthPx = coreW,
@@ -1436,6 +1526,7 @@ internal class StandbyOverlay(
             fullHeightFraction = fullHeightCoverFraction,
             coreExpandFraction = frame.coverCoreExpandFraction,
             albumAspectRatio = albumAspectRatio,
+            coreHeightPx = resolvedCoreH,
         )
         lastStaticCoverVisibleWidthPx = visibleCoreW
         lastStaticCoverVisibleHeightPx = visibleCoreH
@@ -2033,7 +2124,7 @@ internal class StandbyOverlay(
             contentUnderlayLayer.pivotY = contentUnderlayLayer.height / 2f
         } else {
             val (containerW, containerH) = resolveContainerDimensions()
-            val geometry = StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
+            val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
             contentUnderlayLayer.pivotX = geometry.canvasWidth / 2f
             contentUnderlayLayer.pivotY = geometry.canvasHeight / 2f
         }
@@ -2197,6 +2288,9 @@ internal class StandbyOverlay(
         cancelNotification()
         stopChargingUpdates()
         released = true
+        syncOrientationListener()
+        root.onAttachedToWindowCallback = null
+        root.onOrientationStateChanged = null
         root.configureManualTouchExit(
             enabled = false,
             exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
@@ -2330,6 +2424,7 @@ internal class StandbyOverlay(
         val aspectChanged = abs(currentCoverAspectRatio - targetAspectRatio) > 0.001f
         currentCoverAspectRatio = targetAspectRatio
         root.heroCoverLayer.setCoverAspectRatio(targetAspectRatio)
+        contentRowView?.setCoverAspectRatio(targetAspectRatio)
         fullHeightCoverActive = useFullHeight
         if (!hasBoundCoverStyle || !root.isShown || !hasInitializedFocus) {
             hasBoundCoverStyle = true
@@ -2441,7 +2536,7 @@ internal class StandbyOverlay(
             applyMorphFrame(transitionProgress, entering = !isExiting)
         } else {
             val (containerW, containerH) = resolveContainerDimensions()
-            val geometry = StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
+            val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
             val insets = root.landscapeCutoutInsets
             val metrics = StandbyAodPolicy.resolveLayoutMetrics(
                 canvasWidth = geometry.canvasWidth.toFloat(),
@@ -2451,17 +2546,21 @@ internal class StandbyOverlay(
                 density = density,
                 fullHeightFraction = clamped,
                 coverAspectRatio = currentCoverAspectRatio,
+                cutoutTop = insets.top.toFloat(),
+                cutoutBottom = insets.bottom.toFloat(),
             )
             val elevationFraction = StandbyAodPolicy.resolveCoverElevationFraction(clamped, 1f)
             coverCard.elevation = StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP * density * elevationFraction
             val coreExpandFraction = StandbyAodPolicy.resolveCoverCoreExpandFraction(clamped, 1f)
             val fadeFraction = StandbyAodPolicy.resolveCoverFadeFraction(clamped, 1f)
+            val resolvedCoreH = metrics.coverCoreHeight.coerceIn(1f, metrics.coverSide.coerceAtLeast(1f))
             val cornerPx = when {
                 clamped <= 0.001f -> null
                 clamped >= 0.999f -> 0f
                 else -> StandbyAodPolicy.resolveCoverCornerRadiusPx(
-                    minOf(metrics.coverCoreWidth, metrics.coverSide),
+                    minOf(metrics.coverCoreWidth, resolvedCoreH),
                     clamped,
+                    isPortraitLayout = metrics.isPortraitLayout,
                 )
             }
             val outlineBounds = StandbyAodPolicy.resolveDynamicCoverMorphOutlineBounds(
@@ -2473,6 +2572,7 @@ internal class StandbyOverlay(
                 fadeFraction = fadeFraction,
                 albumAspectRatio = null,
                 coreExpandFraction = coreExpandFraction,
+                coreHeightPx = resolvedCoreH,
             )
             val (visibleCoreW, visibleCoreH) = StandbyAodPolicy.resolveDynamicCoverStaticVisibleSize(
                 coreWidthPx = metrics.coverCoreWidth,
@@ -2480,6 +2580,7 @@ internal class StandbyOverlay(
                 fullHeightFraction = clamped,
                 coreExpandFraction = coreExpandFraction,
                 albumAspectRatio = null,
+                coreHeightPx = resolvedCoreH,
             )
             lastStaticCoverVisibleWidthPx = visibleCoreW
             lastStaticCoverVisibleHeightPx = visibleCoreH
@@ -2517,6 +2618,8 @@ internal class StandbyOverlay(
                     coreLeftOffsetPx = metrics.coverCoreLeftOffset,
                     coreWidthPx = metrics.coverCoreWidth,
                     leftBlurWidthPx = metrics.leftBlurWidth,
+                    coreHeightPx = resolvedCoreH,
+                    verticalFade = metrics.isPortraitLayout,
                 )
                 setFullHeightAppearance(
                     fullHeightFraction = clamped,
@@ -2541,7 +2644,14 @@ internal class StandbyOverlay(
     }
 
     internal fun onHostVisibilityChanged(visible: Boolean) {
-        if (released || isExiting) return
+        if (released || isExiting) {
+            syncOrientationListener()
+            return
+        }
+        if (visible) {
+            root.refreshDisplayRotationAndState()
+        }
+        syncOrientationListener()
         if (!visible) {
             animatedCoverPlayer?.stopAndResetSurfaceState()
         } else if (appliedPlaying) {
@@ -4137,6 +4247,8 @@ internal class StandbyMorphFrame(context: Context) : FrameLayout(context) {
         clipToPadding = true
     }
 
+    internal var resolveCanvasGeometry: ((Int, Int) -> StandbyCanvasGeometry)? = null
+
     private var clipRect: StandbyRect? = null
     private var clipCornerRadiusPx: Float = 0f
 
@@ -4188,7 +4300,8 @@ internal class StandbyMorphFrame(context: Context) : FrameLayout(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
+        val geometry = resolveCanvasGeometry?.invoke(width, height)
+            ?: StandbyAodPolicy.resolveCanvasGeometry(width, height)
         landscapeCanvas.measure(
             MeasureSpec.makeMeasureSpec(geometry.canvasWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(geometry.canvasHeight, MeasureSpec.EXACTLY),
@@ -4199,7 +4312,8 @@ internal class StandbyMorphFrame(context: Context) : FrameLayout(context) {
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val width = (right - left).coerceAtLeast(1)
         val height = (bottom - top).coerceAtLeast(1)
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
+        val geometry = resolveCanvasGeometry?.invoke(width, height)
+            ?: StandbyAodPolicy.resolveCanvasGeometry(width, height)
         val childLeft = (width - geometry.canvasWidth) / 2
         val childTop = (height - geometry.canvasHeight) / 2
         landscapeCanvas.layout(
@@ -4287,12 +4401,16 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
                 density = density,
                 fullHeightFraction = fullHeightFraction,
                 coverAspectRatio = coverAspectRatio,
+                cutoutTop = cutoutInsets.top.toFloat(),
+                cutoutBottom = cutoutInsets.bottom.toFloat(),
             )
             lastMetrics = metrics
             (card as? StandbyCoverFadeFrameLayout)?.setCoreLayoutMetrics(
                 coreLeftOffsetPx = metrics.coverCoreLeftOffset,
                 coreWidthPx = metrics.coverCoreWidth,
                 leftBlurWidthPx = metrics.leftBlurWidth,
+                coreHeightPx = metrics.coverCoreHeight,
+                verticalFade = metrics.isPortraitLayout,
             )
             val coverWidthPx = metrics.coverWidth.roundToInt().coerceAtLeast(1)
             val coverHeightPx = metrics.coverSide.roundToInt().coerceAtLeast(1)
@@ -4316,11 +4434,15 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
             density = density,
             fullHeightFraction = fullHeightFraction,
             coverAspectRatio = coverAspectRatio,
+            cutoutTop = cutoutInsets.top.toFloat(),
+            cutoutBottom = cutoutInsets.bottom.toFloat(),
         )
         (card as? StandbyCoverFadeFrameLayout)?.setCoreLayoutMetrics(
             coreLeftOffsetPx = metrics.coverCoreLeftOffset,
             coreWidthPx = metrics.coverCoreWidth,
             leftBlurWidthPx = metrics.leftBlurWidth,
+            coreHeightPx = metrics.coverCoreHeight,
+            verticalFade = metrics.isPortraitLayout,
         )
         val coverLeft = metrics.coverLeft.roundToInt()
         val coverTop = metrics.coverTop.roundToInt()
@@ -4336,6 +4458,7 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
  */
 internal class StandbyHeroCoverLayer(context: Context) : FrameLayout(context) {
     val heroCanvas = StandbyHeroCanvas(context)
+    internal var resolveCanvasGeometry: ((Int, Int) -> StandbyCanvasGeometry)? = null
 
     init {
         clipChildren = false
@@ -4368,7 +4491,8 @@ internal class StandbyHeroCoverLayer(context: Context) : FrameLayout(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
+        val geometry = resolveCanvasGeometry?.invoke(width, height)
+            ?: StandbyAodPolicy.resolveCanvasGeometry(width, height)
         heroCanvas.measure(
             MeasureSpec.makeMeasureSpec(geometry.canvasWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(geometry.canvasHeight, MeasureSpec.EXACTLY),
@@ -4379,7 +4503,8 @@ internal class StandbyHeroCoverLayer(context: Context) : FrameLayout(context) {
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val width = (right - left).coerceAtLeast(1)
         val height = (bottom - top).coerceAtLeast(1)
-        val geometry = StandbyAodPolicy.resolveCanvasGeometry(width, height)
+        val geometry = resolveCanvasGeometry?.invoke(width, height)
+            ?: StandbyAodPolicy.resolveCanvasGeometry(width, height)
         val childLeft = (width - geometry.canvasWidth) / 2
         val childTop = (height - geometry.canvasHeight) / 2
         heroCanvas.layout(
@@ -4415,7 +4540,21 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
     var onLandscapeCutoutInsetsChanged: ((StandbyLandscapeCutoutInsets) -> Unit)? = null
     var onOverlayVisibilityChanged: ((Boolean) -> Unit)? = null
     var coverHitTargetProvider: (() -> View?)? = null
+    var onAttachedToWindowCallback: (() -> Unit)? = null
     var onDetachedFromWindowCallback: (() -> Unit)? = null
+    var onOrientationStateChanged: (() -> Unit)? = null
+    internal var displayRotationProviderForTest: (() -> Int)? = null
+    internal var orientationMode: Int = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION
+        private set
+    internal var displayRotation: Int = StandbyAodPolicy.DISPLAY_ROTATION_0
+        private set
+    internal var lastValidSensorQuadrant: Int? = null
+        private set
+    private var rawInsetLeft: Int = 0
+    private var rawInsetTop: Int = 0
+    private var rawInsetRight: Int = 0
+    private var rawInsetBottom: Int = 0
+    private var lastResolvedGeometry: StandbyCanvasGeometry? = null
     internal var manualTouchExitEnabled: Boolean = false
         private set
     private var manualExitMode: Int = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE
@@ -4457,6 +4596,11 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         isClickable = false
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        morphFrame.resolveCanvasGeometry = ::resolveCanvasGeometryForContainer
+        heroCoverLayer.resolveCanvasGeometry = ::resolveCanvasGeometryForContainer
+        contentMorphFrame.resolveCanvasGeometry = ::resolveCanvasGeometryForContainer
+        notificationLayer.resolveCanvasGeometry = ::resolveCanvasGeometryForContainer
+        chargingLayer.resolveCanvasGeometry = ::resolveCanvasGeometryForContainer
         addView(backdropScrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(morphFrame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(heroCoverLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -4465,10 +4609,112 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         addView(chargingLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
+    internal fun resolveCanvasGeometryForContainer(
+        containerW: Int,
+        containerH: Int,
+    ): StandbyCanvasGeometry = StandbyAodPolicy.resolveCanvasGeometry(
+        containerWidth = containerW,
+        containerHeight = containerH,
+        orientationMode = orientationMode,
+        displayRotation = displayRotation,
+        sensorQuadrant = lastValidSensorQuadrant,
+    )
+
+    internal fun resolveCurrentCanvasGeometry(): StandbyCanvasGeometry {
+        val containerW = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val containerH = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        return resolveCanvasGeometryForContainer(containerW, containerH)
+    }
+
+    private fun readCurrentDisplayRotation(): Int {
+        displayRotationProviderForTest?.let { return it.invoke() }
+        return runCatching { display?.rotation }.getOrNull() ?: StandbyAodPolicy.DISPLAY_ROTATION_0
+    }
+
+    internal fun refreshDisplayRotationAndState() {
+        val nextRotation = readCurrentDisplayRotation()
+        if (nextRotation != displayRotation) {
+            displayRotation = nextRotation
+            refreshResolvedOrientationAndCutouts()
+        }
+    }
+
+    internal fun updateOrientationMode(mode: Int) {
+        val sanitized = StandbyAodPolicy.sanitizeOrientationMode(mode)
+        val nextRotation = readCurrentDisplayRotation()
+        val modeChanged = orientationMode != sanitized
+        val rotationChanged = displayRotation != nextRotation
+        orientationMode = sanitized
+        displayRotation = nextRotation
+        if (sanitized != RootConstants.AOD_STANDBY_ORIENTATION_AUTO) {
+            lastValidSensorQuadrant = null
+        }
+        if (modeChanged || rotationChanged) {
+            refreshResolvedOrientationAndCutouts()
+        }
+    }
+
+    internal fun onSensorOrientationSample(orientationDegrees: Int) {
+        val nextRotation = readCurrentDisplayRotation()
+        val rotationChanged = nextRotation != displayRotation
+        displayRotation = nextRotation
+        val nextQuadrant = StandbyAodPolicy.updateSensorQuadrant(
+            sensorAngleDegrees = orientationDegrees,
+            previousQuadrant = lastValidSensorQuadrant,
+        )
+        val quadrantChanged = nextQuadrant != lastValidSensorQuadrant
+        lastValidSensorQuadrant = nextQuadrant
+        if (rotationChanged || quadrantChanged) {
+            refreshResolvedOrientationAndCutouts()
+        }
+    }
+
+    internal fun notifySensorOrientationForTest(orientationDegrees: Int) {
+        onSensorOrientationSample(orientationDegrees)
+    }
+
+    private fun refreshResolvedOrientationAndCutouts() {
+        val containerW = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val containerH = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        val geometry = resolveCanvasGeometryForContainer(containerW, containerH)
+        val cutouts = StandbyAodPolicy.resolveCutoutInsetsForRotation(
+            rotationDegrees = geometry.rotationDegrees,
+            insetLeft = rawInsetLeft,
+            insetTop = rawInsetTop,
+            insetRight = rawInsetRight,
+            insetBottom = rawInsetBottom,
+        )
+        val geometryChanged = lastResolvedGeometry != geometry
+        val cutoutsChanged = landscapeCutoutInsets != cutouts
+        if (!geometryChanged && !cutoutsChanged) return
+        lastResolvedGeometry = geometry
+        if (cutoutsChanged) {
+            landscapeCutoutInsets = cutouts
+            heroCoverLayer.updateCutoutInsets(cutouts)
+            notificationLayer.updateCutoutInsets(cutouts)
+            chargingLayer.updateCutoutInsets(cutouts)
+            onLandscapeCutoutInsetsChanged?.invoke(cutouts)
+        }
+        morphFrame.requestLayout()
+        heroCoverLayer.requestLayout()
+        contentMorphFrame.requestLayout()
+        notificationLayer.requestLayout()
+        chargingLayer.requestLayout()
+        onOrientationStateChanged?.invoke()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        refreshDisplayRotationAndState()
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        displayRotation = readCurrentDisplayRotation()
         rootWindowInsets?.let(::applyInsetsFromWindowInsets)
         requestApplyInsets()
+        refreshResolvedOrientationAndCutouts()
+        onAttachedToWindowCallback?.invoke()
     }
 
     override fun onDetachedFromWindow() {
@@ -4620,9 +4866,15 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
                 statusBarPaddingBottom = statusBarPaddingBottom,
             )
         }
-        val resolved = StandbyAodPolicy.resolveLandscapeCutoutInsets(
-            containerWidth = containerW,
-            containerHeight = containerH,
+        rawInsetLeft = rawLeft
+        rawInsetTop = rawTop
+        rawInsetRight = rawRight
+        rawInsetBottom = rawBottom
+        displayRotation = readCurrentDisplayRotation()
+        val geometry = resolveCanvasGeometryForContainer(containerW, containerH)
+        lastResolvedGeometry = geometry
+        val resolved = StandbyAodPolicy.resolveCutoutInsetsForRotation(
+            rotationDegrees = geometry.rotationDegrees,
             insetLeft = rawLeft,
             insetTop = rawTop,
             insetRight = rawRight,
@@ -4866,6 +5118,7 @@ internal class StandbyContentRow(
 ) : ViewGroup(context) {
     private var cutoutInsets = StandbyLandscapeCutoutInsets(0, 0, 0, 0)
     private var fullHeightFraction: Float = 0f
+    private var coverAspectRatio: Float = 1f
     private var lastMetrics: StandbyLayoutMetrics? = null
 
     init {
@@ -4897,6 +5150,14 @@ internal class StandbyContentRow(
         requestLayout()
     }
 
+    fun setCoverAspectRatio(aspectRatio: Float) {
+        val safe = aspectRatio.takeIf { it.isFinite() && it >= 0.01f } ?: 1f
+        if (abs(coverAspectRatio - safe) <= 0.001f) return
+        coverAspectRatio = safe
+        lastMetrics = null
+        requestLayout()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
@@ -4907,6 +5168,9 @@ internal class StandbyContentRow(
             cutoutRight = cutoutInsets.right.toFloat(),
             density = density,
             fullHeightFraction = fullHeightFraction,
+            coverAspectRatio = coverAspectRatio,
+            cutoutTop = cutoutInsets.top.toFloat(),
+            cutoutBottom = cutoutInsets.bottom.toFloat(),
         )
         lastMetrics = metrics
         val rightLeft = metrics.rightPanelLeft.roundToInt()
@@ -4930,6 +5194,9 @@ internal class StandbyContentRow(
             cutoutRight = cutoutInsets.right.toFloat(),
             density = density,
             fullHeightFraction = fullHeightFraction,
+            coverAspectRatio = coverAspectRatio,
+            cutoutTop = cutoutInsets.top.toFloat(),
+            cutoutBottom = cutoutInsets.bottom.toFloat(),
         )
         val rightLeft = metrics.rightPanelLeft.roundToInt()
         val rightTop = metrics.rightPanelTop.roundToInt()
@@ -6006,8 +6273,9 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
             val totalW = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
             val totalH = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
             val childCoreW = resolvedCoreWidthPx(totalW)
+            val childCoreH = resolvedCoreHeightPx(totalH)
             val childWSpec = MeasureSpec.makeMeasureSpec(childCoreW, MeasureSpec.EXACTLY)
-            val childHSpec = MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY)
+            val childHSpec = MeasureSpec.makeMeasureSpec(childCoreH, MeasureSpec.EXACTLY)
             for (i in 0 until childCount) {
                 val child = getChildAt(i)
                 if (child.visibility != View.GONE) {
@@ -6022,10 +6290,11 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
             val totalH = (bottom - top).coerceAtLeast(1)
             val childCoreLeft = resolvedCoreLeftPx(totalW)
             val childCoreW = resolvedCoreWidthPx(totalW)
+            val childCoreH = resolvedCoreHeightPx(totalH)
             for (i in 0 until childCount) {
                 val child = getChildAt(i)
                 if (child.visibility != View.GONE) {
-                    child.layout(childCoreLeft, 0, childCoreLeft + childCoreW, totalH)
+                    child.layout(childCoreLeft, 0, childCoreLeft + childCoreW, childCoreH)
                 }
             }
         }
@@ -6044,33 +6313,60 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
             }
             val childCoreLeft = resolvedCoreLeftPx(w)
             val childCoreW = resolvedCoreWidthPx(w)
+            val childCoreH = resolvedCoreHeightPx(h)
             if (cachedWidth != w ||
+                cachedHeight != h ||
                 cachedCoreLeft != childCoreLeft ||
                 cachedCoreWidth != childCoreW ||
+                cachedCoreHeight != childCoreH ||
+                cachedVerticalFade != verticalFade ||
                 abs(cachedFadeFraction - fade) > 0.002f
             ) {
-                val (positions, alphas) = StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
-                    fadeFraction = fade,
-                    totalWidthPx = w.toFloat(),
-                    coreWidthPx = childCoreW.toFloat(),
-                    coreLeftPx = childCoreLeft.toFloat(),
-                )
+                val (positions, alphas) = if (verticalFade) {
+                    StandbyAodPolicy.resolveVerticalBottomFadeEffectiveAlphas(
+                        fadeFraction = fade,
+                        totalHeightPx = h.toFloat(),
+                        coreHeightPx = childCoreH.toFloat(),
+                    )
+                } else {
+                    StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
+                        fadeFraction = fade,
+                        totalWidthPx = w.toFloat(),
+                        coreWidthPx = childCoreW.toFloat(),
+                        coreLeftPx = childCoreLeft.toFloat(),
+                    )
+                }
                 val colors = IntArray(alphas.size) { index ->
                     val alphaByte = (alphas[index] * 255f).roundToInt().coerceIn(0, 255)
                     alphaByte shl 24 or 0x00FFFFFF
                 }
-                maskPaint.shader = LinearGradient(
-                    0f,
-                    0f,
-                    w.toFloat(),
-                    0f,
-                    colors,
-                    positions,
-                    Shader.TileMode.CLAMP,
-                )
+                maskPaint.shader = if (verticalFade) {
+                    LinearGradient(
+                        0f,
+                        0f,
+                        0f,
+                        h.toFloat(),
+                        colors,
+                        positions,
+                        Shader.TileMode.CLAMP,
+                    )
+                } else {
+                    LinearGradient(
+                        0f,
+                        0f,
+                        w.toFloat(),
+                        0f,
+                        colors,
+                        positions,
+                        Shader.TileMode.CLAMP,
+                    )
+                }
                 cachedWidth = w
+                cachedHeight = h
                 cachedCoreLeft = childCoreLeft
                 cachedCoreWidth = childCoreW
+                cachedCoreHeight = childCoreH
+                cachedVerticalFade = verticalFade
                 cachedFadeFraction = fade
             }
             val saveCount = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
@@ -6085,13 +6381,18 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
     }
     private var cachedWidth: Int = -1
+    private var cachedHeight: Int = -1
     private var cachedCoreLeft: Int = -1
     private var cachedCoreWidth: Int = -1
+    private var cachedCoreHeight: Int = -1
+    private var cachedVerticalFade: Boolean = false
     private var cachedFadeFraction: Float = -1f
     private var cachedEffectWidth: Int = -1
     private var cachedEffectHeight: Int = -1
     private var cachedEffectCoreLeft: Int = -1
     private var cachedEffectCoreWidth: Int = -1
+    private var cachedEffectCoreHeight: Int = -1
+    private var cachedEffectVerticalFade: Boolean = false
     private var cachedEffectLeftBlur: Float = -1f
     private var cachedEffectFade: Float = -1f
     private var cachedEffectNotificationBlur: Float = -1f
@@ -6103,6 +6404,8 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
     private var coreLeftOffsetPx: Float = 0f
     private var coreWidthPx: Float = 0f
     private var leftBlurWidthPx: Float = 0f
+    private var coreHeightPx: Float = 0f
+    private var verticalFade: Boolean = false
     private var notificationBlurPx: Float = 0f
     private var fullHeightFraction: Float = 0f
     private var targetOutlineLeftPx: Float? = null
@@ -6164,22 +6467,38 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         }
     }
 
+    internal fun resolvedCoreHeightPx(totalHeightPx: Int): Int {
+        val safeTotal = totalHeightPx.coerceAtLeast(1)
+        return if (verticalFade && coreHeightPx > 0.5f) {
+            coreHeightPx.roundToInt().coerceIn(1, safeTotal)
+        } else {
+            safeTotal
+        }
+    }
+
     internal fun setCoreLayoutMetrics(
         coreLeftOffsetPx: Float = 0f,
         coreWidthPx: Float,
         leftBlurWidthPx: Float,
+        coreHeightPx: Float = 0f,
+        verticalFade: Boolean = false,
     ) {
         val safeCoreLeft = coreLeftOffsetPx.coerceAtLeast(0f)
         val safeCore = coreWidthPx.coerceAtLeast(0f)
         val safeLeftBlur = leftBlurWidthPx.coerceAtLeast(0f)
+        val safeCoreHeight = coreHeightPx.coerceAtLeast(0f)
         val coreLeftChanged = abs(this.coreLeftOffsetPx - safeCoreLeft) > 0.5f
         val coreChanged = abs(this.coreWidthPx - safeCore) > 0.5f
         val leftChanged = abs(this.leftBlurWidthPx - safeLeftBlur) > 0.5f
-        if (!coreLeftChanged && !coreChanged && !leftChanged) return
+        val coreHeightChanged = abs(this.coreHeightPx - safeCoreHeight) > 0.5f
+        val verticalChanged = this.verticalFade != verticalFade
+        if (!coreLeftChanged && !coreChanged && !leftChanged && !coreHeightChanged && !verticalChanged) return
         this.coreLeftOffsetPx = safeCoreLeft
         this.coreWidthPx = safeCore
         this.leftBlurWidthPx = safeLeftBlur
-        if (coreLeftChanged || coreChanged) {
+        this.coreHeightPx = safeCoreHeight
+        this.verticalFade = verticalFade
+        if (coreLeftChanged || coreChanged || coreHeightChanged || verticalChanged) {
             cachedWidth = -1
             effectHost.requestLayout()
             requestLayout()
@@ -6270,6 +6589,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         val quantizedFade = StandbyCoverFadeEffect.quantizeFadeFraction(horizontalFadeFraction)
         val childCoreLeft = resolvedCoreLeftPx(w.coerceAtLeast(1))
         val childCoreW = resolvedCoreWidthPx(w.coerceAtLeast(1))
+        val childCoreH = resolvedCoreHeightPx(h.coerceAtLeast(1))
         val leftBlur = leftBlurWidthPx.coerceIn(0f, w.coerceAtLeast(1).toFloat())
         val wantProgressive = quantizedFade > 0.001f && w > 1 && h > 1
         val wantNotifBlur = notificationBlurPx > 0.1f && w > 0 && h > 0
@@ -6287,6 +6607,8 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                 cachedEffectHeight = -1
                 cachedEffectCoreLeft = -1
                 cachedEffectCoreWidth = -1
+                cachedEffectCoreHeight = -1
+                cachedEffectVerticalFade = false
                 cachedEffectLeftBlur = -1f
                 cachedEffectFade = -1f
                 cachedEffectNotificationBlur = -1f
@@ -6311,6 +6633,8 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
             cachedEffectHeight == h &&
             cachedEffectCoreLeft == childCoreLeft &&
             cachedEffectCoreWidth == childCoreW &&
+            cachedEffectCoreHeight == childCoreH &&
+            cachedEffectVerticalFade == verticalFade &&
             abs(cachedEffectLeftBlur - leftBlur) <= 0.5f &&
             cachedEffectFade == quantizedFade &&
             abs(cachedEffectNotificationBlur - notificationBlurPx) <= 0.01f &&
@@ -6335,6 +6659,8 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                 clipRightPx = clipRight,
                 clipBottomPx = clipBottom,
                 clipCornerRadiusPx = clipCorner,
+                verticalFade = verticalFade,
+                coreBottomPx = childCoreH.toFloat(),
             )
         } else {
             null
@@ -6372,6 +6698,8 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         cachedEffectHeight = h
         cachedEffectCoreLeft = childCoreLeft
         cachedEffectCoreWidth = childCoreW
+        cachedEffectCoreHeight = childCoreH
+        cachedEffectVerticalFade = verticalFade
         cachedEffectLeftBlur = leftBlur
         cachedEffectFade = quantizedFade
         cachedEffectNotificationBlur = notificationBlurPx

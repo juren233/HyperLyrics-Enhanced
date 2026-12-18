@@ -6,6 +6,7 @@
 
 package io.github.proify.lyricon.central
 
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.reload.ModuleGeneration
 import android.annotation.SuppressLint
 import android.content.Context
@@ -57,6 +58,8 @@ object BridgeCentral {
         cleanup.attempt("retired Central providers") { CentralRuntime.providers.closeAll() }
         cleanup.attempt("retired Central screen monitor") { ScreenStateMonitor.release() }
         cleanupFailure = cleanup.failureOrNull()
+        SystemUiLyricDiagnostics.updateCentralState(active = false)
+        SystemUiLyricDiagnostics.record("central", "bridge_central_reload_release", extra = { mapOf("wasRegistered" to wasRegistered.toString()) })
         cleanupFailure?.let { throw it }
     }
 
@@ -78,6 +81,8 @@ object BridgeCentral {
         cleanup.attempt("Central providers") { CentralRuntime.providers.closeAll(retire = false) }
         cleanup.attempt("Central screen monitor") { ScreenStateMonitor.release() }
         cleanupFailure = cleanup.failureOrNull()
+        SystemUiLyricDiagnostics.updateCentralState(active = false)
+        SystemUiLyricDiagnostics.record("central", "bridge_central_deactivated", extra = { mapOf("wasActive" to wasActive.toString()) })
         cleanupFailure?.let { throw it }
         if (wasActive && ::context.isInitialized) {
             // One handoff notification lets clients register with an existing standalone Central.
@@ -123,6 +128,11 @@ object BridgeCentral {
             "startActive=$startActive receiverRegistered=$receiverRegistered active=${active.get()} " +
                 "retired=$retired pending=${pendingRegistrations.size}"
         }
+        SystemUiLyricDiagnostics.record(
+            stage = "central",
+            event = "bridge_central_init",
+            extra = { mapOf("startActive" to startActive.toString(), "receiverRegistered" to receiverRegistered.toString()) },
+        )
         if (startActive) activate()
     }
 
@@ -136,6 +146,12 @@ object BridgeCentral {
         LyricRuntimeDiagnostics.record("central_bridge_activated") {
             "replayPending=${pending.size} actions=${pending.map { it.action?.substringAfterLast('.') }}"
         }
+        SystemUiLyricDiagnostics.updateCentralState(active = true)
+        SystemUiLyricDiagnostics.record(
+            stage = "central",
+            event = "bridge_central_activated",
+            extra = { mapOf("replayPending" to pending.size.toString()) },
+        )
         // Providers the previous generation served keep their relays: adopt them before any new
         // registration of the same provider could create a second connection.
         ProviderHandover.adoptIncoming(CentralRuntime.providers)

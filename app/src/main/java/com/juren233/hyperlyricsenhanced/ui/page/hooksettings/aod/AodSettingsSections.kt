@@ -89,6 +89,7 @@ internal fun LazyListScope.aodSettingsTabContent(
                     ) {
                         Column {
                             SmallTitle(text = stringResource(R.string.title_aod_standby_section_interface))
+                            AodStandbyOrientationCard(state)
                             AodStandbyAnimatedCoverCard(state)
                             AodStandbyLockScreenTriggerCard(state)
                             AodStandbyInterfaceCard(state)
@@ -415,6 +416,22 @@ private fun AodStyleCard(state: AodSettingsState) {
                 onSelect = state::updateAodStyle,
             ) { AodLockScreenStyleGlyph(it) }
         }
+    }
+}
+
+@Composable
+private fun AodStandbyOrientationCard(state: AodSettingsState) {
+    WorkspaceCard {
+        OverlayDropdownPreference(
+            title = stringResource(R.string.title_aod_standby_orientation),
+            items = listOf(
+                stringResource(R.string.option_aod_standby_orientation_auto),
+                stringResource(R.string.option_aod_standby_orientation_portrait),
+                stringResource(R.string.option_aod_standby_orientation_landscape),
+            ),
+            selectedIndex = state.standbyOrientationMode,
+            onSelectedIndexChange = state::updateStandbyOrientationMode,
+        )
     }
 }
 

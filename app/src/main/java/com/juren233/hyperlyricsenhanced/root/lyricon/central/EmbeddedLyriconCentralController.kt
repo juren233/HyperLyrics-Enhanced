@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import com.juren233.hyperlyricsenhanced.BuildConfig
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import io.github.proify.lyricon.central.BridgeCentral
 import io.github.proify.lyricon.central.CentralRuntime
@@ -40,6 +41,8 @@ internal object EmbeddedLyriconCentralController {
         standaloneProbeTimeout = null
         prepared = false
         started.set(false)
+        SystemUiLyricDiagnostics.updateCentralState(prepared = false, active = false, mode = "reloading")
+        SystemUiLyricDiagnostics.record("central", "central_reload_release")
         BridgeCentral.releaseForReload()
     }
 
@@ -55,6 +58,8 @@ internal object EmbeddedLyriconCentralController {
             }
             prepared = false
             started.set(false)
+            SystemUiLyricDiagnostics.updateCentralState(prepared = false, active = false, mode = "disabled")
+            SystemUiLyricDiagnostics.record("central", "central_disabled", reason = "no_lyric_display")
             try {
                 BridgeCentral.deactivate()
             } catch (error: Throwable) {
@@ -67,6 +72,16 @@ internal object EmbeddedLyriconCentralController {
         if (prepared) return
         prepared = true
         val installed = installedStandalonePackages(app.packageManager)
+        SystemUiLyricDiagnostics.updateCentralState(
+            prepared = true,
+            mode = if (EmbeddedLyriconCentralPolicy.shouldStartImmediately(installed)) "embedded_immediate" else "standalone_wait",
+        )
+        SystemUiLyricDiagnostics.record(
+            stage = "central",
+            event = "central_prepare",
+            reason = if (installed.isEmpty()) "standalone_absent" else "standalone_present",
+            extra = { mapOf("standaloneCount" to installed.size.toString()) },
+        )
         diagnostic(
             "stage=prepare_started, installedStandalone=${installed.sorted()}, " +
                 "started=${started.get()}",
@@ -87,6 +102,7 @@ internal object EmbeddedLyriconCentralController {
     fun onCentralConnected() {
         if (!prepared) return
         diagnostic("stage=subscriber_connected, started=${started.get()}")
+        SystemUiLyricDiagnostics.record("central", "central_standalone_connected", extra = { mapOf("embeddedStarted" to started.get().toString()) })
         standaloneProbeTimeout?.let(mainHandler::removeCallbacks)
         standaloneProbeTimeout = null
         BridgeCentral.discardPendingRegistrations()
@@ -95,6 +111,7 @@ internal object EmbeddedLyriconCentralController {
     fun onSubscriberConnectTimeout(app: Application) {
         if (!prepared) return
         diagnostic("stage=subscriber_connect_timeout, started=${started.get()}")
+        SystemUiLyricDiagnostics.record("central", "central_connect_timeout")
         ensureStarted(app, reason = "standalone_connection_timeout")
     }
 
@@ -118,9 +135,13 @@ internal object EmbeddedLyriconCentralController {
             BridgeCentral.activate()
             BridgeCentral.sendBootCompleted()
         }.onSuccess {
+            SystemUiLyricDiagnostics.updateCentralState(active = true, mode = "embedded_active")
+            SystemUiLyricDiagnostics.record("central", "central_activated", reason = reason)
             HookLogger.i(TAG, "内嵌 Lyricon Central 已启动: reason=$reason")
         }.onFailure { error ->
             started.set(false)
+            SystemUiLyricDiagnostics.updateCentralState(active = false, mode = "start_failed")
+            SystemUiLyricDiagnostics.record("central", "central_start_failed", reason = "${reason}:${error.javaClass.simpleName}")
             HookLogger.e(TAG, "内嵌 Lyricon Central 启动失败: reason=$reason", error)
         }
     }

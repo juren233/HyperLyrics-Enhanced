@@ -330,4 +330,46 @@ class AodSettingsStateTest {
         classicState.updateStandbyManualExitMode(RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP)
         assertTrue(saved.isEmpty())
     }
+
+    @Test
+    fun `standby orientation defaults to auto on missing key and persists updates on lock screen spec`() {
+        val lockState = state(AodSettingsSpec.LockScreen)
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION,
+            lockState.spec.standbyOrientationKey,
+        )
+        assertEquals(
+            RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+            lockState.standbyOrientationMode,
+        )
+
+        lockState.updateStandbyOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT)
+        assertEquals(
+            RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            lockState.standbyOrientationMode,
+        )
+        assertEquals(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION to
+                RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            saved.last(),
+        )
+
+        lockState.updateStandbyOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
+        assertEquals(
+            RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE,
+            lockState.standbyOrientationMode,
+        )
+
+        lockState.updateStandbyOrientationMode(999)
+        assertEquals(
+            RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+            lockState.standbyOrientationMode,
+        )
+
+        val classicState = state(AodSettingsSpec.Classic)
+        assertEquals(null, classicState.spec.standbyOrientationKey)
+        saved.clear()
+        classicState.updateStandbyOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT)
+        assertTrue(saved.isEmpty())
+    }
 }

@@ -1673,4 +1673,279 @@ class StandbyAodPolicyTest {
         assertTrue(rightOuterMirror.sigmaRightPx > rightMidMirror.sigmaRightPx && rightMidMirror.sigmaRightPx > rightBoundary.sigmaRightPx)
         assertEquals(height * 0.042f * 1.08f, rightOuterMirror.sigmaRightPx, 0.01f)
     }
+
+    @Test
+    fun `orientation mode sanitization and missing key defaults to auto`() {
+        assertEquals(
+            RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+            StandbyAodPolicy.sanitizeOrientationMode(RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION),
+        )
+        assertEquals(
+            RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            StandbyAodPolicy.sanitizeOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT),
+        )
+        assertEquals(
+            RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE,
+            StandbyAodPolicy.sanitizeOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE),
+        )
+        assertEquals(
+            RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+            StandbyAodPolicy.sanitizeOrientationMode(-42),
+        )
+    }
+
+    @Test
+    fun `fixed orientation modes separate physical display and container dimensions`() {
+        // 固定横屏：竖屏容器 (+90° 互换宽高) & 横屏容器 (0° 不互换) — 与既有行为完全一致。
+        val fixedLandOnPortrait = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 1080,
+            containerHeight = 2400,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE,
+        )
+        assertEquals(StandbyDisplayOrientation.LANDSCAPE, fixedLandOnPortrait.displayOrientation)
+        assertEquals(2400, fixedLandOnPortrait.canvasWidth)
+        assertEquals(1080, fixedLandOnPortrait.canvasHeight)
+        assertEquals(90f, fixedLandOnPortrait.rotationDegrees, 0.001f)
+
+        val fixedLandOnLandscape = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 2400,
+            containerHeight = 1080,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE,
+        )
+        assertEquals(StandbyDisplayOrientation.LANDSCAPE, fixedLandOnLandscape.displayOrientation)
+        assertEquals(2400, fixedLandOnLandscape.canvasWidth)
+        assertEquals(1080, fixedLandOnLandscape.canvasHeight)
+        assertEquals(0f, fixedLandOnLandscape.rotationDegrees, 0.001f)
+
+        // 固定竖屏：竖屏容器 0° 竖向画布；横屏容器按 Display.rotation 逆旋 ±90° 并互换宽高保证竖向画布。
+        val fixedPortOnPortrait = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 1080,
+            containerHeight = 2400,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+        )
+        assertEquals(StandbyDisplayOrientation.PORTRAIT, fixedPortOnPortrait.displayOrientation)
+        assertEquals(1080, fixedPortOnPortrait.canvasWidth)
+        assertEquals(2400, fixedPortOnPortrait.canvasHeight)
+        assertEquals(0f, fixedPortOnPortrait.rotationDegrees, 0.001f)
+
+        val fixedPortOnLandscapeRot90 = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 2400,
+            containerHeight = 1080,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            displayRotation = StandbyAodPolicy.DISPLAY_ROTATION_90,
+        )
+        assertEquals(StandbyDisplayOrientation.PORTRAIT, fixedPortOnLandscapeRot90.displayOrientation)
+        assertEquals(1080, fixedPortOnLandscapeRot90.canvasWidth)
+        assertEquals(2400, fixedPortOnLandscapeRot90.canvasHeight)
+        assertEquals(-90f, fixedPortOnLandscapeRot90.rotationDegrees, 0.001f)
+
+        val fixedPortOnLandscapeRot270 = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 2400,
+            containerHeight = 1080,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            displayRotation = StandbyAodPolicy.DISPLAY_ROTATION_270,
+        )
+        assertEquals(StandbyDisplayOrientation.PORTRAIT, fixedPortOnLandscapeRot270.displayOrientation)
+        assertEquals(1080, fixedPortOnLandscapeRot270.canvasWidth)
+        assertEquals(2400, fixedPortOnLandscapeRot270.canvasHeight)
+        assertEquals(90f, fixedPortOnLandscapeRot270.rotationDegrees, 0.001f)
+    }
+
+    @Test
+    fun `auto orientation combines OrientationEventListener and Display rotation with unknown hysteresis`() {
+        // 首次无传感器数据时按当前显示方向：竖屏容器 -> 竖屏画布 0°；横屏容器 -> 横屏画布 0°。
+        val initPort = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 1080,
+            containerHeight = 2400,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+            displayRotation = StandbyAodPolicy.DISPLAY_ROTATION_0,
+            sensorQuadrant = null,
+        )
+        assertEquals(StandbyDisplayOrientation.PORTRAIT, initPort.displayOrientation)
+        assertEquals(0f, initPort.rotationDegrees, 0.001f)
+
+        // 锁屏/AOD 将窗口锁定为竖屏 ROTATION_0 时，物理顺时针左横握 (270°) -> 画布 +90° 互换宽高。
+        val qLeftUp = StandbyAodPolicy.updateSensorQuadrant(270, previousQuadrant = null)
+        assertEquals(270, qLeftUp)
+        val lockedPortHeldLeftLandscape = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 1080,
+            containerHeight = 2400,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+            displayRotation = StandbyAodPolicy.DISPLAY_ROTATION_0,
+            sensorQuadrant = qLeftUp,
+        )
+        assertEquals(StandbyDisplayOrientation.LANDSCAPE, lockedPortHeldLeftLandscape.displayOrientation)
+        assertEquals(2400, lockedPortHeldLeftLandscape.canvasWidth)
+        assertEquals(1080, lockedPortHeldLeftLandscape.canvasHeight)
+        assertEquals(90f, lockedPortHeldLeftLandscape.rotationDegrees, 0.001f)
+
+        // 物理顺时针右横握 (90°) -> 画布 -90° 互换宽高（反向横屏文字不倒置）。
+        val qRightUp = StandbyAodPolicy.updateSensorQuadrant(90, previousQuadrant = qLeftUp)
+        assertEquals(90, qRightUp)
+        val lockedPortHeldRightLandscape = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 1080,
+            containerHeight = 2400,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+            displayRotation = StandbyAodPolicy.DISPLAY_ROTATION_0,
+            sensorQuadrant = qRightUp,
+        )
+        assertEquals(StandbyDisplayOrientation.LANDSCAPE, lockedPortHeldRightLandscape.displayOrientation)
+        assertEquals(-90f, lockedPortHeldRightLandscape.rotationDegrees, 0.001f)
+
+        // 未知方向 (-1) 或处于 45°±15° 边界滞回区必须沿用最近有效方向。
+        assertEquals(90, StandbyAodPolicy.updateSensorQuadrant(-1, previousQuadrant = qRightUp))
+        assertEquals(90, StandbyAodPolicy.updateSensorQuadrant(45, previousQuadrant = qRightUp))
+        assertEquals(0, StandbyAodPolicy.updateSensorQuadrant(355, previousQuadrant = qRightUp))
+
+        // 系统已同步旋转为 ROTATION_90 横屏容器时，物理传感器同为 270° -> 相对旋转抵消为 0°。
+        val syncedLandscape = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 2400,
+            containerHeight = 1080,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+            displayRotation = StandbyAodPolicy.DISPLAY_ROTATION_90,
+            sensorQuadrant = 270,
+        )
+        assertEquals(StandbyDisplayOrientation.LANDSCAPE, syncedLandscape.displayOrientation)
+        assertEquals(0f, syncedLandscape.rotationDegrees, 0.001f)
+    }
+
+    @Test
+    fun `four edge cutout rotation maps container insets across 0 90 -90 and 180 degrees`() {
+        val rot0 = StandbyAodPolicy.resolveCutoutInsetsForRotation(0f, 10, 88, 20, 40)
+        assertEquals(StandbyLandscapeCutoutInsets(10, 88, 20, 40), rot0)
+
+        val rot90 = StandbyAodPolicy.resolveCutoutInsetsForRotation(90f, 10, 88, 20, 40)
+        assertEquals(StandbyLandscapeCutoutInsets(88, 20, 40, 10), rot90)
+
+        val rotNeg90 = StandbyAodPolicy.resolveCutoutInsetsForRotation(-90f, 10, 88, 20, 40)
+        assertEquals(StandbyLandscapeCutoutInsets(40, 10, 88, 20), rotNeg90)
+
+        val rot180 = StandbyAodPolicy.resolveCutoutInsetsForRotation(180f, 10, 88, 20, 40)
+        assertEquals(StandbyLandscapeCutoutInsets(20, 40, 10, 88), rot180)
+    }
+
+    @Test
+    fun `portrait static transposes landscape geometry and portrait dynamic fills top edge-to-edge 4 over 3 bleed`() {
+        val portraitStatic = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 0f,
+            coverAspectRatio = 1f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+        )
+        assertTrue(portraitStatic.isPortraitLayout)
+        assertEquals(140f, portraitStatic.coverLeft, 0.01f)
+        assertEquals(140f, portraitStatic.coverTop, 0.01f)
+        assertEquals(920f, portraitStatic.coverWidth, 0.01f)
+        assertEquals(920f, portraitStatic.coverSide, 0.01f)
+        assertEquals(140f + 920f + 36f * 3f, portraitStatic.rightPanelTop, 0.01f)
+        assertEquals(portraitStatic.rightPanelLeft, 1200f - portraitStatic.rightPanelRight, 0.01f)
+        assertTrue(
+            StandbyAodPolicy.resolveCoverCornerRadiusPx(portraitStatic.coverSide, 0f, isPortraitLayout = true) > 0f,
+        )
+
+        val dynamicFullBleed = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+        )
+        assertEquals(0f, dynamicFullBleed.coverLeft, 0.001f)
+        assertEquals(0f, dynamicFullBleed.coverTop, 0.001f)
+        assertEquals(1200f, dynamicFullBleed.coverWidth, 0.001f)
+        assertEquals(1600f, dynamicFullBleed.coverSide, 0.01f)
+        assertEquals(1600f, dynamicFullBleed.coverCoreHeight, 0.01f)
+        assertEquals(
+            0f,
+            StandbyAodPolicy.resolveCoverCornerRadiusPx(dynamicFullBleed.coverSide, 1f, isPortraitLayout = true),
+            0.001f,
+        )
+        assertTrue(dynamicFullBleed.rightPanelTop >= dynamicFullBleed.coverSide - 42f - 1f)
+        assertEquals(dynamicFullBleed.rightPanelLeft, 1200f - dynamicFullBleed.rightPanelRight, 0.01f)
+
+        // 中间过渡 t=0.5f 必须单调平滑插值 coverTop/coverLeft/宽高 与文字起始 Y。
+        val midTransition = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 0.5f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+        )
+        assertEquals(70f, midTransition.coverLeft, 0.01f)
+        assertEquals(70f, midTransition.coverTop, 0.01f)
+        assertTrue(midTransition.coverWidth > portraitStatic.coverWidth && midTransition.coverWidth < dynamicFullBleed.coverWidth)
+        assertTrue(midTransition.rightPanelTop > portraitStatic.rightPanelTop && midTransition.rightPanelTop < dynamicFullBleed.rightPanelTop)
+
+        // 竖屏底部渐隐在清晰区保持 1.0，尾端严格衰减至 0 且不留硬边。
+        val upperClearSample = StandbyAodPolicy.evaluateVerticalBottomProgressiveBlurSample(
+            yPx = dynamicFullBleed.coverCoreHeight * 0.45f,
+            widthPx = dynamicFullBleed.coverWidth,
+            totalHeightPx = dynamicFullBleed.coverSide,
+            coreHeightPx = dynamicFullBleed.coverCoreHeight,
+            fadeFraction = 1f,
+        )
+        assertEquals(1f, upperClearSample.alpha, 0.001f)
+        assertEquals(0f, upperClearSample.totalSigmaPx, 0.001f)
+        val tailSample = StandbyAodPolicy.evaluateVerticalBottomProgressiveBlurSample(
+            yPx = dynamicFullBleed.coverSide,
+            widthPx = dynamicFullBleed.coverWidth,
+            totalHeightPx = dynamicFullBleed.coverSide,
+            coreHeightPx = dynamicFullBleed.coverCoreHeight,
+            fadeFraction = 1f,
+        )
+        assertEquals(0f, tailSample.alpha, 0.001f)
+        assertTrue(tailSample.totalSigmaPx > 0f)
+
+        // 短屏边界（400x560dp）：保持全宽 x=0 y=0 贴顶不退化成有边框卡片，同时预留可读歌词高度。
+        val shortScreen = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 400f,
+            canvasHeight = 560f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 1f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 1f,
+            cutoutTop = 36f,
+            cutoutBottom = 0f,
+        )
+        assertEquals(0f, shortScreen.coverLeft, 0.001f)
+        assertEquals(0f, shortScreen.coverTop, 0.001f)
+        assertEquals(400f, shortScreen.coverWidth, 0.001f)
+        assertTrue(shortScreen.coverSide < 400f * 4f / 3f)
+        assertTrue(shortScreen.rightPanelHeight >= StandbyAodPolicy.PORTRAIT_MIN_LYRICS_PANEL_HEIGHT_DP - 1f)
+
+        // 竖屏容器 -> 竖屏动态画布 morph 保持 0° 且稳态不留卡片圆角。
+        val portGeometry = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 1080,
+            containerHeight = 2400,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+        )
+        val morphEnd = StandbyAodPolicy.evaluateMorphState(
+            progress = 1f,
+            entering = true,
+            containerWidth = 1080,
+            containerHeight = 2400,
+            density = 3f,
+            anchor = null,
+            coverRectInCanvas = StandbyRect(0f, 0f, 1080f, 1440f),
+            fullHeightFraction = 1f,
+            geometry = portGeometry,
+            coverCoreHeightPx = 1440f,
+            isPortraitLayout = true,
+        )
+        assertEquals(0f, morphEnd.coverCornerRadiusPx ?: -1f, 0.001f)
+    }
 }

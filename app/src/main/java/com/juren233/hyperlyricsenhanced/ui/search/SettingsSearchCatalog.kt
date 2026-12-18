@@ -386,6 +386,7 @@ object SettingsSearchCatalog {
                     AodSettingsTab.EFFECTS -> {
                         if (spec.hasStyleSelector) {
                             setting(R.string.title_lock_screen_aod_style)
+                            setting(R.string.title_aod_standby_orientation)
                             setting(R.string.title_aod_standby_animated_cover, R.string.summary_aod_standby_animated_cover)
                             setting(R.string.title_aod_standby_lock_screen_cover_tap) {
                                 setting(R.string.title_aod_standby_prevent_screen_off)

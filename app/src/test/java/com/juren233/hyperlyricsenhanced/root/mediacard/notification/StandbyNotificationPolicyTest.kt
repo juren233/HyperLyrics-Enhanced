@@ -525,4 +525,23 @@ class StandbyNotificationPolicyTest {
             ).active,
         )
     }
+
+    @Test
+    fun `portrait notification layout clears top cutout and fits stage two horizontally`() {
+        val layout = StandbyNotificationPolicy.resolveLayout(
+            canvasWidth = 393f,
+            canvasHeight = 852f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 1f,
+            hasSubtitle = true,
+            cutoutTop = 40f,
+            cutoutBottom = 12f,
+        )
+        assertEquals(393f / 2f, layout.stageOneIconCenterX, 0.01f)
+        assertTrue(layout.stageOneIconCenterY - layout.stageOneIconSide / 2f >= 52f)
+        assertTrue(layout.stageTwoIconCenterX - layout.stageTwoIconSide / 2f >= 28f)
+        assertTrue(layout.stageTwoTextLeft + layout.stageTwoTextWidth <= 393f - 28f + 0.01f)
+        assertTrue(layout.stageTwoTextWidth > 180f)
+    }
 }

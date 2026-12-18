@@ -9,6 +9,7 @@ package com.juren233.hyperlyricsenhanced.root.source
 import android.app.Application
 import android.os.SystemClock
 import com.juren233.hyperlyricsenhanced.BuildConfig
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.AppleMetadataFlowDiagnostics
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
 import com.juren233.hyperlyricsenhanced.lyric.model.Song as LocalSong
@@ -38,6 +39,25 @@ internal fun LyriconSource.registerLocalMediaSessionTracker() {
 
 internal fun LyriconSource.onLocalActiveMediaSessionsChanged(packages: Set<String>?) {
     activeMediaSessionGate.updateLocal(packages)
+    if (SystemUiLyricDiagnostics.enabled) {
+        val activePlayer = activeCentralPlayerPackageName
+        val blocked = activePlayer?.let(activeMediaSessionGate::isBlocked) == true
+        val sortedPkgs = packages?.sorted()?.joinToString(",").orEmpty()
+        SystemUiLyricDiagnostics.recordIfChanged(
+            dedupeKey = "gate/local_sessions",
+            signature = "$sortedPkgs|$activePlayer|$blocked",
+            stage = "gate",
+            event = "local_sessions_changed",
+            playerPkg = activePlayer.orEmpty(),
+            extra = {
+                mapOf(
+                    "blocked" to blocked.toString(),
+                    "sessionCount" to (packages?.size ?: -1).toString(),
+                    "sessions" to sortedPkgs,
+                )
+            },
+        )
+    }
     diagnostic("stage=local_media_sessions, packages=${packages?.sorted()}")
     MediaCardDiagnosticLogger.log(
         stage = "media_session",
@@ -227,6 +247,25 @@ internal fun LyriconSource.stopMediaPositionPolling() {
  */
 internal fun LyriconSource.onActiveMediaSessionSnapshotChanged(raw: String?, reason: String) {
     activeMediaSessionGate.update(raw)
+    if (SystemUiLyricDiagnostics.enabled) {
+        val activePlayer = activeCentralPlayerPackageName
+        val blocked = activePlayer?.let(activeMediaSessionGate::isBlocked) == true
+        val tracked = activeMediaSessionGate.trackedPackages?.sorted()?.joinToString(",").orEmpty()
+        SystemUiLyricDiagnostics.recordIfChanged(
+            dedupeKey = "gate/snapshot_sessions",
+            signature = "$tracked|$activePlayer|$blocked",
+            stage = "gate",
+            event = "snapshot_sessions_changed",
+            reason = reason,
+            playerPkg = activePlayer.orEmpty(),
+            extra = {
+                mapOf(
+                    "blocked" to blocked.toString(),
+                    "sessions" to tracked,
+                )
+            },
+        )
+    }
     MediaCardDiagnosticLogger.log(
         stage = "media_session",
         event = "snapshot_changed",
@@ -251,7 +290,13 @@ internal fun LyriconSource.onActiveMediaSessionSnapshotChanged(raw: String?, rea
 internal fun LyriconSource.evaluateActiveMediaSessionGate() {
     val player = activeCentralPlayerPackageName ?: return
     if (!activeMediaSessionGate.isBlocked(player)) {
+        SystemUiLyricDiagnostics.updateGateState(blocked = false, reason = "open")
         if (mediaSessionGateRecovery.shouldReplayAfterRecovery(player)) {
+            SystemUiLyricDiagnostics.record(
+                stage = "gate",
+                event = "gate_recovered_replay",
+                playerPkg = player,
+            )
             HookLogger.i(
                 LyriconSource.TAG,
                 "活动播放者 MediaSession 已恢复，重放 Central 快照回填歌词: player=$player",
@@ -267,7 +312,15 @@ internal fun LyriconSource.evaluateActiveMediaSessionGate() {
         return
     }
     val stoppedSink = sink ?: return
+    SystemUiLyricDiagnostics.updateGateState(blocked = true, reason = "blocked_no_session")
     val request = mediaSessionGateRecovery.requestStop(player) ?: return
+    SystemUiLyricDiagnostics.record(
+        stage = "gate",
+        event = "gate_blocked",
+        reason = "no_active_media_session",
+        playerPkg = player,
+        extra = { mapOf("gen" to request.generation.toString()) },
+    )
     mainHandler.post {
         synchronized(stoppedSink) {
             val shouldStop = stoppedSink === sink &&
@@ -277,12 +330,25 @@ internal fun LyriconSource.evaluateActiveMediaSessionGate() {
                     stillBlocked = activeMediaSessionGate.isBlocked(player),
                 )
             if (!shouldStop) {
+                SystemUiLyricDiagnostics.record(
+                    stage = "gate",
+                    event = "gate_stop_discarded",
+                    playerPkg = player,
+                    extra = { mapOf("gen" to request.generation.toString()) },
+                )
                 if (BuildConfig.DEBUG) diagnostic(
                     "stage=media_session_stop_discarded, player=$player, " +
                         "currentPlayer=$activeCentralPlayerPackageName, generation=${request.generation}",
                 )
                 return@post
             }
+            SystemUiLyricDiagnostics.record(
+                stage = "gate",
+                event = "gate_stop_applied",
+                reason = "no_active_media_session",
+                playerPkg = player,
+                extra = { mapOf("gen" to request.generation.toString()) },
+            )
             HookLogger.i(LyriconSource.TAG, "活动播放者已无系统 MediaSession，清除歌词显示: player=$player")
             centralPlaybackPositionWitness.onSinkStopped()
             stoppedSink.onStop()

@@ -11,6 +11,7 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.LyricsAvailability
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.PureMusicKeywords
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.island.renderer.BaseIslandRenderer
 
 /**
@@ -80,6 +81,22 @@ internal object IslandPureMusicGate {
         // 纯音乐占位文本，或所有来源（含重试）都没有歌词。
         val kw = PureMusicKeywords.of(prefs)
         val result = LyricsAvailability.finalUnavailable || LyriconDataBridge.isPureMusic(kw)
+        val evaluated = if (result) target else State.INACTIVE
+        if (SystemUiLyricDiagnostics.enabled) {
+            val sig = "$evaluated|${LyricsAvailability.finalUnavailable}|${LyriconDataBridge.versionCounter.get()}"
+            if (SystemUiLyricDiagnostics.markChanged("island/pure_music_gate", sig)) {
+                SystemUiLyricDiagnostics.updateIslandState(
+                    pureMusicMode = target.name.lowercase(),
+                    pureMusicActive = result,
+                )
+                SystemUiLyricDiagnostics.record(
+                    stage = "island",
+                    event = if (result) "island_pure_music_fallback" else "island_pure_music_inactive",
+                    reason = if (LyricsAvailability.finalUnavailable) "final_unavailable" else if (result) "pure_music_keyword" else "lyrics_available",
+                    extra = { mapOf("mode" to target.name.lowercase(), "active" to result.toString()) },
+                )
+            }
+        }
         if (com.juren233.hyperlyricsenhanced.BuildConfig.DEBUG) {
             val signature = "$target|$result|${LyricsAvailability.finalUnavailable}|" +
                 "${LyriconDataBridge.versionCounter.get()}|${kw.size}"

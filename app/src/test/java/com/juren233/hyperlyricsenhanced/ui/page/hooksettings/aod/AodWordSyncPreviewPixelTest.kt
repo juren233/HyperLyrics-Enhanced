@@ -122,6 +122,10 @@ class AodWordSyncPreviewPixelTest {
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences(UIConstants.PREF_NAME, Context.MODE_PRIVATE).edit(commit = true) {
             putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+            putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION,
+                RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE,
+            )
         }
         // 使用黑色封面保持流光背景接近纯黑，避免亮色背景抬高暗态字形采样亮度；
         // 使用多段文本确保在 Standby 预览栏中稳定折成 3 行以上，末行完全处于 progress(0.5) 之后的暗态。

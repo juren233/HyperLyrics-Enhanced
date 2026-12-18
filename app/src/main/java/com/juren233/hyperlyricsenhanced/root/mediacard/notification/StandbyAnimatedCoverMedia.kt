@@ -1290,6 +1290,11 @@ internal class StandbyAnimatedCoverPlayer(
         textureView.visibility = View.GONE
     }
 
+    /** 方向切换或容器尺寸变化时就地刷新视频裁剪变换，不重建或重启 MediaPlayer。 */
+    fun refreshTransform() {
+        updateVideoTransform()
+    }
+
     private fun updateVideoTransform() {
         val viewW = (if (surfaceWidth > 0) surfaceWidth else textureView.width).toFloat()
         val viewH = (if (surfaceHeight > 0) surfaceHeight else textureView.height).toFloat()

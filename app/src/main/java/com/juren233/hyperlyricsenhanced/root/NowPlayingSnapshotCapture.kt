@@ -10,6 +10,7 @@ import com.juren233.hyperlyricsenhanced.common.media.NowPlayingLyricLine
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshot
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingSnapshotIpc
 import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.IRichLyricLine
+import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.island.IslandCoverSourceLogo
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 
@@ -63,12 +64,36 @@ internal object NowPlayingSnapshotCapture {
         }.onFailure { HookLogger.w(TAG, "下一首歌曲信息读取失败: pkg=$packageName", it) }
             .getOrNull()
         val isDuetSong = song?.lyrics.orEmpty().any { it.isAlignedRight }
+        val resolvedLyric = line?.text.clean().ifBlank { fallbackLyric }
+        if (SystemUiLyricDiagnostics.enabled && isPlaying && resolvedLyric.isBlank() &&
+            LyriconDataBridge.currentInterludeType == null &&
+            !LyriconDataBridge.isInterludeIndicatorText(LyriconDataBridge.currentLyric)
+        ) {
+            val trackRef = if (song == null) "none" else SystemUiLyricDiagnostics.resolveTrackRef(
+                packageName = packageName,
+                title = song.name,
+                artist = song.artist,
+                songId = song.id,
+            )
+            val sig = "$packageName|$trackRef|${LyriconDataBridge.songVersionCounter.get()}|${song?.lyrics?.size ?: 0}"
+            SystemUiLyricDiagnostics.recordIfChanged(
+                dedupeKey = "preview/empty_while_playing",
+                signature = sig,
+                stage = "preview",
+                event = "preview_empty_while_playing",
+                reason = if (song == null) "no_bridge_song" else if (song.lyrics.isNullOrEmpty()) "bridge_song_empty_lyrics" else "no_preview_line",
+                playerPkg = packageName,
+                trackRef = trackRef,
+                lines = song?.lyrics?.size ?: 0,
+                playing = isPlaying,
+            )
+        }
         val snapshot = NowPlayingSnapshot(
             packageName = packageName,
             isPlaying = isPlaying,
             title = song?.name.clean().ifBlank { media.title.trim() },
             artist = song?.artist.clean().ifBlank { media.artist.trim() },
-            lyric = line?.text.clean().ifBlank { fallbackLyric },
+            lyric = resolvedLyric,
             translation = line?.translation.clean(),
             roma = line?.roma.clean(),
             nextLyric = next?.text.clean(),

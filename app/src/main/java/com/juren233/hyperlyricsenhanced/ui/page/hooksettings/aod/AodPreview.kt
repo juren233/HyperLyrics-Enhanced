@@ -1,5 +1,6 @@
 package com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod
 
+import android.content.res.Configuration
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
@@ -250,29 +251,60 @@ internal fun AodPreview(
     Card(modifier = modifier) {
         BoxWithConstraints(modifier = Modifier.padding(16.dp).fillMaxWidth()) {
             val outer = LocalDensity.current
-            val targetWidth = if (state.isStandbyStyle) {
+            val isStandbyStyle = state.isStandbyStyle && !state.spec.hasSongInfo
+            val configOrientation = LocalConfiguration.current.orientation
+            val isStandbyPortrait = isStandbyStyle && when (StandbyAodPolicy.sanitizeOrientationMode(state.standbyOrientationMode)) {
+                RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT -> true
+                RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE -> false
+                else -> configOrientation == Configuration.ORIENTATION_PORTRAIT
+            }
+            val targetWidth = when {
+                !isStandbyStyle -> ScreenWidth
+                isStandbyPortrait -> StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP.dp
+                else -> StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
+            }
+            val targetHeight = if (isStandbyPortrait) {
                 StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
             } else {
-                ScreenWidth
+                null
             }
-            val screenCorner = if (state.isStandbyStyle) {
+            val screenCorner = if (isStandbyStyle && !isStandbyPortrait) {
                 AodScreenCorner * (StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP / ScreenWidth.value)
             } else {
                 AodScreenCorner
             }
-            val scale = constraints.maxWidth / (targetWidth.value * outer.density)
-            CompositionLocalProvider(LocalDensity provides Density(outer.density * scale, outer.fontScale)) {
-                Box(
-                    modifier = Modifier
-                        .requiredWidth(targetWidth)
-                        .squircleClip(cornerRadius = screenCorner)
-                        .squircleBackground(color = AodScreenColor, cornerRadius = screenCorner)
-                        .testTag(AOD_PREVIEW_TEST_TAG),
-                ) {
-                    when {
-                        state.spec.hasSongInfo -> ClassicAodScreen(state, song)
-                        state.isStandbyStyle -> LockScreenStandbyScreen(state, song)
-                        else -> LockScreenAodScreen(state, song)
+            val maxPortraitPreviewHeight = maxWidth * (
+                StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP / StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP
+                ) * 1.25f
+            val scale = if (isStandbyPortrait && targetHeight != null) {
+                minOf(
+                    constraints.maxWidth / (targetWidth.value * outer.density),
+                    maxPortraitPreviewHeight.value / targetHeight.value,
+                )
+            } else {
+                constraints.maxWidth / (targetWidth.value * outer.density)
+            }
+            Box(
+                modifier = if (isStandbyPortrait && targetHeight != null) {
+                    Modifier.fillMaxWidth().height(targetHeight * scale)
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                CompositionLocalProvider(LocalDensity provides Density(outer.density * scale, outer.fontScale)) {
+                    Box(
+                        modifier = Modifier
+                            .requiredWidth(targetWidth)
+                            .squircleClip(cornerRadius = screenCorner)
+                            .squircleBackground(color = AodScreenColor, cornerRadius = screenCorner)
+                            .testTag(AOD_PREVIEW_TEST_TAG),
+                    ) {
+                        when {
+                            state.spec.hasSongInfo -> ClassicAodScreen(state, song)
+                            state.isStandbyStyle -> LockScreenStandbyScreen(state, song, isPortrait = isStandbyPortrait)
+                            else -> LockScreenAodScreen(state, song)
+                        }
                     }
                 }
             }
@@ -380,7 +412,11 @@ private fun LockScreenAodScreen(state: AodSettingsState, song: PreviewSong) {
 // ============================================================================
 
 @Composable
-private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) {
+private fun LockScreenStandbyScreen(
+    state: AodSettingsState,
+    song: PreviewSong,
+    isPortrait: Boolean = false,
+) {
     val context = LocalContext.current
     val coverBitmap = remember(song.cover) { song.cover ?: MediaCardPreviewArt.sampleCover() }
     val coverImage = remember(coverBitmap) { coverBitmap.asImageBitmap() }
@@ -392,8 +428,16 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
         onDispose { flowRenderer?.release() }
     }
 
-    val canvasWidth = StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
-    val canvasHeight = StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP.dp
+    val canvasWidth = if (isPortrait) {
+        StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP.dp
+    } else {
+        StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
+    }
+    val canvasHeight = if (isPortrait) {
+        StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
+    } else {
+        StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP.dp
+    }
     val targetFullHeightCover = StandbyAodPolicy.shouldUseFullHeightFadeStyleInPreview(state.standbyAnimatedCoverMode)
     val fullHeightFraction by animateFloatAsState(
         targetValue = if (targetFullHeightCover) 1f else 0f,
@@ -417,9 +461,11 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
         fullHeightFraction = fullHeightFraction,
     )
     val coverSide = metrics.coverSide.dp
+    val coverCoreHeight = metrics.coverCoreHeight.coerceIn(1f, metrics.coverSide).dp
     val coverCorner = StandbyAodPolicy.resolveCoverCornerRadiusPx(
-        coverSidePx = metrics.coverSide,
+        coverSidePx = minOf(metrics.coverCoreWidth, metrics.coverCoreHeight),
         fullHeightFraction = fullHeightFraction,
+        isPortraitLayout = metrics.isPortraitLayout,
     ).dp
     val coverElevation = (
         StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP *
@@ -431,6 +477,8 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
     val coverHeightPx = with(density) { metrics.coverSide.dp.toPx() }
     val coverCoreLeftPx = with(density) { metrics.coverCoreLeftOffset.dp.toPx() }
     val coverCoreWidthPx = with(density) { metrics.coverCoreWidth.dp.toPx() }
+    val coverCoreHeightPx = with(density) { metrics.coverCoreHeight.dp.toPx() }
+    val coverCornerPx = with(density) { coverCorner.toPx() }
     val leftBlurWidthPx = with(density) { metrics.leftBlurWidth.dp.toPx() }
     val quantizedFade = StandbyCoverFadeEffect.quantizeFadeFraction(fadeFraction)
     val progressiveRenderEffect = remember(
@@ -438,8 +486,11 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
         coverHeightPx,
         coverCoreLeftPx,
         coverCoreWidthPx,
+        coverCoreHeightPx,
+        coverCornerPx,
         leftBlurWidthPx,
         quantizedFade,
+        metrics.isPortraitLayout,
     ) {
         StandbyCoverFadeEffect.buildHardwareProgressiveFadeEffect(
             widthPx = coverWidthPx,
@@ -448,6 +499,9 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
             coreWidthPx = coverCoreWidthPx,
             leftBlurWidthPx = leftBlurWidthPx,
             fadeFraction = quantizedFade,
+            clipCornerRadiusPx = coverCornerPx,
+            verticalFade = metrics.isPortraitLayout,
+            coreBottomPx = coverCoreHeightPx,
         )?.asComposeRenderEffect()
     }
 
@@ -703,13 +757,20 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                             }
                         }
                         fadeFraction > 0.001f -> {
-                            val (positions, alphas) =
+                            val (positions, alphas) = if (metrics.isPortraitLayout) {
+                                StandbyAodPolicy.resolveVerticalBottomFadeEffectiveAlphas(
+                                    fadeFraction = fadeFraction,
+                                    totalHeightPx = coverHeightPx,
+                                    coreHeightPx = coverCoreHeightPx,
+                                )
+                            } else {
                                 StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
                                     fadeFraction = fadeFraction,
                                     totalWidthPx = coverWidthPx,
                                     coreWidthPx = coverCoreWidthPx,
                                     coreLeftPx = coverCoreLeftPx,
                                 )
+                            }
                             val fallbackStops = Array(positions.size) { index ->
                                 positions[index] to Color.White.copy(alpha = alphas[index])
                             }
@@ -724,11 +785,19 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                                 .drawWithContent {
                                     drawContent()
                                     drawRect(
-                                        brush = Brush.horizontalGradient(
-                                            colorStops = fallbackStops,
-                                            startX = 0f,
-                                            endX = size.width,
-                                        ),
+                                        brush = if (metrics.isPortraitLayout) {
+                                            Brush.verticalGradient(
+                                                colorStops = fallbackStops,
+                                                startY = 0f,
+                                                endY = size.height,
+                                            )
+                                        } else {
+                                            Brush.horizontalGradient(
+                                                colorStops = fallbackStops,
+                                                startX = 0f,
+                                                endX = size.width,
+                                            )
+                                        },
                                         blendMode = BlendMode.DstIn,
                                     )
                                 }
@@ -738,15 +807,53 @@ private fun LockScreenStandbyScreen(state: AodSettingsState, song: PreviewSong) 
                     }
                 }
             Box(modifier = coverOuterModifier) {
-                Image(
-                    bitmap = coverImage,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .offset(x = metrics.coverCoreLeftOffset.dp)
-                        .size(width = metrics.coverCoreWidth.dp, height = coverSide),
-                )
+                if (progressiveRenderEffect == null &&
+                    metrics.isPortraitLayout &&
+                    fadeFraction > 0.001f
+                ) {
+                    Image(
+                        bitmap = coverImage,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset(x = metrics.coverCoreLeftOffset.dp)
+                            .size(width = metrics.coverCoreWidth.dp, height = coverCoreHeight)
+                            .blur(18.dp, BlurredEdgeTreatment.Rectangle),
+                    )
+                    Image(
+                        bitmap = coverImage,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset(x = metrics.coverCoreLeftOffset.dp)
+                            .size(width = metrics.coverCoreWidth.dp, height = coverCoreHeight)
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Black,
+                                        StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION to Color.Black,
+                                        0.86f to Color.Transparent,
+                                        1f to Color.Transparent,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            },
+                    )
+                } else {
+                    Image(
+                        bitmap = coverImage,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .offset(x = metrics.coverCoreLeftOffset.dp)
+                            .size(width = metrics.coverCoreWidth.dp, height = coverCoreHeight),
+                    )
+                }
             }
         }
         // 右侧信息区前景层：通知激活时围绕画布中心做景深退远并应用无边界模糊

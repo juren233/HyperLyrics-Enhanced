@@ -112,7 +112,13 @@ class NotificationMediaAodStandbyTest {
         activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         shadowOf(activity.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
         prefs = activity.getSharedPreferences("standby_test_prefs", Context.MODE_PRIVATE)
-        prefs.edit().clear().commit()
+        prefs.edit()
+            .clear()
+            .putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION,
+                RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE,
+            )
+            .commit()
         rootContainer = FrameLayout(activity)
         player = FrameLayout(activity).apply {
             layoutParams = FrameLayout.LayoutParams(400, 200)
@@ -138,6 +144,7 @@ class NotificationMediaAodStandbyTest {
     fun `standby root swaps canvas dimensions and rotates 90 degrees in portrait host`() {
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
         try {
+            standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
             rootContainer.measure(
                 View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
@@ -848,6 +855,7 @@ class NotificationMediaAodStandbyTest {
     @Test
     fun `portrait top display cutout uses symmetric camera zone width for cover left top bottom margins and header anchor`() {
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
         try {
             rootContainer.measure(
                 View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
@@ -2291,6 +2299,7 @@ class NotificationMediaAodStandbyTest {
     @Config(qualifiers = "w400dp-h890dp-xxhdpi")
     fun `anchored lockscreen card morph rotates cover 0 to 90 degrees expands clip rect and reverses cleanly on exit`() {
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
         val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
         try {
             layoutRoot1200()
@@ -2492,6 +2501,7 @@ class NotificationMediaAodStandbyTest {
     fun `enter animation defers start until first layout predraw so layout time is not eaten`() {
         val unlaidHost = FrameLayout(activity)
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(unlaidHost, activity)
+        standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
         try {
             assertFalse("新建覆盖层尚未布局", standby.root.isLaidOut)
             val anchor = StandbyTransitionAnchor(
@@ -2537,6 +2547,7 @@ class NotificationMediaAodStandbyTest {
     @Config(qualifiers = "w400dp-h890dp-xxhdpi")
     fun `hero cover lives above morphFrame without clipping or alpha fade and preserves lockscreen anchor on exit`() {
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
         val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
         try {
             layoutRoot1200()
@@ -2599,6 +2610,7 @@ class NotificationMediaAodStandbyTest {
     @Config(qualifiers = "w400dp-h890dp-xxhdpi")
     fun `hero cover synthesizes card-left launch rect when albumRect is null`() {
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
         try {
             layoutRoot1200()
             val cardOnlyAnchor = StandbyTransitionAnchor(
@@ -3026,6 +3038,7 @@ class NotificationMediaAodStandbyTest {
     @Config(qualifiers = "w400dp-h890dp-xxhdpi")
     fun `coverCard corner radius interpolates and nativeAlbumView hides during flight then restores on all paths`() {
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
         val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
         val nativeAlbum = ImageView(activity).apply { alpha = 0.85f }
         try {
@@ -3435,6 +3448,7 @@ class NotificationMediaAodStandbyTest {
     @Config(qualifiers = "w400dp-h890dp-xxhdpi")
     fun `exit live anchor tracking ignores squished full aod follows +120px shift lands cleanly and keeps reversal safe`() {
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
         val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
         val nativeAlbum = ImageView(activity).apply { alpha = 1f }
         try {
@@ -3622,6 +3636,7 @@ class NotificationMediaAodStandbyTest {
     @Config(qualifiers = "w400dp-h890dp-xxhdpi")
     fun `exit tracks cardRect from shrunk full aod to expanded lock card within 1px and sets unlaid flowBackground pivot fallback`() {
         val unlaidStandby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        unlaidStandby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
         try {
             // 验证首帧布局完成前（flowBackground.width == 0）pivot 兜底对齐画布中心，不偏向 (0,0)
             assertEquals(0, unlaidStandby.flowBackground.width)
@@ -3643,6 +3658,7 @@ class NotificationMediaAodStandbyTest {
         assertEquals(0f, resolveStandbyExpandedCardHeightPx(activity), 0.01f)
 
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
         val state = ControllerState(fullAod = true, aodActive = true, playing = true, standbyOverlay = standby)
         val nativeAlbum = ImageView(activity).apply { alpha = 1f }
         try {
@@ -7810,5 +7826,316 @@ class NotificationMediaAodStandbyTest {
         idle(NotificationMediaAodLyricHooker.UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS + 60L)
         clockMs += NotificationMediaAodLyricHooker.UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS + 60L
         assertEquals("动画途中真实拔线应在 250ms 后自动息屏回落", 1, sleepRequests)
+    }
+
+    @Test
+    fun `auto orientation listener lifecycle rotates all five layers on mismatch without recreating flow renderer`() {
+        val createdRenderers = mutableListOf<AppleLyricsFlowRenderer>()
+        val releasedRenderers = mutableListOf<AppleLyricsFlowRenderer>()
+        AppleLyricsFlowRenderer.onLifecycleForTest = { renderer, created ->
+            if (created) createdRenderers += renderer else releasedRenderers += renderer
+        }
+
+        prefs.edit().remove(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION).commit()
+        val styleAuto = lockScreenAodTextStyle(prefs).copy(
+            lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+        )
+        assertEquals(RootConstants.AOD_STANDBY_ORIENTATION_AUTO, styleAuto.standbyOrientationMode)
+
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "orient-song",
+                name = "Orientation Test",
+                artist = "Tester",
+                lyrics = listOf(RichLyricLine(begin = 0, end = 5_000, text = "Line one")),
+            ),
+        )
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val timeline = LyriconDataBridge.timelineSnapshot()
+            val (prepared, activeIndex) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = timeline,
+                style = styleAuto,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+
+            // 首次无传感器数据时按当前竖屏容器方向（1080x2400，0°）排版并启动传感器监听。
+            standby.bind(
+                title = "Orientation Test",
+                artist = "Tester",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = activeIndex,
+                style = styleAuto,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+
+            assertTrue("自动模式在挂载可见时必须启用方向监听", standby.isOrientationListenerEnabledForTest)
+            assertEquals(0f, standby.root.landscapeCanvas.rotation, 0.001f)
+            assertEquals(1080, standby.root.landscapeCanvas.width)
+            assertEquals(2400, standby.root.landscapeCanvas.height)
+            assertEquals(1, createdRenderers.size)
+
+            // 锁屏旋转被系统锁在 ROTATION_0 竖屏窗口，此时设备横持左抬 (270°) -> 五层同源切为 +90° 横屏，不重建媒体/流光。
+            standby.root.notificationLayer.visibility = View.VISIBLE
+            standby.root.chargingLayer.visibility = View.VISIBLE
+            standby.root.notifySensorOrientationForTest(270)
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+
+            assertEquals(90f, standby.root.landscapeCanvas.rotation, 0.001f)
+            assertEquals(90f, standby.root.heroCoverLayer.heroCanvas.rotation, 0.001f)
+            assertEquals(90f, standby.root.contentMorphFrame.landscapeCanvas.rotation, 0.001f)
+            assertEquals(90f, standby.root.notificationLayer.notificationCanvas.rotation, 0.001f)
+            assertEquals(90f, standby.root.chargingLayer.chargingCanvas.rotation, 0.001f)
+            assertEquals(2400, standby.root.landscapeCanvas.width)
+            assertEquals(1080, standby.root.landscapeCanvas.height)
+            assertEquals(1, createdRenderers.size)
+            assertEquals(0, releasedRenderers.size)
+
+            // 未知 (-1) 必须保持最近有效方向（90°）。
+            standby.root.notifySensorOrientationForTest(-1)
+            assertEquals(90f, standby.root.landscapeCanvas.rotation, 0.001f)
+
+            // 切至固定竖屏时立刻注销监听并切回 0° 竖屏。
+            standby.bind(
+                title = "Orientation Test",
+                artist = "Tester",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = activeIndex,
+                style = styleAuto.copy(standbyOrientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            assertFalse("切换到固定方向后必须注销方向监听", standby.isOrientationListenerEnabledForTest)
+            assertEquals(0f, standby.root.landscapeCanvas.rotation, 0.001f)
+
+            // 切回自动并不可见/退出时同样注销监听。
+            standby.bind(
+                title = "Orientation Test",
+                artist = "Tester",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = activeIndex,
+                style = styleAuto,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            assertTrue(standby.isOrientationListenerEnabledForTest)
+            standby.root.visibility = View.INVISIBLE
+            standby.onHostVisibilityChanged(false)
+            assertFalse("不可见时必须注销方向监听", standby.isOrientationListenerEnabledForTest)
+            standby.root.visibility = View.VISIBLE
+            standby.onHostVisibilityChanged(true)
+            assertTrue(standby.isOrientationListenerEnabledForTest)
+            standby.animateExit(onFinished = {})
+            assertFalse("退场时必须注销方向监听", standby.isOrientationListenerEnabledForTest)
+        } finally {
+            standby.release()
+            assertFalse(standby.isOrientationListenerEnabledForTest)
+        }
+    }
+
+    @Test
+    fun `portrait transposed static and top full bleed 4 over 3 dynamic layout transitions with morph and overlays`() {
+        prefs.edit()
+            .remove(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION)
+            .putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
+                RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF,
+            )
+            .commit()
+        val styleStatic = lockScreenAodTextStyle(prefs).copy(
+            lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+            standbyOrientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            standbyAnimatedCoverMode = RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF,
+        )
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "portrait-final-song",
+                name = "Portrait Final",
+                artist = "Tester",
+                lyrics = listOf(
+                    RichLyricLine(begin = 0, end = 4_000, text = "Portrait line one"),
+                    RichLyricLine(begin = 4_000, end = 8_000, text = "Portrait line two"),
+                ),
+            ),
+        )
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val timeline = LyriconDataBridge.timelineSnapshot()
+            val (prepared, activeIndex) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = timeline,
+                style = styleStatic,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+
+            // 1. 静态模式：横屏布局坐标旋转 90° 后居中圆角方形封面 + 下方歌曲信息与歌词。
+            standby.bind(
+                title = "Portrait Final",
+                artist = "Tester",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = activeIndex,
+                style = styleStatic,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+
+            assertEquals(1080, standby.root.landscapeCanvas.width)
+            assertEquals(2400, standby.root.landscapeCanvas.height)
+            assertEquals(0f, standby.root.landscapeCanvas.rotation, 0.001f)
+            assertEquals(standby.coverCard.width, standby.coverCard.height)
+            assertTrue(standby.coverCard.left > 0)
+            assertTrue(standby.coverCard.top > 0)
+            assertTrue(standby.rightPanel.top > standby.coverCard.bottom)
+
+            // 2. 动态模式（ALWAYS）：x=0, y=0 顶部全出血画幅（W x 4W/3），无圆角无边框，底部渐隐不盖字。
+            standby.bind(
+                title = "Portrait Final",
+                artist = "Tester",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = activeIndex,
+                style = styleStatic.copy(standbyAnimatedCoverMode = RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS),
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            idle(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS + 100L)
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+
+            assertEquals(0, standby.coverCard.left)
+            assertEquals(0, standby.coverCard.top)
+            assertEquals(1080, standby.coverCard.width)
+            assertEquals(1440, standby.coverCard.height)
+            assertEquals(0f, standby.coverCard.elevation, 0.01f)
+            val fadeLayout = standby.coverCard as StandbyCoverFadeFrameLayout
+            assertFalse("竖屏动态全出血稳态不留卡片圆角硬裁剪", fadeLayout.clipToOutline)
+            assertTrue(standby.rightPanel.top >= 1380)
+
+            // 3. 验证竖屏锚定进场 morph 在 p=0..1 始终为 0° 且稳态无圆角。
+            val anchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(48f, 920f, 1032f, 1420f),
+                albumRect = StandbyRect(96f, 968f, 280f, 1152f),
+                cardCornerRadiusPx = 72f,
+            )
+            standby.animateEnter(anchor = anchor)
+            assertEquals(0f, standby.coverCard.rotation, 0.01f)
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 120L)
+            assertEquals(1f, standby.morphProgressForTest, 0.001f)
+            val endOutline = android.graphics.Outline()
+            standby.coverCard.outlineProvider.getOutline(standby.coverCard, endOutline)
+            assertEquals(0f, endOutline.radius, 0.1f)
+
+            // 4. 验证竖屏下充电与通知覆盖层正常布局且保持 0°。
+            val chargingPayload = StandbyChargingPolicy.buildPayload(
+                levelPercent = 85,
+                status = BatteryManager.BATTERY_STATUS_CHARGING,
+                plugged = BatteryManager.BATTERY_PLUGGED_AC,
+                wireState = 11,
+                locale = activity.resources.configuration.locales[0],
+            )
+            standby.showCharging(chargingPayload)
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            assertTrue(standby.isChargingActiveForTest)
+            assertEquals(0f, standby.root.chargingLayer.chargingCanvas.rotation, 0.001f)
+            assertEquals(
+                540f,
+                standby.root.chargingLayer.chargingCanvas.ringView.x +
+                    standby.root.chargingLayer.chargingCanvas.ringView.width / 2f,
+                2f,
+            )
+
+            val notifPayload = StandbyNotificationPolicy.buildPayload(
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+                candidate = StandbyNotificationCandidate(
+                    key = "portrait-notif",
+                    packageName = "com.tencent.mm",
+                    appName = "微信",
+                    title = "竖屏通知标题",
+                    text = "竖屏通知正文内容",
+                    isMessagingStyle = true,
+                    hasAvatarIcon = true,
+                ),
+                locale = activity.resources.configuration.locales[0],
+            )
+            standby.showNotification(notifPayload, ColorDrawable(Color.GREEN), null)
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            assertTrue(standby.isNotificationActiveForTest)
+            assertEquals(0f, standby.root.notificationLayer.notificationCanvas.rotation, 0.001f)
+        } finally {
+            standby.release()
+        }
     }
 }
