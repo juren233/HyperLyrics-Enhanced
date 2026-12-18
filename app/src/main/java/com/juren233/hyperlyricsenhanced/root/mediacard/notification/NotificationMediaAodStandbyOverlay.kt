@@ -28,6 +28,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.Icon
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -39,6 +40,7 @@ import android.text.TextUtils
 import android.text.format.DateFormat
 import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.RoundedCorner
@@ -239,10 +241,40 @@ internal class StandbyOverlay(
     private var notificationFrameRefresh: (() -> Unit)? = null
     private var currentCoverAspectRatio: Float = 1f
 
+    private var chargingAnimator: ValueAnimator? = null
+    private var pendingChargingPreDraw: ViewTreeObserver.OnPreDrawListener? = null
+    private var pendingChargingObserver: ViewTreeObserver? = null
+    private var activeChargingTimeline: StandbyChargingTimeline? = null
+    private var activeChargingPayload: StandbyChargingPayload? = null
+    private var currentChargingFrame: StandbyChargingFrame = StandbyChargingFrame.INACTIVE
+    private var chargingFrameRefresh: (() -> Unit)? = null
+    private var chargingTargetFrom: Float = 0f
+    private var chargingTargetTo: Float = 0f
+    private var chargingTargetAnimStartElapsedMs: Float = -1f
+    private val chargingTriggerTracker = StandbyChargingTriggerTracker()
+    private var batteryReceiverRegistered: Boolean = false
+    private var batteryReceiverContext: Context? = null
+    internal var onChargingPlaybackCompleted: (() -> Unit)? = null
+    internal var onChargingCancelledByUnplug: (() -> Unit)? = null
+    private var lastStaticCoverVisibleWidthPx: Float = 0f
+    private var lastStaticCoverVisibleHeightPx: Float = 0f
+    private var lastStaticCoverCoreExpandFraction: Float = 1f
+
     internal val isNotificationActiveForTest: Boolean get() = currentNotificationFrame.active
     internal val currentNotificationFrameForTest: StandbyNotificationFrame get() = currentNotificationFrame
     internal val currentNotificationPayloadForTest: StandbyNotificationPayload? get() = activeNotificationPayload
     internal val lastAppliedNotificationBlurPxForTest: Float get() = lastAppliedNotificationBlurPx
+    internal val isChargingActiveForTest: Boolean get() = currentChargingFrame.active
+    internal val isChargingPendingFirstFrameForTest: Boolean get() = pendingChargingPreDraw != null
+    internal val currentChargingFrameForTest: StandbyChargingFrame get() = currentChargingFrame
+    internal val currentChargingPayloadForTest: StandbyChargingPayload? get() = activeChargingPayload
+    internal val isBatteryReceiverRegisteredForTest: Boolean get() = batteryReceiverRegistered
+    internal var chargingMillisProviderForTest: (() -> Long)? = null
+    internal fun setCoverAspectRatioForTest(aspectRatio: Float) {
+        currentCoverAspectRatio = aspectRatio
+        root.heroCoverLayer.setCoverAspectRatio(aspectRatio)
+        applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = true)
+    }
     internal var isMorphBlurAppliedForTest: Boolean = false
         private set
     internal var isHeroBlurAppliedForTest: Boolean = false
@@ -319,10 +351,19 @@ internal class StandbyOverlay(
         }
     }
 
+    private val batteryBroadcastReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (released || isExiting || !lifetime.allowsUpdates) return
+            if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
+            handleBatteryBroadcastIntent(intent)
+        }
+    }
+
     init {
         root.coverHitTargetProvider = { coverCard }
         root.onDetachedFromWindowCallback = {
             setPreventScreenOffEnabled(false)
+            stopChargingUpdates()
             NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
         }
         lyricsViewport.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
@@ -351,7 +392,10 @@ internal class StandbyOverlay(
         }
         coverCard.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             if (v.width > 0 && v.height > 0) {
-                v.pivotX = v.width / 2f
+                val fadeLayout = v as? StandbyCoverFadeFrameLayout
+                v.pivotX = fadeLayout?.let {
+                    it.resolvedCoreLeftPx(v.width) + it.resolvedCoreWidthPx(v.width) / 2f
+                } ?: (v.width / 2f)
                 v.pivotY = v.height / 2f
                 if (!released && (enterAnimator != null || exitAnimator != null || transitionProgress < 0.999f)) {
                     applyMorphFrame(transitionProgress, entering = !isExiting)
@@ -430,6 +474,7 @@ internal class StandbyOverlay(
 
         updateHeader(title, artist, mainTypeface, secondaryTypeface)
         val clockChanged = updateClockHeader(style, mainTypeface, secondaryTypeface)
+        registerBatteryReceiverIfNeeded()
         lastBindTitle = title
         lastBindArtist = artist
         lastBindPackageName = packageName
@@ -744,6 +789,7 @@ internal class StandbyOverlay(
     ) {
         if (released) return
         if (currentNotificationFrame.active) cancelNotification()
+        if (currentChargingFrame.active) cancelCharging()
         enteredFromDesktop = fromDesktop
         transitionAnchor = if (fromDesktop) null else anchor
         setNativeAlbumView(nativeAlbumView)
@@ -766,6 +812,7 @@ internal class StandbyOverlay(
     ) {
         if (released || !isExiting) return
         cancelNotification()
+        cancelCharging()
         if (!fromDesktop) {
             enteredFromDesktop = false
             if (transitionAnchor == null && anchor != null) {
@@ -888,6 +935,7 @@ internal class StandbyOverlay(
                 scheduleNextClockTick(activeStyle.standbyClockShowSeconds)
             }
         }
+        registerBatteryReceiverIfNeeded()
 
         applyMorphFrame(fromProgress, entering = true)
         acquireDrawWakeLock()
@@ -1053,6 +1101,8 @@ internal class StandbyOverlay(
     ) {
         if (released || isExiting) return
         isExiting = true
+        onChargingPlaybackCompleted = null
+        onChargingCancelledByUnplug = null
         setManualLockScreenMode(
             touchExitEnabled = false,
             preventScreenOffEnabled = false,
@@ -1063,6 +1113,7 @@ internal class StandbyOverlay(
         fullHeightStyleAnimator?.cancel()
         fullHeightStyleAnimator = null
         cancelNotification()
+        stopChargingUpdates()
         clearPendingEnterStart()
         enterAnimator?.cancel()
         enterAnimator = null
@@ -1278,7 +1329,7 @@ internal class StandbyOverlay(
         )
     }
 
-    private fun applyMorphFrame(progress: Float, entering: Boolean) {
+    internal fun applyMorphFrame(progress: Float, entering: Boolean) {
         val clamped = progress.coerceIn(0f, 1f)
         transitionProgress = clamped
         val (containerW, containerH) = resolveContainerDimensions()
@@ -1322,6 +1373,10 @@ internal class StandbyOverlay(
         root.morphFrame.scaleX = frame.morphSurfaceScale
         root.morphFrame.scaleY = frame.morphSurfaceScale
         root.morphFrame.updateMorphClip(frame.morphClipRect, frame.morphCornerRadiusPx)
+        root.contentMorphFrame.alpha = frame.morphSurfaceAlpha
+        root.contentMorphFrame.scaleX = frame.morphSurfaceScale
+        root.contentMorphFrame.scaleY = frame.morphSurfaceScale
+        root.contentMorphFrame.updateMorphClip(frame.morphClipRect, frame.morphCornerRadiusPx)
 
         if (flowBackground.width > 0 && flowBackground.height > 0) {
             flowBackground.pivotX = flowBackground.width / 2f
@@ -1349,64 +1404,80 @@ internal class StandbyOverlay(
             coverCard.elevation = targetElevation
         }
 
+        val viewH = (coverCard.height.takeIf { it > 0 }?.toFloat() ?: coverRect.height).coerceAtLeast(1f)
         val targetCorner = if (clamped >= 0.999f) {
-            if (fullHeightCoverFraction > 0.001f && fullHeightCoverFraction < 0.999f) {
-                val sidePx = (coverCard.height.takeIf { it > 0 } ?: coverCard.width.takeIf { it > 0 })
-                    ?.toFloat() ?: coverRect.height
-                StandbyAodPolicy.resolveCoverCornerRadiusPx(sidePx, fullHeightCoverFraction)
-            } else {
-                null
+            when {
+                fullHeightCoverFraction >= 0.999f -> 0f
+                fullHeightCoverFraction > 0.001f -> {
+                    val sidePx = minOf(coreW, viewH)
+                    StandbyAodPolicy.resolveCoverCornerRadiusPx(sidePx, fullHeightCoverFraction)
+                }
+                else -> null
             }
         } else {
             frame.coverCornerRadiusPx
         }
-        val targetOutlineLeft = if (fullHeightCoverFraction > 0.001f) {
-            StandbyAodPolicy.lerp(coreLeft, 0f, frame.coverFadeFraction)
-        } else {
-            null
+        val albumAspectRatio = transitionAnchor?.albumRect?.takeIf { it.isValid }?.let { rect ->
+            rect.width / rect.height.coerceAtLeast(1f)
         }
-        val targetOutlineRight = if (fullHeightCoverFraction > 0.001f) {
-            StandbyAodPolicy.lerp(coreLeft + coreW, totalW, frame.coverFadeFraction)
-        } else {
-            null
-        }
-        val targetOutlineWidth = if (targetOutlineLeft != null && targetOutlineRight != null) {
-            (targetOutlineRight - targetOutlineLeft).coerceAtLeast(1f)
-        } else {
-            null
+        val outlineBounds = StandbyAodPolicy.resolveDynamicCoverMorphOutlineBounds(
+            totalWidthPx = totalW,
+            totalHeightPx = viewH,
+            coreLeftPx = coreLeft,
+            coreWidthPx = coreW,
+            fullHeightFraction = fullHeightCoverFraction,
+            fadeFraction = frame.coverFadeFraction,
+            albumAspectRatio = albumAspectRatio,
+            coreExpandFraction = frame.coverCoreExpandFraction,
+        )
+        val (visibleCoreW, visibleCoreH) = StandbyAodPolicy.resolveDynamicCoverStaticVisibleSize(
+            coreWidthPx = coreW,
+            totalHeightPx = viewH,
+            fullHeightFraction = fullHeightCoverFraction,
+            coreExpandFraction = frame.coverCoreExpandFraction,
+            albumAspectRatio = albumAspectRatio,
+        )
+        lastStaticCoverVisibleWidthPx = visibleCoreW
+        lastStaticCoverVisibleHeightPx = visibleCoreH
+        lastStaticCoverCoreExpandFraction = frame.coverCoreExpandFraction
+        applyStaticCoverCropMatrix(coverImageView, visibleCoreW, visibleCoreH, frame.coverCoreExpandFraction)
+        applyStaticCoverCropMatrix(coverUnderlayView, visibleCoreW, visibleCoreH, frame.coverCoreExpandFraction)
+        val targetOutlineLeft = outlineBounds?.left
+        val targetOutlineTop = outlineBounds?.top
+        val targetOutlineWidth = outlineBounds?.width
+        val targetOutlineHeight = outlineBounds?.height
+        val hasSubBoundsOutline = outlineBounds != null && (
+            outlineBounds.left > 0.5f ||
+                outlineBounds.top > 0.5f ||
+                outlineBounds.width < totalW - 0.5f ||
+                outlineBounds.height < viewH - 0.5f
+            )
+        val coverOutlineProvider = coverCard.outlineProvider as? StandbyCoverOutlineProvider
+        if (coverOutlineProvider != null) {
+            val cornerChanged = nullableFloatChanged(coverOutlineProvider.cornerRadiusPx, targetCorner)
+            val leftChanged = nullableFloatChanged(coverOutlineProvider.outlineLeftPx, targetOutlineLeft)
+            val topChanged = nullableFloatChanged(coverOutlineProvider.outlineTopPx, targetOutlineTop)
+            val widthChanged = nullableFloatChanged(coverOutlineProvider.outlineWidthPx, targetOutlineWidth)
+            val heightChanged = nullableFloatChanged(coverOutlineProvider.outlineHeightPx, targetOutlineHeight)
+            if (cornerChanged || leftChanged || topChanged || widthChanged || heightChanged) {
+                coverOutlineProvider.cornerRadiusPx = targetCorner
+                coverOutlineProvider.outlineLeftPx = targetOutlineLeft
+                coverOutlineProvider.outlineTopPx = targetOutlineTop
+                coverOutlineProvider.outlineWidthPx = targetOutlineWidth
+                coverOutlineProvider.outlineHeightPx = targetOutlineHeight
+                coverCard.invalidateOutline()
+            }
         }
         fadeLayout?.setFullHeightAppearance(
             fullHeightFraction = fullHeightCoverFraction,
             fadeFraction = frame.coverFadeFraction,
             morphCornerRadiusPx = targetCorner,
+            hasSubBoundsOutline = hasSubBoundsOutline,
+            outlineLeftPx = targetOutlineLeft,
+            outlineTopPx = targetOutlineTop,
+            outlineWidthPx = targetOutlineWidth,
+            outlineHeightPx = targetOutlineHeight,
         )
-        val coverOutlineProvider = coverCard.outlineProvider as? StandbyCoverOutlineProvider
-        if (coverOutlineProvider != null) {
-            val previousCorner = coverOutlineProvider.cornerRadiusPx
-            val cornerChanged = when {
-                previousCorner == null && targetCorner == null -> false
-                previousCorner == null || targetCorner == null -> true
-                else -> abs(targetCorner - previousCorner) > 0.5f
-            }
-            val previousLeft = coverOutlineProvider.outlineLeftPx
-            val leftChanged = when {
-                previousLeft == null && targetOutlineLeft == null -> false
-                previousLeft == null || targetOutlineLeft == null -> true
-                else -> abs(targetOutlineLeft - previousLeft) > 0.5f
-            }
-            val previousWidth = coverOutlineProvider.outlineWidthPx
-            val widthChanged = when {
-                previousWidth == null && targetOutlineWidth == null -> false
-                previousWidth == null || targetOutlineWidth == null -> true
-                else -> abs(targetOutlineWidth - previousWidth) > 0.5f
-            }
-            if (cornerChanged || leftChanged || widthChanged) {
-                coverOutlineProvider.cornerRadiusPx = targetCorner
-                coverOutlineProvider.outlineLeftPx = targetOutlineLeft
-                coverOutlineProvider.outlineWidthPx = targetOutlineWidth
-                coverCard.invalidateOutline()
-            }
-        }
 
         val hasRealAlbumAnchor = transitionAnchor?.albumRect?.isValid == true
         val shouldHideNativeAlbum = !released && hasRealAlbumAnchor && coverHasArtwork && if (entering) {
@@ -1457,11 +1528,22 @@ internal class StandbyOverlay(
         requestFrameRefresh: (() -> Unit)? = null,
     ) {
         if (released || isExiting || !lifetime.allowsUpdates || !root.isShown) return
-        val prevFrame = currentNotificationFrame
-        val initialBlurFraction = if (prevFrame.active) prevFrame.blurFraction else 0f
-        val initialScrimAlpha = if (prevFrame.active) prevFrame.scrimAlpha else 0f
-        val initialUnderlayScale = if (prevFrame.active) prevFrame.underlayScale else 1f
+        val initialBlurFraction = maxOf(
+            if (currentNotificationFrame.active) currentNotificationFrame.blurFraction else 0f,
+            if (currentChargingFrame.active) currentChargingFrame.blurFraction else 0f,
+        )
+        val initialScrimAlpha = maxOf(
+            if (currentNotificationFrame.active) currentNotificationFrame.scrimAlpha else 0f,
+            if (currentChargingFrame.active) currentChargingFrame.scrimAlpha else 0f,
+        )
+        val initialUnderlayScale = minOf(
+            if (currentNotificationFrame.active) currentNotificationFrame.underlayScale else 1f,
+            if (currentChargingFrame.active) currentChargingFrame.underlayScale else 1f,
+        )
 
+        if (currentChargingFrame.active) {
+            cancelChargingInternal(preserveUnderlay = true)
+        }
         notificationAnimator?.cancel()
         notificationAnimator = null
 
@@ -1527,10 +1609,347 @@ internal class StandbyOverlay(
     }
 
     fun cancelNotification() {
+        cancelNotificationInternal(preserveUnderlay = false)
+    }
+
+    private fun cancelNotificationInternal(preserveUnderlay: Boolean) {
         notificationAnimator?.cancel()
         notificationAnimator = null
-        finishNotificationPlayback()
+        finishNotificationPlayback(preserveUnderlay = preserveUnderlay)
     }
+
+    private fun clearPendingChargingStart() {
+        val listener = pendingChargingPreDraw
+        val observer = pendingChargingObserver
+        pendingChargingPreDraw = null
+        pendingChargingObserver = null
+        if (listener != null) {
+            if (observer != null && observer.isAlive) {
+                observer.removeOnPreDrawListener(listener)
+            }
+            val currentObserver = root.chargingLayer.viewTreeObserver
+            if (currentObserver.isAlive) {
+                currentObserver.removeOnPreDrawListener(listener)
+            }
+        }
+    }
+
+    private fun isChargingReadyForFirstFrame(animator: ValueAnimator): Boolean {
+        if (released || isExiting || !lifetime.allowsUpdates) return false
+        if (chargingAnimator !== animator || animator.isStarted) return false
+        if (pendingEnterPreDraw != null) return false
+        if (!root.isShown || !root.chargingLayer.isShown) return false
+        val displayReady = runCatching { root.display?.state != Display.STATE_OFF }.getOrDefault(true)
+        if (!displayReady) return false
+        val ringView = root.chargingLayer.chargingCanvas.ringView
+        return root.chargingLayer.width > 0 &&
+            root.chargingLayer.height > 0 &&
+            ringView.width > 0 &&
+            ringView.height > 0
+    }
+
+    private fun resolveEffectiveChargingTarget(elapsedMs: Float): Float {
+        if (chargingTargetAnimStartElapsedMs < 0f) return chargingTargetTo
+        val dt = (elapsedMs - chargingTargetAnimStartElapsedMs).coerceAtLeast(0f)
+        val fraction = (dt / StandbyChargingPolicy.PROGRESS_SMOOTH_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+        return StandbyChargingPolicy.interpolateTargetProgress(
+            fromProgress = chargingTargetFrom,
+            toProgress = chargingTargetTo,
+            transitionFraction = fraction,
+        )
+    }
+
+    fun showCharging(
+        payload: StandbyChargingPayload,
+        requestFrameRefresh: (() -> Unit)? = null,
+    ) {
+        if (released || isExiting || !lifetime.allowsUpdates || !root.isShown) return
+        val initialBlurFraction = maxOf(
+            if (currentChargingFrame.active) currentChargingFrame.blurFraction else 0f,
+            if (currentNotificationFrame.active) currentNotificationFrame.blurFraction else 0f,
+        )
+        val initialScrimAlpha = maxOf(
+            if (currentChargingFrame.active) currentChargingFrame.scrimAlpha else 0f,
+            if (currentNotificationFrame.active) currentNotificationFrame.scrimAlpha else 0f,
+        )
+        val initialUnderlayScale = minOf(
+            if (currentChargingFrame.active) currentChargingFrame.underlayScale else 1f,
+            if (currentNotificationFrame.active) currentNotificationFrame.underlayScale else 1f,
+        )
+
+        if (currentNotificationFrame.active) {
+            cancelNotificationInternal(preserveUnderlay = true)
+        }
+        clearPendingChargingStart()
+        chargingAnimator?.cancel()
+        chargingAnimator = null
+
+        val initialTarget = StandbyChargingPolicy.resolveTargetProgress(payload)
+        activeChargingPayload = payload
+        val timeline = StandbyChargingTimeline()
+        activeChargingTimeline = timeline
+        chargingTargetFrom = initialTarget
+        chargingTargetTo = initialTarget
+        chargingTargetAnimStartElapsedMs = -1f
+        if (requestFrameRefresh != null) {
+            chargingFrameRefresh = requestFrameRefresh
+        }
+
+        root.chargingLayer.bindPayload(payload)
+        root.chargingLayer.visibility = View.VISIBLE
+        root.chargingLayer.bringToFront()
+        root.chargingLayer.requestLayout()
+        root.chargingLayer.invalidate()
+        flowBackground.setNotificationFrozen(true)
+
+        evaluateAndApplyChargingFrame(
+            elapsedMs = 0f,
+            timeline = timeline,
+            payload = payload,
+            initialBlurFraction = initialBlurFraction,
+            initialScrimAlpha = initialScrimAlpha,
+            initialUnderlayScale = initialUnderlayScale,
+        )
+        acquireDrawWakeLock()
+        runCatching { chargingFrameRefresh?.invoke() }
+
+        val animator = ValueAnimator.ofFloat(0f, timeline.totalDurationMs.toFloat())
+        animator.duration = timeline.totalDurationMs
+        animator.interpolator = LinearInterpolator()
+        var exitWakeLockAcquired = false
+        animator.addUpdateListener { anim ->
+            if (released || isExiting) return@addUpdateListener
+            val latestPayload = activeChargingPayload ?: return@addUpdateListener
+            val elapsed = anim.animatedValue as Float
+            val frame = evaluateAndApplyChargingFrame(
+                elapsedMs = elapsed,
+                timeline = timeline,
+                payload = latestPayload,
+                initialBlurFraction = initialBlurFraction,
+                initialScrimAlpha = initialScrimAlpha,
+                initialUnderlayScale = initialUnderlayScale,
+            )
+            if (frame.phase != StandbyChargingPhase.EXIT) {
+                acquireDrawWakeLock()
+            } else if (!exitWakeLockAcquired) {
+                exitWakeLockAcquired = true
+                acquireDrawWakeLock()
+            }
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var canceled = false
+
+            override fun onAnimationCancel(animation: Animator) {
+                canceled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                if (chargingAnimator === animation) chargingAnimator = null
+                if (!canceled && !released) {
+                    finishChargingPlayback(fromNaturalCompletion = true)
+                }
+            }
+        })
+        chargingAnimator = animator
+
+        val observer = root.chargingLayer.viewTreeObserver
+        if (!observer.isAlive) {
+            if (BuildConfig.DEBUG) {
+                HookLogger.w(
+                    "StandbyChargingDiag",
+                    "chargingLayer ViewTreeObserver 不可用，保持首帧待绘制态",
+                )
+            }
+            return
+        }
+
+        if (BuildConfig.DEBUG) {
+            HookLogger.i(
+                "StandbyChargingDiag",
+                "充电动画已挂载并等待实际可见首帧 OnPreDraw: level=${payload.levelPercent}, full=${payload.isFull}, wireless=${payload.isWireless}",
+            )
+        }
+        val listener = ViewTreeObserver.OnPreDrawListener {
+            if (released || isExiting || !lifetime.allowsUpdates || chargingAnimator !== animator || animator.isStarted) {
+                clearPendingChargingStart()
+                return@OnPreDrawListener true
+            }
+            if (!isChargingReadyForFirstFrame(animator)) {
+                return@OnPreDrawListener true
+            }
+            clearPendingChargingStart()
+            val startPayload = activeChargingPayload ?: payload
+            evaluateAndApplyChargingFrame(
+                elapsedMs = 0f,
+                timeline = timeline,
+                payload = startPayload,
+                initialBlurFraction = initialBlurFraction,
+                initialScrimAlpha = initialScrimAlpha,
+                initialUnderlayScale = initialUnderlayScale,
+            )
+            acquireDrawWakeLock()
+            runCatching { chargingFrameRefresh?.invoke() }
+            if (BuildConfig.DEBUG) {
+                HookLogger.i(
+                    "StandbyChargingDiag",
+                    "充电动画首帧可见 OnPreDraw 起播: level=${startPayload.levelPercent}, full=${startPayload.isFull}, totalMs=${timeline.totalDurationMs}",
+                )
+            }
+            animator.start()
+            true
+        }
+        pendingChargingPreDraw = listener
+        pendingChargingObserver = observer
+        observer.addOnPreDrawListener(listener)
+    }
+
+    fun updateChargingProgress(payload: StandbyChargingPayload) {
+        if (released || isExiting || !currentChargingFrame.active) return
+        val timeline = activeChargingTimeline ?: return
+        val newTarget = StandbyChargingPolicy.resolveTargetProgress(payload)
+        val prevTarget = chargingTargetTo
+        activeChargingPayload = payload
+        root.chargingLayer.bindPayload(payload)
+        if (abs(newTarget - prevTarget) < 0.0001f) {
+            if (BuildConfig.DEBUG) {
+                HookLogger.i(
+                    "StandbyChargingDiag",
+                    "同电量回调仅同步文案不重置进度: level=${payload.levelPercent}, full=${payload.isFull}, text=${payload.percentText}",
+                )
+            }
+            return
+        }
+        val animStarted = chargingAnimator?.isStarted == true
+        val elapsed = if (animStarted) {
+            (chargingAnimator?.animatedValue as? Float) ?: 0f
+        } else {
+            0f
+        }
+        if (!animStarted || elapsed < StandbyChargingPolicy.PROGRESS_SWEEP_DELAY_MS.toFloat()) {
+            chargingTargetFrom = newTarget
+            chargingTargetTo = newTarget
+            chargingTargetAnimStartElapsedMs = -1f
+        } else {
+            chargingTargetFrom = resolveEffectiveChargingTarget(elapsed)
+            chargingTargetTo = newTarget
+            chargingTargetAnimStartElapsedMs = elapsed
+        }
+        if (BuildConfig.DEBUG) {
+            HookLogger.i(
+                "StandbyChargingDiag",
+                "真实电量变化平滑衔接: from=$chargingTargetFrom, to=$chargingTargetTo, elapsed=$elapsed, started=$animStarted",
+            )
+        }
+        evaluateAndApplyChargingFrame(
+            elapsedMs = elapsed,
+            timeline = timeline,
+            payload = payload,
+            initialBlurFraction = currentChargingFrame.blurFraction,
+            initialScrimAlpha = currentChargingFrame.scrimAlpha,
+            initialUnderlayScale = currentChargingFrame.underlayScale,
+        )
+    }
+
+    fun cancelCharging() {
+        cancelChargingInternal(preserveUnderlay = false)
+    }
+
+    private fun cancelChargingInternal(preserveUnderlay: Boolean) {
+        val wasPendingOrActive = pendingChargingPreDraw != null || chargingAnimator != null || currentChargingFrame.active
+        onChargingPlaybackCompleted = null
+        clearPendingChargingStart()
+        chargingAnimator?.cancel()
+        chargingAnimator = null
+        finishChargingPlayback(preserveUnderlay = preserveUnderlay)
+        if (BuildConfig.DEBUG && wasPendingOrActive) {
+            HookLogger.i(
+                "StandbyChargingDiag",
+                "取消充电动画并清理残留: preserveUnderlay=$preserveUnderlay",
+            )
+        }
+    }
+
+    internal fun handleChargingEvent(
+        levelPercent: Int,
+        status: Int,
+        plugged: Int,
+        wireState: Int,
+        fromControllerHook: Boolean,
+        requestFrameRefresh: (() -> Unit)? = { NotificationMediaAodLyricHooker.requestAodFrameRefresh(null) },
+    ) {
+        if (released || isExiting || !lifetime.allowsUpdates) return
+        val action = chargingTriggerTracker.onBatteryStateChanged(
+            levelPercent = levelPercent,
+            status = status,
+            plugged = plugged,
+            wireState = wireState,
+            fromControllerHook = fromControllerHook,
+            overlayCurrentlyShowing = currentChargingFrame.active,
+            nowUptimeMs = chargingNowUptimeMs(),
+            canPresent = root.isShown,
+        )
+        when (action) {
+            StandbyChargingTriggerAction.TRIGGER -> {
+                val payload = StandbyChargingPolicy.buildPayload(
+                    levelPercent = levelPercent,
+                    status = status,
+                    plugged = plugged,
+                    wireState = wireState,
+                    locale = resolveStandbyLocale(),
+                )
+                showCharging(payload, requestFrameRefresh)
+            }
+            StandbyChargingTriggerAction.UPDATE -> {
+                val payload = StandbyChargingPolicy.buildPayload(
+                    levelPercent = levelPercent,
+                    status = status,
+                    plugged = plugged,
+                    wireState = wireState,
+                    locale = resolveStandbyLocale(),
+                )
+                updateChargingProgress(payload)
+            }
+            StandbyChargingTriggerAction.CANCEL -> {
+                cancelCharging()
+                onChargingCancelledByUnplug?.invoke()
+            }
+            StandbyChargingTriggerAction.NONE -> Unit
+        }
+    }
+
+    private fun handleBatteryBroadcastIntent(intent: Intent, isInitialSticky: Boolean = false) {
+        val rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        if (rawLevel < 0) return
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).takeIf { it > 0 } ?: 100
+        val levelPercent = ((rawLevel * 100f) / scale).roundToInt().coerceIn(0, 100)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        val wireState = intent.getIntExtra("wire_state", 0)
+        NotificationMediaAodStandbySystemGuards.recordBroadcastBatterySnapshot(
+            levelPercent = levelPercent,
+            status = status,
+            plugged = plugged,
+            wireState = wireState,
+            isInitialSticky = isInitialSticky,
+        )
+        handleChargingEvent(
+            levelPercent = levelPercent,
+            status = status,
+            plugged = plugged,
+            wireState = wireState,
+            fromControllerHook = false,
+        )
+    }
+
+    private fun chargingNowUptimeMs(): Long = chargingMillisProviderForTest?.invoke() ?: try {
+        SystemClock.uptimeMillis()
+    } catch (_: RuntimeException) {
+        System.nanoTime() / 1_000_000L
+    }
+
+    private fun resolveStandbyLocale(): Locale = localeOverrideForTest
+        ?: root.resources.configuration.locales.takeIf { !it.isEmpty }?.get(0)
+        ?: Locale.getDefault()
 
     private fun evaluateAndApplyNotificationFrame(
         elapsedMs: Float,
@@ -1551,12 +1970,58 @@ internal class StandbyOverlay(
             initialUnderlayScale = initialUnderlayScale,
         )
         currentNotificationFrame = frame
-        applyNotificationUnderlayEffects(
-            blurRadiusDp = frame.blurRadiusDp,
-            underlayScale = frame.underlayScale,
-        )
+        applyStandbyOverlayUnderlayEffects()
         root.notificationLayer.applyFrame(frame)
         return frame
+    }
+
+    private fun evaluateAndApplyChargingFrame(
+        elapsedMs: Float,
+        timeline: StandbyChargingTimeline,
+        payload: StandbyChargingPayload,
+        initialBlurFraction: Float,
+        initialScrimAlpha: Float,
+        initialUnderlayScale: Float,
+    ): StandbyChargingFrame {
+        val progressTransition = if (chargingTargetAnimStartElapsedMs >= 0f) {
+            val dt = (elapsedMs - chargingTargetAnimStartElapsedMs).coerceAtLeast(0f)
+            (dt / StandbyChargingPolicy.PROGRESS_SMOOTH_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        val frame = StandbyChargingPolicy.evaluateFrame(
+            elapsedMs = elapsedMs,
+            levelPercent = payload.levelPercent,
+            timeline = timeline,
+            density = density,
+            isFull = payload.isFull,
+            fromProgress = if (chargingTargetAnimStartElapsedMs >= 0f) chargingTargetFrom else chargingTargetTo,
+            progressTransitionFraction = progressTransition,
+            initialBlurFraction = initialBlurFraction,
+            initialScrimAlpha = initialScrimAlpha,
+            initialUnderlayScale = initialUnderlayScale,
+        )
+        currentChargingFrame = frame
+        applyStandbyOverlayUnderlayEffects()
+        root.chargingLayer.applyFrame(frame)
+        return frame
+    }
+
+    private fun applyStandbyOverlayUnderlayEffects() {
+        val notifActive = currentNotificationFrame.active
+        val chargingActive = currentChargingFrame.active
+        val blurRadiusDp = maxOf(
+            if (notifActive) currentNotificationFrame.blurRadiusDp else 0f,
+            if (chargingActive) currentChargingFrame.blurRadiusDp else 0f,
+        )
+        val underlayScale = minOf(
+            if (notifActive) currentNotificationFrame.underlayScale else 1f,
+            if (chargingActive) currentChargingFrame.underlayScale else 1f,
+        )
+        applyNotificationUnderlayEffects(
+            blurRadiusDp = blurRadiusDp,
+            underlayScale = underlayScale,
+        )
     }
 
     private fun applyNotificationUnderlayEffects(
@@ -1601,6 +2066,7 @@ internal class StandbyOverlay(
                 if (blurChanged) {
                     runCatching {
                         root.morphFrame.setRenderEffect(null)
+                        root.contentMorphFrame.setRenderEffect(null)
                         isMorphBlurAppliedForTest = false
                     }
                 }
@@ -1617,6 +2083,9 @@ internal class StandbyOverlay(
                     runCatching {
                         root.morphFrame.setRenderEffect(
                             RenderEffect.createBlurEffect(quantizedPx, quantizedPx, Shader.TileMode.CLAMP),
+                        )
+                        root.contentMorphFrame.setRenderEffect(
+                            RenderEffect.createBlurEffect(quantizedPx, quantizedPx, Shader.TileMode.DECAL),
                         )
                         isMorphBlurAppliedForTest = true
                     }
@@ -1646,18 +2115,87 @@ internal class StandbyOverlay(
         }
     }
 
-    private fun finishNotificationPlayback() {
+    private fun finishNotificationPlayback(preserveUnderlay: Boolean = false) {
         currentNotificationFrame = StandbyNotificationFrame.INACTIVE
         activeNotificationTimeline = null
         activeNotificationPayload = null
-        applyNotificationUnderlayEffects(blurRadiusDp = 0f, underlayScale = 1f)
-        flowBackground.setNotificationFrozen(false)
+        if (!preserveUnderlay) {
+            applyStandbyOverlayUnderlayEffects()
+            if (!currentChargingFrame.active) {
+                flowBackground.setNotificationFrozen(false)
+            }
+        }
         root.notificationLayer.resetAndHide()
+    }
+
+    private fun finishChargingPlayback(
+        preserveUnderlay: Boolean = false,
+        fromNaturalCompletion: Boolean = false,
+    ) {
+        clearPendingChargingStart()
+        currentChargingFrame = StandbyChargingFrame.INACTIVE
+        activeChargingTimeline = null
+        activeChargingPayload = null
+        chargingTargetFrom = 0f
+        chargingTargetTo = 0f
+        chargingTargetAnimStartElapsedMs = -1f
+        if (!preserveUnderlay) {
+            applyStandbyOverlayUnderlayEffects()
+            if (!currentNotificationFrame.active) {
+                flowBackground.setNotificationFrozen(false)
+            }
+        }
+        root.chargingLayer.resetAndHide()
+        if (BuildConfig.DEBUG && fromNaturalCompletion) {
+            HookLogger.i("StandbyChargingDiag", "充电动画自然播完收口")
+        }
+        val completion = onChargingPlaybackCompleted
+        onChargingPlaybackCompleted = null
+        if (fromNaturalCompletion && !preserveUnderlay && !released && !isExiting) {
+            completion?.invoke()
+        }
+    }
+
+    private fun registerBatteryReceiverIfNeeded() {
+        if (batteryReceiverRegistered || released || isExiting || !lifetime.allowsUpdates) return
+        val registerContext = root.context.applicationContext ?: root.context
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        runCatching {
+            val sticky = registerContext.registerReceiver(
+                batteryBroadcastReceiver,
+                filter,
+                Context.RECEIVER_EXPORTED,
+            )
+            batteryReceiverContext = registerContext
+            batteryReceiverRegistered = true
+            if (sticky != null) {
+                handleBatteryBroadcastIntent(sticky, isInitialSticky = true)
+            }
+        }
+    }
+
+    private fun unregisterBatteryReceiver() {
+        if (!batteryReceiverRegistered) return
+        val registerContext = batteryReceiverContext
+        batteryReceiverRegistered = false
+        batteryReceiverContext = null
+        if (registerContext != null) {
+            runCatching { registerContext.unregisterReceiver(batteryBroadcastReceiver) }
+        }
+    }
+
+    private fun stopChargingUpdates() {
+        unregisterBatteryReceiver()
+        cancelCharging()
+        chargingTriggerTracker.reset()
     }
 
     fun release() {
         if (released) return
+        onChargingPlaybackCompleted = null
+        onChargingCancelledByUnplug = null
         cancelNotification()
+        stopChargingUpdates()
         released = true
         root.configureManualTouchExit(
             enabled = false,
@@ -1690,7 +2228,13 @@ internal class StandbyOverlay(
         liveAnchorProvider = null
         enteredFromDesktop = false
         setMorphHardwareLayers(false)
-        (coverCard.outlineProvider as? StandbyCoverOutlineProvider)?.cornerRadiusPx = null
+        (coverCard.outlineProvider as? StandbyCoverOutlineProvider)?.apply {
+            cornerRadiusPx = null
+            outlineLeftPx = null
+            outlineTopPx = null
+            outlineWidthPx = null
+            outlineHeightPx = null
+        }
         clearPendingStructuralLayoutObserver()
         pendingOldVisuals = null
         pendingInsertedSpecs = null
@@ -1910,30 +2454,63 @@ internal class StandbyOverlay(
             )
             val elevationFraction = StandbyAodPolicy.resolveCoverElevationFraction(clamped, 1f)
             coverCard.elevation = StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP * density * elevationFraction
+            val coreExpandFraction = StandbyAodPolicy.resolveCoverCoreExpandFraction(clamped, 1f)
             val fadeFraction = StandbyAodPolicy.resolveCoverFadeFraction(clamped, 1f)
-            val cornerPx = if (clamped <= 0.001f) {
-                null
-            } else {
-                StandbyAodPolicy.resolveCoverCornerRadiusPx(metrics.coverSide, clamped)
-            }
-            val outlineLeftPx = if (clamped > 0.001f) {
-                StandbyAodPolicy.lerp(metrics.coverCoreLeftOffset, 0f, fadeFraction)
-            } else {
-                null
-            }
-            val outlineRightPx = if (clamped > 0.001f) {
-                StandbyAodPolicy.lerp(
-                    metrics.coverCoreLeftOffset + metrics.coverCoreWidth,
-                    metrics.coverWidth,
-                    fadeFraction,
+            val cornerPx = when {
+                clamped <= 0.001f -> null
+                clamped >= 0.999f -> 0f
+                else -> StandbyAodPolicy.resolveCoverCornerRadiusPx(
+                    minOf(metrics.coverCoreWidth, metrics.coverSide),
+                    clamped,
                 )
-            } else {
-                null
             }
-            val outlineWidthPx = if (outlineLeftPx != null && outlineRightPx != null) {
-                (outlineRightPx - outlineLeftPx).coerceAtLeast(1f)
-            } else {
-                null
+            val outlineBounds = StandbyAodPolicy.resolveDynamicCoverMorphOutlineBounds(
+                totalWidthPx = metrics.coverWidth,
+                totalHeightPx = metrics.coverSide,
+                coreLeftPx = metrics.coverCoreLeftOffset,
+                coreWidthPx = metrics.coverCoreWidth,
+                fullHeightFraction = clamped,
+                fadeFraction = fadeFraction,
+                albumAspectRatio = null,
+                coreExpandFraction = coreExpandFraction,
+            )
+            val (visibleCoreW, visibleCoreH) = StandbyAodPolicy.resolveDynamicCoverStaticVisibleSize(
+                coreWidthPx = metrics.coverCoreWidth,
+                totalHeightPx = metrics.coverSide,
+                fullHeightFraction = clamped,
+                coreExpandFraction = coreExpandFraction,
+                albumAspectRatio = null,
+            )
+            lastStaticCoverVisibleWidthPx = visibleCoreW
+            lastStaticCoverVisibleHeightPx = visibleCoreH
+            lastStaticCoverCoreExpandFraction = coreExpandFraction
+            applyStaticCoverCropMatrix(coverImageView, visibleCoreW, visibleCoreH, coreExpandFraction)
+            applyStaticCoverCropMatrix(coverUnderlayView, visibleCoreW, visibleCoreH, coreExpandFraction)
+            val outlineLeftPx = outlineBounds?.left
+            val outlineTopPx = outlineBounds?.top
+            val outlineWidthPx = outlineBounds?.width
+            val outlineHeightPx = outlineBounds?.height
+            val hasSubBoundsOutline = outlineBounds != null && (
+                outlineBounds.left > 0.5f ||
+                    outlineBounds.top > 0.5f ||
+                    outlineBounds.width < metrics.coverWidth - 0.5f ||
+                    outlineBounds.height < metrics.coverSide - 0.5f
+                )
+            val outlineProvider = coverCard.outlineProvider as? StandbyCoverOutlineProvider
+            if (outlineProvider != null) {
+                val cornerChanged = nullableFloatChanged(outlineProvider.cornerRadiusPx, cornerPx)
+                val leftChanged = nullableFloatChanged(outlineProvider.outlineLeftPx, outlineLeftPx)
+                val topChanged = nullableFloatChanged(outlineProvider.outlineTopPx, outlineTopPx)
+                val widthChanged = nullableFloatChanged(outlineProvider.outlineWidthPx, outlineWidthPx)
+                val heightChanged = nullableFloatChanged(outlineProvider.outlineHeightPx, outlineHeightPx)
+                if (cornerChanged || leftChanged || topChanged || widthChanged || heightChanged) {
+                    outlineProvider.cornerRadiusPx = cornerPx
+                    outlineProvider.outlineLeftPx = outlineLeftPx
+                    outlineProvider.outlineTopPx = outlineTopPx
+                    outlineProvider.outlineWidthPx = outlineWidthPx
+                    outlineProvider.outlineHeightPx = outlineHeightPx
+                    coverCard.invalidateOutline()
+                }
             }
             (coverCard as? StandbyCoverFadeFrameLayout)?.apply {
                 setCoreLayoutMetrics(
@@ -1945,41 +2522,16 @@ internal class StandbyOverlay(
                     fullHeightFraction = clamped,
                     fadeFraction = fadeFraction,
                     morphCornerRadiusPx = cornerPx,
+                    hasSubBoundsOutline = hasSubBoundsOutline,
+                    outlineLeftPx = outlineLeftPx,
+                    outlineTopPx = outlineTopPx,
+                    outlineWidthPx = outlineWidthPx,
+                    outlineHeightPx = outlineHeightPx,
                 )
             }
-            val outlineProvider = coverCard.outlineProvider as? StandbyCoverOutlineProvider
-            if (outlineProvider != null) {
-                val prev = outlineProvider.cornerRadiusPx
-                val cornerChanged = when {
-                    prev == null && cornerPx == null -> false
-                    prev == null || cornerPx == null -> true
-                    else -> abs(prev - cornerPx) > 0.5f
-                }
-                val prevLeft = outlineProvider.outlineLeftPx
-                val leftChanged = when {
-                    prevLeft == null && outlineLeftPx == null -> false
-                    prevLeft == null || outlineLeftPx == null -> true
-                    else -> abs(prevLeft - outlineLeftPx) > 0.5f
-                }
-                val prevWidth = outlineProvider.outlineWidthPx
-                val widthChanged = when {
-                    prevWidth == null && outlineWidthPx == null -> false
-                    prevWidth == null || outlineWidthPx == null -> true
-                    else -> abs(prevWidth - outlineWidthPx) > 0.5f
-                }
-                if (cornerChanged || leftChanged || widthChanged) {
-                    outlineProvider.cornerRadiusPx = cornerPx
-                    outlineProvider.outlineLeftPx = outlineLeftPx
-                    outlineProvider.outlineWidthPx = outlineWidthPx
-                    coverCard.invalidateOutline()
-                }
-            }
         }
-        if (currentNotificationFrame.active) {
-            applyNotificationUnderlayEffects(
-                blurRadiusDp = currentNotificationFrame.blurRadiusDp,
-                underlayScale = currentNotificationFrame.underlayScale,
-            )
+        if (currentNotificationFrame.active || currentChargingFrame.active) {
+            applyStandbyOverlayUnderlayEffects()
         }
         if (requestRelayout && coverCard.isAttachedToWindow) {
             coverCard.requestLayout()
@@ -2333,6 +2885,7 @@ internal class StandbyOverlay(
             } else {
                 finishCoverCrossfade()
                 coverImageView.setImageBitmap(loaded)
+                refreshStaticCoverCropMatrices()
                 if (previous != null && previous !== loaded && !previous.isRecycled) {
                     previous.recycle()
                 }
@@ -2341,6 +2894,7 @@ internal class StandbyOverlay(
             currentCoverMaxSide = 0
             finishCoverCrossfade()
             coverImageView.setImageDrawable(null)
+            refreshStaticCoverCropMatrices()
             ownedCoverBitmap?.let { previous ->
                 if (!previous.isRecycled) previous.recycle()
             }
@@ -2367,6 +2921,7 @@ internal class StandbyOverlay(
         underlayBitmap = previous
         coverImageView.setImageBitmap(next)
         coverImageView.alpha = 0f
+        refreshStaticCoverCropMatrices()
         val animator = ValueAnimator.ofFloat(0f, 1f)
         animator.duration = StandbyAodPolicy.ARTWORK_CROSSFADE_MS
         animator.addUpdateListener { animation ->
@@ -2389,6 +2944,64 @@ internal class StandbyOverlay(
         coverFadeAnimator = animator
         acquireDrawWakeLock()
         animator.start()
+    }
+
+    internal fun refreshStaticCoverCropMatrices() {
+        val visibleW = lastStaticCoverVisibleWidthPx.takeIf { it > 0.5f }
+            ?: coverImageView.width.toFloat().takeIf { it > 0f }
+            ?: return
+        val visibleH = lastStaticCoverVisibleHeightPx.takeIf { it > 0.5f }
+            ?: coverImageView.height.toFloat().takeIf { it > 0f }
+            ?: return
+        applyStaticCoverCropMatrix(coverImageView, visibleW, visibleH, lastStaticCoverCoreExpandFraction)
+        applyStaticCoverCropMatrix(coverUnderlayView, visibleW, visibleH, lastStaticCoverCoreExpandFraction)
+    }
+
+    /**
+     * 将静态封面图片按可见核心区 `(visibleCoreWidthPx, visibleCoreHeightPx)` 居中等比裁剪，消除退场回到媒体卡片时的 `1.163x` 跳缩放：
+     * - 稳态（`coreExpandFraction >= 0.999f`）、非全高模式或可见区已撑满容器时，一律切回原生 `ScaleType.CENTER_CROP`，杜绝变动态封面之前出现黑边；
+     * - 仅飞行收缩段使用 `ScaleType.MATRIX`，且必须传入新 `Matrix` 实例（绝不原地修改 `imageView.imageMatrix`，避免 Android `setImageMatrix` 判定同对象相等而跳过 `configureBounds()` + `invalidate()`）。
+     */
+    private fun applyStaticCoverCropMatrix(
+        imageView: ImageView,
+        visibleCoreWidthPx: Float,
+        visibleCoreHeightPx: Float,
+        coreExpandFraction: Float = lastStaticCoverCoreExpandFraction,
+    ) {
+        val drawable = imageView.drawable
+        val viewW = imageView.width.toFloat()
+        val viewH = imageView.height.toFloat()
+        val dw = drawable?.intrinsicWidth?.toFloat() ?: 0f
+        val dh = drawable?.intrinsicHeight?.toFloat() ?: 0f
+        if (fullHeightCoverFraction <= 0.001f ||
+            coreExpandFraction >= 0.999f ||
+            drawable == null ||
+            viewW <= 0f ||
+            viewH <= 0f ||
+            dw <= 0f ||
+            dh <= 0f ||
+            (visibleCoreWidthPx >= viewW - 0.5f && visibleCoreHeightPx >= viewH - 0.5f)
+        ) {
+            if (imageView.scaleType != ImageView.ScaleType.CENTER_CROP) {
+                imageView.scaleType = ImageView.ScaleType.CENTER_CROP
+                imageView.imageMatrix = Matrix()
+            }
+            return
+        }
+        // 加 2px 冗余覆盖 `Outline.setRoundRect` 整数舍入边界，防止飞行段上下缘出现 1px 暗缝。
+        val targetW = (visibleCoreWidthPx + 2f).coerceIn(1f, viewW)
+        val targetH = (visibleCoreHeightPx + 2f).coerceIn(1f, viewH)
+        val scale = maxOf(targetW / dw, targetH / dh)
+        val tx = (viewW - dw * scale) * 0.5f
+        val ty = (viewH - dh * scale) * 0.5f
+        val matrix = Matrix().apply {
+            setScale(scale, scale)
+            postTranslate(tx, ty)
+        }
+        if (imageView.scaleType != ImageView.ScaleType.MATRIX) {
+            imageView.scaleType = ImageView.ScaleType.MATRIX
+        }
+        imageView.imageMatrix = matrix
     }
 
     /** 立即收束进行中的封面交叉淡变：顶层封面不透明，底层旧封面释放。 */
@@ -3089,6 +3702,7 @@ internal class StandbyOverlay(
             enterAnimator != null ||
             scrollAnimator != null ||
             coverFadeAnimator != null ||
+            chargingAnimator != null ||
             exitingInterludeGhosts.isNotEmpty()
         ) {
             acquireDrawWakeLock()
@@ -3551,6 +4165,14 @@ internal class StandbyMorphFrame(context: Context) : FrameLayout(context) {
         addView(landscapeCanvas, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
+    internal var ownRenderEffectAttachedForTest: Boolean = false
+        private set
+
+    override fun setRenderEffect(renderEffect: RenderEffect?) {
+        super.setRenderEffect(renderEffect)
+        ownRenderEffectAttachedForTest = renderEffect != null
+    }
+
     fun updateMorphClip(rect: StandbyRect?, cornerRadiusPx: Float) {
         val normalizedRadius = cornerRadiusPx.coerceAtLeast(0f)
         val shouldClip = rect != null && rect.isValid
@@ -3782,7 +4404,9 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
     }
     val morphFrame = StandbyMorphFrame(context)
     val heroCoverLayer = StandbyHeroCoverLayer(context)
+    val contentMorphFrame = StandbyMorphFrame(context)
     val notificationLayer = StandbyNotificationLayer(context)
+    val chargingLayer = StandbyChargingLayer(context)
     val landscapeCanvas: FrameLayout get() = morphFrame.landscapeCanvas
     var landscapeCutoutInsets = StandbyLandscapeCutoutInsets(0, 0, 0, 0)
         private set
@@ -3836,7 +4460,9 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         addView(backdropScrim, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(morphFrame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(heroCoverLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(contentMorphFrame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(notificationLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(chargingLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     override fun onAttachedToWindow() {
@@ -4006,6 +4632,7 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
             landscapeCutoutInsets = resolved
             heroCoverLayer.updateCutoutInsets(resolved)
             notificationLayer.updateCutoutInsets(resolved)
+            chargingLayer.updateCutoutInsets(resolved)
             onLandscapeCutoutInsetsChanged?.invoke(resolved)
         }
         var maxCornerPx = 0
@@ -5076,7 +5703,7 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
             ViewGroup.LayoutParams.MATCH_PARENT,
         ),
     )
-    root.landscapeCanvas.addView(
+    root.contentMorphFrame.landscapeCanvas.addView(
         contentUnderlayLayer,
         FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -5130,6 +5757,11 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         mainHandler = mainHandler,
     ).also { created ->
         root.onOverlayVisibilityChanged = created::onHostVisibilityChanged
+        val coverLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            created.refreshStaticCoverCropMatrices()
+        }
+        coverImageView.addOnLayoutChangeListener(coverLayoutListener)
+        coverUnderlayView.addOnLayoutChangeListener(coverLayoutListener)
     }
 }
 
@@ -5322,6 +5954,7 @@ internal fun formatStandbyAnchorDebug(anchor: StandbyTransitionAnchor?): String 
         append(effectiveAlbum.right.roundToInt()).append(',').append(effectiveAlbum.bottom.roundToInt())
         append("](").append(effectiveAlbum.width.roundToInt()).append('x').append(effectiveAlbum.height.roundToInt()).append(')')
         append(" syntheticAlbum=").append(rawAlbum == null)
+        append(" albumCorner=").append(anchor.albumCornerRadiusPx.roundToInt())
         anchor.albumScaleX?.let { append(" albumScaleX=").append(it) }
         anchor.albumRotationY?.let { append(" albumRotY=").append(it) }
     }
@@ -5330,24 +5963,124 @@ internal fun formatStandbyAnchorDebug(anchor: StandbyTransitionAnchor?): String 
 internal class StandbyCoverOutlineProvider : ViewOutlineProvider() {
     var cornerRadiusPx: Float? = null
     var outlineLeftPx: Float? = null
+    var outlineTopPx: Float? = null
     var outlineWidthPx: Float? = null
+    var outlineHeightPx: Float? = null
 
     override fun getOutline(view: View, outline: Outline) {
         val viewW = view.width.coerceAtLeast(1)
+        val viewH = view.height.coerceAtLeast(1)
         val left = outlineLeftPx?.roundToInt()?.coerceIn(0, (viewW - 1).coerceAtLeast(0)) ?: 0
+        val top = outlineTopPx?.roundToInt()?.coerceIn(0, (viewH - 1).coerceAtLeast(0)) ?: 0
         val width = outlineWidthPx?.takeIf { it > 0f }
             ?.roundToInt()
             ?.coerceIn(1, (viewW - left).coerceAtLeast(1))
             ?: (viewW - left).coerceAtLeast(1)
-        val fallback = minOf(width, view.height) * StandbyAodPolicy.COVER_CORNER_FRACTION
+        val height = outlineHeightPx?.takeIf { it > 0f }
+            ?.roundToInt()
+            ?.coerceIn(1, (viewH - top).coerceAtLeast(1))
+            ?: (viewH - top).coerceAtLeast(1)
+        val fallback = minOf(width, height) * StandbyAodPolicy.COVER_CORNER_FRACTION
         val radius = cornerRadiusPx?.takeIf { it >= 0f }
-            ?.coerceAtMost(minOf(width, view.height) / 2f)
+            ?.coerceAtMost(minOf(width, height) / 2f)
             ?: fallback
-        outline.setRoundRect(left, 0, left + width, view.height, radius)
+        outline.setRoundRect(left, top, left + width, top + height, radius)
     }
 }
 
+private fun nullableFloatChanged(previous: Float?, next: Float?): Boolean = when {
+    previous == null && next == null -> false
+    previous == null || next == null -> true
+    else -> abs(next - previous) > 0.5f
+}
+
 internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(context) {
+    private inner class EffectHostFrameLayout(context: Context) : FrameLayout(context) {
+        init {
+            clipChildren = false
+            clipToPadding = false
+            clipToOutline = false
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val totalW = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+            val totalH = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
+            val childCoreW = resolvedCoreWidthPx(totalW)
+            val childWSpec = MeasureSpec.makeMeasureSpec(childCoreW, MeasureSpec.EXACTLY)
+            val childHSpec = MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY)
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility != View.GONE) {
+                    child.measure(childWSpec, childHSpec)
+                }
+            }
+            setMeasuredDimension(totalW, totalH)
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            val totalW = (right - left).coerceAtLeast(1)
+            val totalH = (bottom - top).coerceAtLeast(1)
+            val childCoreLeft = resolvedCoreLeftPx(totalW)
+            val childCoreW = resolvedCoreWidthPx(totalW)
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility != View.GONE) {
+                    child.layout(childCoreLeft, 0, childCoreLeft + childCoreW, totalH)
+                }
+            }
+        }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            val fade = horizontalFadeFraction
+            val w = width
+            val h = height
+            if (fade <= 0.001f || w <= 0 || h <= 0) {
+                super.dispatchDraw(canvas)
+                return
+            }
+            if (!shouldDrawSoftwareFadeMask(canvas.isHardwareAccelerated)) {
+                super.dispatchDraw(canvas)
+                return
+            }
+            val childCoreLeft = resolvedCoreLeftPx(w)
+            val childCoreW = resolvedCoreWidthPx(w)
+            if (cachedWidth != w ||
+                cachedCoreLeft != childCoreLeft ||
+                cachedCoreWidth != childCoreW ||
+                abs(cachedFadeFraction - fade) > 0.002f
+            ) {
+                val (positions, alphas) = StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
+                    fadeFraction = fade,
+                    totalWidthPx = w.toFloat(),
+                    coreWidthPx = childCoreW.toFloat(),
+                    coreLeftPx = childCoreLeft.toFloat(),
+                )
+                val colors = IntArray(alphas.size) { index ->
+                    val alphaByte = (alphas[index] * 255f).roundToInt().coerceIn(0, 255)
+                    alphaByte shl 24 or 0x00FFFFFF
+                }
+                maskPaint.shader = LinearGradient(
+                    0f,
+                    0f,
+                    w.toFloat(),
+                    0f,
+                    colors,
+                    positions,
+                    Shader.TileMode.CLAMP,
+                )
+                cachedWidth = w
+                cachedCoreLeft = childCoreLeft
+                cachedCoreWidth = childCoreW
+                cachedFadeFraction = fade
+            }
+            val saveCount = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
+            super.dispatchDraw(canvas)
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
+            canvas.restoreToCount(saveCount)
+        }
+    }
+
+    private val effectHost = EffectHostFrameLayout(context)
     private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
     }
@@ -5362,11 +6095,21 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
     private var cachedEffectLeftBlur: Float = -1f
     private var cachedEffectFade: Float = -1f
     private var cachedEffectNotificationBlur: Float = -1f
+    private var cachedEffectClipLeft: Float = -1f
+    private var cachedEffectClipTop: Float = -1f
+    private var cachedEffectClipRight: Float = -1f
+    private var cachedEffectClipBottom: Float = -1f
+    private var cachedEffectClipCorner: Float = -1f
     private var coreLeftOffsetPx: Float = 0f
     private var coreWidthPx: Float = 0f
     private var leftBlurWidthPx: Float = 0f
     private var notificationBlurPx: Float = 0f
     private var fullHeightFraction: Float = 0f
+    private var targetOutlineLeftPx: Float? = null
+    private var targetOutlineTopPx: Float? = null
+    private var targetOutlineWidthPx: Float? = null
+    private var targetOutlineHeightPx: Float? = null
+    private var targetMorphCornerRadiusPx: Float? = null
     private var progressiveRenderEffectAttached: Boolean = false
     private var notificationBlurAttached: Boolean = false
 
@@ -5377,6 +6120,32 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         get() = progressiveRenderEffectAttached
     internal val isNotificationBlurAttachedForTest: Boolean
         get() = notificationBlurAttached
+    internal val effectHostForTest: FrameLayout
+        get() = effectHost
+    internal var ownRenderEffectAttachedForTest: Boolean = false
+        private set
+
+    override fun setRenderEffect(renderEffect: RenderEffect?) {
+        super.setRenderEffect(renderEffect)
+        ownRenderEffectAttachedForTest = renderEffect != null
+    }
+
+    init {
+        super.addView(
+            effectHost,
+            -1,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+        )
+    }
+
+    override fun addView(child: View?, index: Int, params: ViewGroup.LayoutParams?) {
+        if (child == null) return
+        if (child === effectHost) {
+            super.addView(child, index, params)
+        } else {
+            effectHost.addView(child, index, params)
+        }
+    }
 
     internal fun resolvedCoreLeftPx(totalWidthPx: Int): Int {
         val safeTotal = totalWidthPx.coerceAtLeast(1)
@@ -5412,6 +6181,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         this.leftBlurWidthPx = safeLeftBlur
         if (coreLeftChanged || coreChanged) {
             cachedWidth = -1
+            effectHost.requestLayout()
             requestLayout()
         }
         updateRenderEffectChain()
@@ -5435,12 +6205,23 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         fullHeightFraction: Float,
         fadeFraction: Float,
         morphCornerRadiusPx: Float? = null,
+        hasSubBoundsOutline: Boolean = false,
+        outlineLeftPx: Float? = null,
+        outlineTopPx: Float? = null,
+        outlineWidthPx: Float? = null,
+        outlineHeightPx: Float? = null,
     ) {
         val clampedStyle = fullHeightFraction.coerceIn(0f, 1f)
         val clampedFade = if (clampedStyle > 0.001f) fadeFraction.coerceIn(0f, 1f) else 0f
         this.fullHeightFraction = clampedStyle
+        this.targetMorphCornerRadiusPx = morphCornerRadiusPx
+        this.targetOutlineLeftPx = outlineLeftPx
+        this.targetOutlineTopPx = outlineTopPx
+        this.targetOutlineWidthPx = outlineWidthPx
+        this.targetOutlineHeightPx = outlineHeightPx
         val shouldClipOutline = clampedStyle <= 0.001f ||
-            (morphCornerRadiusPx != null && morphCornerRadiusPx > 0.5f)
+            (morphCornerRadiusPx != null && morphCornerRadiusPx > 0.5f) ||
+            hasSubBoundsOutline
         if (clipToOutline != shouldClipOutline) {
             clipToOutline = shouldClipOutline
         }
@@ -5453,6 +6234,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
             horizontalFadeFraction = clampedFade
             cachedFadeFraction = -1f
             updateRenderEffectChain()
+            effectHost.invalidate()
             invalidate()
         } else {
             updateRenderEffectChain()
@@ -5462,29 +6244,16 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val totalW = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         val totalH = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
-        val childCoreW = resolvedCoreWidthPx(totalW)
-        val childWSpec = MeasureSpec.makeMeasureSpec(childCoreW, MeasureSpec.EXACTLY)
-        val childHSpec = MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY)
-        for (i in 0 until childCount) {
-            val child = getChildAt(i)
-            if (child.visibility != View.GONE) {
-                child.measure(childWSpec, childHSpec)
-            }
-        }
+        val hostWSpec = MeasureSpec.makeMeasureSpec(totalW, MeasureSpec.EXACTLY)
+        val hostHSpec = MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY)
+        effectHost.measure(hostWSpec, hostHSpec)
         setMeasuredDimension(totalW, totalH)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val totalW = (right - left).coerceAtLeast(1)
         val totalH = (bottom - top).coerceAtLeast(1)
-        val childCoreLeft = resolvedCoreLeftPx(totalW)
-        val childCoreW = resolvedCoreWidthPx(totalW)
-        for (i in 0 until childCount) {
-            val child = getChildAt(i)
-            if (child.visibility != View.GONE) {
-                child.layout(childCoreLeft, 0, childCoreLeft + childCoreW, totalH)
-            }
-        }
+        effectHost.layout(0, 0, totalW, totalH)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -5511,7 +6280,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                 cachedEffectHeight != -1 ||
                 cachedEffectNotificationBlur > 0f
             ) {
-                runCatching { setRenderEffect(null) }
+                runCatching { effectHost.setRenderEffect(null) }
                 progressiveRenderEffectAttached = false
                 notificationBlurAttached = false
                 cachedEffectWidth = -1
@@ -5521,16 +6290,35 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                 cachedEffectLeftBlur = -1f
                 cachedEffectFade = -1f
                 cachedEffectNotificationBlur = -1f
+                cachedEffectClipLeft = -1f
+                cachedEffectClipTop = -1f
+                cachedEffectClipRight = -1f
+                cachedEffectClipBottom = -1f
+                cachedEffectClipCorner = -1f
             }
             return
         }
+        val clipLeft = targetOutlineLeftPx?.coerceIn(0f, (w - 1).coerceAtLeast(0).toFloat()) ?: 0f
+        val clipTop = targetOutlineTopPx?.coerceIn(0f, (h - 1).coerceAtLeast(0).toFloat()) ?: 0f
+        val clipRight = targetOutlineWidthPx?.takeIf { it > 0f }
+            ?.let { (clipLeft + it).coerceIn(clipLeft + 1f, w.coerceAtLeast(1).toFloat()) }
+            ?: w.coerceAtLeast(1).toFloat()
+        val clipBottom = targetOutlineHeightPx?.takeIf { it > 0f }
+            ?.let { (clipTop + it).coerceIn(clipTop + 1f, h.coerceAtLeast(1).toFloat()) }
+            ?: h.coerceAtLeast(1).toFloat()
+        val clipCorner = (targetMorphCornerRadiusPx ?: 0f).coerceAtLeast(0f)
         if (cachedEffectWidth == w &&
             cachedEffectHeight == h &&
             cachedEffectCoreLeft == childCoreLeft &&
             cachedEffectCoreWidth == childCoreW &&
             abs(cachedEffectLeftBlur - leftBlur) <= 0.5f &&
             cachedEffectFade == quantizedFade &&
-            abs(cachedEffectNotificationBlur - notificationBlurPx) <= 0.01f
+            abs(cachedEffectNotificationBlur - notificationBlurPx) <= 0.01f &&
+            abs(cachedEffectClipLeft - clipLeft) <= 0.5f &&
+            abs(cachedEffectClipTop - clipTop) <= 0.5f &&
+            abs(cachedEffectClipRight - clipRight) <= 0.5f &&
+            abs(cachedEffectClipBottom - clipBottom) <= 0.5f &&
+            abs(cachedEffectClipCorner - clipCorner) <= 0.5f
         ) {
             return
         }
@@ -5542,6 +6330,11 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                 coreWidthPx = childCoreW.toFloat(),
                 leftBlurWidthPx = leftBlur,
                 fadeFraction = quantizedFade,
+                clipLeftPx = clipLeft,
+                clipTopPx = clipTop,
+                clipRightPx = clipRight,
+                clipBottomPx = clipBottom,
+                clipCornerRadiusPx = clipCorner,
             )
         } else {
             null
@@ -5566,11 +6359,11 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         }
         val attached = if (combinedEffect != null) {
             runCatching {
-                setRenderEffect(combinedEffect)
+                effectHost.setRenderEffect(combinedEffect)
                 true
             }.getOrDefault(false)
         } else {
-            runCatching { setRenderEffect(null) }
+            runCatching { effectHost.setRenderEffect(null) }
             false
         }
         progressiveRenderEffectAttached = attached && progressiveEffect != null
@@ -5582,54 +6375,10 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         cachedEffectLeftBlur = leftBlur
         cachedEffectFade = quantizedFade
         cachedEffectNotificationBlur = notificationBlurPx
-    }
-
-    override fun dispatchDraw(canvas: Canvas) {
-        val fade = horizontalFadeFraction
-        val w = width
-        val h = height
-        if (fade <= 0.001f || w <= 0 || h <= 0) {
-            super.dispatchDraw(canvas)
-            return
-        }
-        if (!shouldDrawSoftwareFadeMask(canvas.isHardwareAccelerated)) {
-            super.dispatchDraw(canvas)
-            return
-        }
-        val childCoreLeft = resolvedCoreLeftPx(w)
-        val childCoreW = resolvedCoreWidthPx(w)
-        if (cachedWidth != w ||
-            cachedCoreLeft != childCoreLeft ||
-            cachedCoreWidth != childCoreW ||
-            abs(cachedFadeFraction - fade) > 0.002f
-        ) {
-            val (positions, alphas) = StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
-                fadeFraction = fade,
-                totalWidthPx = w.toFloat(),
-                coreWidthPx = childCoreW.toFloat(),
-                coreLeftPx = childCoreLeft.toFloat(),
-            )
-            val colors = IntArray(alphas.size) { index ->
-                val alphaByte = (alphas[index] * 255f).roundToInt().coerceIn(0, 255)
-                alphaByte shl 24 or 0x00FFFFFF
-            }
-            maskPaint.shader = LinearGradient(
-                0f,
-                0f,
-                w.toFloat(),
-                0f,
-                colors,
-                positions,
-                Shader.TileMode.CLAMP,
-            )
-            cachedWidth = w
-            cachedCoreLeft = childCoreLeft
-            cachedCoreWidth = childCoreW
-            cachedFadeFraction = fade
-        }
-        val saveCount = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
-        super.dispatchDraw(canvas)
-        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), maskPaint)
-        canvas.restoreToCount(saveCount)
+        cachedEffectClipLeft = clipLeft
+        cachedEffectClipTop = clipTop
+        cachedEffectClipRight = clipRight
+        cachedEffectClipBottom = clipBottom
+        cachedEffectClipCorner = clipCorner
     }
 }

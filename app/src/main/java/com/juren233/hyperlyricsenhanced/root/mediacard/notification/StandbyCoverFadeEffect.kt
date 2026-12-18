@@ -37,6 +37,8 @@ internal object StandbyCoverFadeEffect {
     private val loggedInitialBuild = AtomicBoolean(false)
 
     private val AGSL_PASS_H1 = buildPassAgsl(stage = 1, vertical = false, applyFinalAlpha = false)
+
+    internal fun agslPassH1SourceForTest(): String = AGSL_PASS_H1
     private val AGSL_PASS_V1 = buildPassAgsl(stage = 1, vertical = true, applyFinalAlpha = false)
     private val AGSL_PASS_H2 = buildPassAgsl(stage = 2, vertical = false, applyFinalAlpha = false)
     private val AGSL_PASS_V2 = buildPassAgsl(stage = 2, vertical = true, applyFinalAlpha = true)
@@ -64,6 +66,11 @@ internal object StandbyCoverFadeEffect {
         coreWidthPx: Float = widthPx,
         leftBlurWidthPx: Float = 0f,
         fadeFraction: Float,
+        clipLeftPx: Float = 0f,
+        clipTopPx: Float = 0f,
+        clipRightPx: Float = widthPx,
+        clipBottomPx: Float = heightPx,
+        clipCornerRadiusPx: Float = 0f,
     ): RenderEffect? {
         if (!widthPx.isFinite() || widthPx <= 1f || !heightPx.isFinite() || heightPx <= 1f) {
             return null
@@ -75,6 +82,11 @@ internal object StandbyCoverFadeEffect {
         val safeCoreWidth = coreWidthPx.coerceIn(1f, (widthPx - safeCoreLeft).coerceAtLeast(1f))
         val safeCoreRight = (safeCoreLeft + safeCoreWidth).coerceIn(safeCoreLeft + 1f, widthPx)
         val safeLeftBlur = leftBlurWidthPx.coerceIn(0f, widthPx)
+        val safeClipLeft = clipLeftPx.coerceIn(0f, (widthPx - 1f).coerceAtLeast(0f))
+        val safeClipTop = clipTopPx.coerceIn(0f, (heightPx - 1f).coerceAtLeast(0f))
+        val safeClipRight = clipRightPx.coerceIn(safeClipLeft + 1f, widthPx)
+        val safeClipBottom = clipBottomPx.coerceIn(safeClipTop + 1f, heightPx)
+        val safeClipCorner = clipCornerRadiusPx.coerceAtLeast(0f)
         val leftMaxSigma = heightPx * StandbyAodPolicy.FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION
         val rightMaxSigma = heightPx * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
         val stage1Cap = heightPx * StandbyAodPolicy.FULL_HEIGHT_PROGRESSIVE_BLUR_STAGE1_CAP_FRACTION
@@ -98,6 +110,11 @@ internal object StandbyCoverFadeEffect {
                 rightMaxSigma = rightMaxSigma,
                 stage1Cap = stage1Cap,
                 fadeFraction = clampedFade,
+                clipLeftPx = safeClipLeft,
+                clipTopPx = safeClipTop,
+                clipRightPx = safeClipRight,
+                clipBottomPx = safeClipBottom,
+                clipCornerRadiusPx = safeClipCorner,
             )
             val v1 = configurePassEffect(
                 shader = bundle.v1,
@@ -110,6 +127,11 @@ internal object StandbyCoverFadeEffect {
                 rightMaxSigma = rightMaxSigma,
                 stage1Cap = stage1Cap,
                 fadeFraction = clampedFade,
+                clipLeftPx = safeClipLeft,
+                clipTopPx = safeClipTop,
+                clipRightPx = safeClipRight,
+                clipBottomPx = safeClipBottom,
+                clipCornerRadiusPx = safeClipCorner,
             )
             val h2 = configurePassEffect(
                 shader = bundle.h2,
@@ -122,6 +144,11 @@ internal object StandbyCoverFadeEffect {
                 rightMaxSigma = rightMaxSigma,
                 stage1Cap = stage1Cap,
                 fadeFraction = clampedFade,
+                clipLeftPx = safeClipLeft,
+                clipTopPx = safeClipTop,
+                clipRightPx = safeClipRight,
+                clipBottomPx = safeClipBottom,
+                clipCornerRadiusPx = safeClipCorner,
             )
             val v2 = configurePassEffect(
                 shader = bundle.v2,
@@ -134,6 +161,11 @@ internal object StandbyCoverFadeEffect {
                 rightMaxSigma = rightMaxSigma,
                 stage1Cap = stage1Cap,
                 fadeFraction = clampedFade,
+                clipLeftPx = safeClipLeft,
+                clipTopPx = safeClipTop,
+                clipRightPx = safeClipRight,
+                clipBottomPx = safeClipBottom,
+                clipCornerRadiusPx = safeClipCorner,
             )
 
             val chainV1 = RenderEffect.createChainEffect(v1, h1)
@@ -144,7 +176,7 @@ internal object StandbyCoverFadeEffect {
             outcome.onSuccess {
                 HookLogger.i(
                     "StandbyAnimatedCover",
-                    "AGSL 4-Pass 方案 C 渐进模糊构建成功: ${widthPx.toInt()}x${heightPx.toInt()}, core=[${safeCoreLeft.toInt()}..${safeCoreRight.toInt()}], leftBlur=${safeLeftBlur.toInt()}, leftSigma=$leftMaxSigma, rightSigma=$rightMaxSigma",
+                    "AGSL 4-Pass 方案 C 渐进模糊构建成功: ${widthPx.toInt()}x${heightPx.toInt()}, core=[${safeCoreLeft.toInt()}..${safeCoreRight.toInt()}], leftBlur=${safeLeftBlur.toInt()}, leftSigma=$leftMaxSigma, rightSigma=$rightMaxSigma, mirrorBoost=${StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION}",
                 )
             }.onFailure { err ->
                 HookLogger.i(
@@ -167,6 +199,11 @@ internal object StandbyCoverFadeEffect {
         rightMaxSigma: Float,
         stage1Cap: Float,
         fadeFraction: Float,
+        clipLeftPx: Float,
+        clipTopPx: Float,
+        clipRightPx: Float,
+        clipBottomPx: Float,
+        clipCornerRadiusPx: Float,
     ): RenderEffect {
         shader.setFloatUniform("uSize", widthPx, heightPx)
         shader.setFloatUniform("uCoreLeftPx", coreLeftPx)
@@ -176,6 +213,8 @@ internal object StandbyCoverFadeEffect {
         shader.setFloatUniform("uRightMaxSigma", rightMaxSigma)
         shader.setFloatUniform("uStage1Cap", stage1Cap)
         shader.setFloatUniform("uFade", fadeFraction)
+        shader.setFloatUniform("uClipRect", clipLeftPx, clipTopPx, clipRightPx, clipBottomPx)
+        shader.setFloatUniform("uClipCorner", clipCornerRadiusPx)
         return RenderEffect.createRuntimeShaderEffect(shader, "contents")
     }
 
@@ -255,7 +294,12 @@ internal object StandbyCoverFadeEffect {
                 float alphaStartX = mix(uCoreRightPx - 1.0, uCoreLeftPx + coreWidth * ${StandbyAodPolicy.FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION}, uFade);
                 float alphaEndX = mix(uCoreRightPx, uSize.x, uFade);
                 float targetSigma = computeSigma(x, blurStartX, blurEndX);
-                if (targetSigma <= uStage1Cap + 0.05 && x <= alphaStartX) {
+                bool hasClipMask = uClipCorner > 0.5 ||
+                    uClipRect.x > 0.5 ||
+                    uClipRect.y > 0.5 ||
+                    uClipRect.z < uSize.x - 0.5 ||
+                    uClipRect.w < uSize.y - 0.5;
+                if (!hasClipMask && targetSigma <= uStage1Cap + 0.05 && x <= alphaStartX) {
                     return contents.eval(coord);
                 }
                 float4 blurColor;
@@ -270,9 +314,21 @@ internal object StandbyCoverFadeEffect {
                         blurColor = accum / max(wSum, 0.0001);
                     }
                 }
-                float dRightAlpha = clamp((x - alphaStartX) / max(alphaEndX - alphaStartX, 1.0), 0.0, 1.0);
-                float invD = 1.0 - dRightAlpha;
-                float finalAlpha = clamp(invD * invD * invD * (invD * (6.0 * invD - 15.0) + 10.0), 0.0, 1.0);
+                float finalAlpha = 1.0;
+                if (x > alphaStartX) {
+                    float dRightAlpha = clamp((x - alphaStartX) / max(alphaEndX - alphaStartX, 1.0), 0.0, 1.0);
+                    float invD = 1.0 - dRightAlpha;
+                    finalAlpha = clamp(invD * invD * invD * (invD * (6.0 * invD - 15.0) + 10.0), 0.0, 1.0);
+                }
+                if (hasClipMask) {
+                    float2 halfSize = max(float2(1.0), (uClipRect.zw - uClipRect.xy) * 0.5);
+                    float2 center = (uClipRect.xy + uClipRect.zw) * 0.5;
+                    float r = uClipCorner > 0.5 ? min(uClipCorner, min(halfSize.x, halfSize.y)) : 0.0;
+                    float2 q = abs(coord - center) - (halfSize - float2(r));
+                    float sdf = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+                    float clipMask = 1.0 - smoothstep(-0.75, 0.75, sdf);
+                    finalAlpha *= clipMask;
+                }
                 return half4(blurColor * finalAlpha);
             """.trimIndent()
             else -> """
@@ -303,6 +359,8 @@ internal object StandbyCoverFadeEffect {
             uniform float uRightMaxSigma;
             uniform float uStage1Cap;
             uniform float uFade;
+            uniform float4 uClipRect;
+            uniform float uClipCorner;
 
             float mirrorX(float rawX, float cMin, float cMax) {
                 float mx = rawX;
@@ -315,12 +373,23 @@ internal object StandbyCoverFadeEffect {
             }
 
             float computeSigma(float xPx, float blurStartX, float blurEndX) {
+                float mirrorBoostFraction = ${StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION};
                 float dLeft = uLeftBlurPx > 0.5
                     ? clamp((uLeftBlurPx - xPx) / max(uLeftBlurPx, 1.0), 0.0, 1.0)
                     : 0.0;
-                float sigmaLeft = uLeftMaxSigma * uFade * (dLeft * sqrt(max(dLeft, 0.0)));
+                float mLeft = uCoreLeftPx > 0.5
+                    ? clamp((uCoreLeftPx - xPx) / max(uCoreLeftPx, 1.0), 0.0, 1.0)
+                    : 0.0;
+                float boostLeft = 1.0 + mirrorBoostFraction * (mLeft * mLeft * mLeft * (mLeft * (6.0 * mLeft - 15.0) + 10.0));
+                float sigmaLeft = uLeftMaxSigma * uFade * (dLeft * sqrt(max(dLeft, 0.0))) * boostLeft;
+
                 float dRightBlur = clamp((xPx - blurStartX) / max(blurEndX - blurStartX, 1.0), 0.0, 1.0);
-                float sigmaRight = uRightMaxSigma * uFade * (dRightBlur * sqrt(max(dRightBlur, 0.0)));
+                float rightMirrorSpan = blurEndX - uCoreRightPx;
+                float mRight = rightMirrorSpan > 0.5
+                    ? clamp((xPx - uCoreRightPx) / max(rightMirrorSpan, 1.0), 0.0, 1.0)
+                    : 0.0;
+                float boostRight = 1.0 + mirrorBoostFraction * (mRight * mRight * mRight * (mRight * (6.0 * mRight - 15.0) + 10.0));
+                float sigmaRight = uRightMaxSigma * uFade * (dRightBlur * sqrt(max(dRightBlur, 0.0))) * boostRight;
                 return max(sigmaLeft, sigmaRight);
             }
 

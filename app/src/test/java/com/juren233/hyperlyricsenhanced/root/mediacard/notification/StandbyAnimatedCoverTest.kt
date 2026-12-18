@@ -50,8 +50,12 @@ class StandbyAnimatedCoverTest {
         assertEquals(0f, fullHeight.coverLeft, 0.001f)
         assertEquals(0f, fullHeight.coverTop, 0.001f)
         assertEquals(340f, fullHeight.coverSide, 0.001f)
-        val expectedCoreOffset = minOf(42f * 0.55f, 340f * 0.065f)
+        val expectedCoreOffset = minOf(
+            42f * StandbyAodPolicy.FULL_HEIGHT_CORE_LEFT_OFFSET_CUTOUT_MULTIPLIER,
+            340f * StandbyAodPolicy.FULL_HEIGHT_CORE_LEFT_OFFSET_MAX_HEIGHT_RATIO,
+        )
         assertEquals(expectedCoreOffset, fullHeight.coverCoreLeftOffset, 0.001f)
+        assertTrue("动态封面核心应充分右移以扩大左侧模糊区、缩短右侧镜像区", fullHeight.coverCoreLeftOffset > 35f)
         val expectedRightPanel = 340f * StandbyAodPolicy.FULL_HEIGHT_RIGHT_PANEL_LEFT_HEIGHT_RATIO
         val expectedCoreWidth = minOf(
             340f,
@@ -215,7 +219,27 @@ class StandbyAnimatedCoverTest {
         assertEquals(half.coverSide * StandbyAodPolicy.COVER_CORNER_FRACTION * 0.5f, cornerHalf, 0.01f)
         assertEquals(0f, StandbyAodPolicy.resolveCoverCornerRadiusPx(full.coverSide, 1f), 0.001f)
         assertEquals(0.5f, StandbyAodPolicy.resolveCoverElevationFraction(0.5f), 0.001f)
-        assertEquals(StandbyAodPolicy.smootherStep(0.5f).let { 0.5f * it }, StandbyAodPolicy.resolveCoverFadeFraction(0.5f, 0.5f), 0.001f)
+        assertEquals(0f, StandbyAodPolicy.resolveCoverFadeFraction(0.5f, 0.5f), 0.001f)
+        assertEquals(0f, StandbyAodPolicy.resolveCoverFadeFraction(1f, StandbyAodPolicy.FULL_HEIGHT_BLEED_START_PROGRESS), 0.001f)
+        assertEquals(
+            StandbyAodPolicy.lerp(1f, StandbyAodPolicy.smootherStep(0.5f), 0.5f),
+            StandbyAodPolicy.resolveCoverCoreExpandFraction(0.5f, StandbyAodPolicy.FULL_HEIGHT_CORE_EXPAND_END_PROGRESS * 0.5f),
+            0.001f,
+        )
+        assertEquals(
+            1f,
+            StandbyAodPolicy.resolveCoverCoreExpandFraction(0.5f, 1f),
+            0.001f,
+        )
+        assertEquals(
+            StandbyAodPolicy.smootherStep(0.5f) * 0.5f,
+            StandbyAodPolicy.resolveCoverFadeFraction(
+                0.5f,
+                StandbyAodPolicy.FULL_HEIGHT_BLEED_START_PROGRESS +
+                    (1f - StandbyAodPolicy.FULL_HEIGHT_BLEED_START_PROGRESS) * 0.5f,
+            ),
+            0.001f,
+        )
         assertEquals(0.5f, StandbyAodPolicy.resolveCoverFadeFraction(0.5f), 0.001f)
     }
 
@@ -297,7 +321,8 @@ class StandbyAnimatedCoverTest {
         )
         assertEquals(0f, rightEnd.alpha, 0.0001f)
         assertEquals(
-            heightPx * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION,
+            heightPx * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION *
+                (1f + StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION),
             rightEnd.sigmaRightPx,
             0.001f,
         )
@@ -524,5 +549,136 @@ class StandbyAnimatedCoverTest {
             targetSidePx = 1080,
         )
         assertEquals("https://cdn.example.com/root/1080_dv.m3u8", selectedDvFallback!!.url)
+    }
+
+    @Test
+    fun `mirror edge sigma boost enhances overflow by 8 percent while preserving core clarity and boundary continuity`() {
+        val totalW = 1584f
+        val height = 1200f
+        val coreLeft = 180f
+        val coreWidth = 1032f // 3:4 dynamic cover shifted for cutout
+        val coreRight = coreLeft + coreWidth // 1212f
+        val leftBlur = coreLeft + 220f // 400f
+        val baseLeftMax = height * StandbyAodPolicy.FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION // 36.0f
+        val baseRightMax = height * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION // 50.4f
+
+        // 1. 中心清晰区保持零模糊、100% 不透明（不因全局抬高 sigma 而变糊）
+        for (x in listOf(leftBlur, (coreLeft + coreRight) * 0.5f, coreLeft + coreWidth * 0.79f)) {
+            val s = StandbyAodPolicy.evaluateProgressiveBlurSample(
+                xPx = x,
+                totalWidthPx = totalW,
+                heightPx = height,
+                coreWidthPx = coreWidth,
+                leftBlurWidthPx = leftBlur,
+                fadeFraction = 1f,
+                coreLeftPx = coreLeft,
+            )
+            assertEquals(0f, s.totalSigmaPx, 0.0001f)
+            assertEquals(1f, s.alpha, 0.0001f)
+        }
+
+        // 2. 真实画面内部渐进区（coreLeft <= x <= coreRight）与原公式完全一致（未加 8%）
+        val innerLeft = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = coreLeft,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = coreWidth,
+            leftBlurWidthPx = leftBlur,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        val expectedDLeftAtBoundary = (leftBlur - coreLeft) / leftBlur
+        val expectedBaseAtCoreLeft = baseLeftMax * expectedDLeftAtBoundary * kotlin.math.sqrt(expectedDLeftAtBoundary)
+        assertEquals(expectedBaseAtCoreLeft, innerLeft.sigmaLeftPx, 0.001f)
+
+        val innerRight = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = coreRight,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = coreWidth,
+            leftBlurWidthPx = leftBlur,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        val rightStart = coreLeft + coreWidth * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION
+        val expectedDRightAtBoundary = (coreRight - rightStart) / (totalW - rightStart)
+        val expectedBaseAtCoreRight = baseRightMax * expectedDRightAtBoundary * kotlin.math.sqrt(expectedDRightAtBoundary)
+        assertEquals(expectedBaseAtCoreRight, innerRight.sigmaRightPx, 0.001f)
+
+        // 3. 左右镜像外缘局部增强 8%（左侧 x=0 -> 36*1.08=38.88；右侧 x=1584 -> 50.4*1.08=54.432）
+        val leftOuter = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = 0f,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = coreWidth,
+            leftBlurWidthPx = leftBlur,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        assertEquals(baseLeftMax * 1.08f, leftOuter.sigmaLeftPx, 0.001f)
+        assertEquals(1f, leftOuter.alpha, 0.0001f)
+
+        val rightOuter = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = totalW,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = coreWidth,
+            leftBlurWidthPx = leftBlur,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        assertEquals(baseRightMax * 1.08f, rightOuter.sigmaRightPx, 0.001f)
+        assertEquals(0f, rightOuter.alpha, 0.0001f)
+
+        // 4. 边界 C⁰ 连续 + 外扩方向严格单调递增（±0.5px 内无突变跳变）
+        val justOutsideLeft = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = coreLeft - 0.5f,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = coreWidth,
+            leftBlurWidthPx = leftBlur,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        val justInsideLeft = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = coreLeft + 0.5f,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = coreWidth,
+            leftBlurWidthPx = leftBlur,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        assertTrue(abs(justOutsideLeft.sigmaLeftPx - innerLeft.sigmaLeftPx) < 0.25f)
+        assertTrue(abs(innerLeft.sigmaLeftPx - justInsideLeft.sigmaLeftPx) < 0.25f)
+        assertTrue(leftOuter.sigmaLeftPx > justOutsideLeft.sigmaLeftPx && justOutsideLeft.sigmaLeftPx > innerLeft.sigmaLeftPx)
+
+        val justInsideRight = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = coreRight - 0.5f,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = coreWidth,
+            leftBlurWidthPx = leftBlur,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        val justOutsideRight = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = coreRight + 0.5f,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = coreWidth,
+            leftBlurWidthPx = leftBlur,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        assertTrue(abs(innerRight.sigmaRightPx - justInsideRight.sigmaRightPx) < 0.25f)
+        assertTrue(abs(justOutsideRight.sigmaRightPx - innerRight.sigmaRightPx) < 0.25f)
+        assertTrue(rightOuter.sigmaRightPx > justOutsideRight.sigmaRightPx && justOutsideRight.sigmaRightPx > innerRight.sigmaRightPx)
+
+        // 5. AGSL 着色器源码与 CPU 公式同源包含 0.08 局部镜像增强、无额外 pass
+        val agslSource = StandbyCoverFadeEffect.agslPassH1SourceForTest()
+        assertTrue(agslSource.contains("${StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION}"))
+        assertTrue(agslSource.contains("boostLeft"))
+        assertTrue(agslSource.contains("boostRight"))
     }
 }

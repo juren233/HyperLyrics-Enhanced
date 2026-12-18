@@ -108,6 +108,11 @@ object NotificationMediaAodLyricHooker {
     internal const val LOCK_SCREEN_AOD_HEIGHT_ANIMATION_MS = AodLyricTransitionPolicy.MOVE_DURATION_MS
     // Hidden PowerManager level that permits frame submission while the display is dozing.
     internal const val DRAW_WAKE_LOCK_LEVEL = 0x80
+    internal const val CHARGING_WAKE_POST_COMPLETE_SLEEP_DELAY_MS = 350L
+    internal const val CHARGING_WAKE_HARD_TIMEOUT_MS =
+        StandbyChargingPolicy.TOTAL_DURATION_MS + CHARGING_WAKE_POST_COMPLETE_SLEEP_DELAY_MS + 1_300L
+    internal const val UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS = 250L
+    internal const val UNPLUG_WAKE_HARD_TIMEOUT_MS = 1_500L
 
     internal val mainHandler = Handler(Looper.getMainLooper())
     private val hookedClassLoaders = Collections.synchronizedSet(
@@ -166,7 +171,9 @@ object NotificationMediaAodLyricHooker {
                 )
                 if (lyricChanged || refreshNextSongPreview) {
                     controllerEntries.forEach { (controller, state) ->
-                        if (state.fullAod || state.manualLockScreenStandby) safeApply(controller, state)
+                        if (state.fullAod || state.manualLockScreenStandby || state.chargingWakeStandby) {
+                            safeApply(controller, state)
+                        }
                     }
                     refreshAodPluginStates()
                 }
@@ -529,6 +536,7 @@ object NotificationMediaAodLyricHooker {
         synchronized(states) { states.entries.toList() }.forEach { (_, state) ->
             restoreActions(state)
             restoreLockScreenCoverTap(state)
+            clearChargingWakeState(state)
             state.manualLockScreenStandby = false
             state.pendingFullAodGraceUntilMs = 0L
             removeOverlay(state)
@@ -565,6 +573,7 @@ object NotificationMediaAodLyricHooker {
         runOnMain {
             var removedCount = 0
             synchronized(states) { states.entries.toList() }.forEach { (_, state) ->
+                clearChargingWakeState(state)
                 state.fullAod = false
                 state.enteringFromDesktop = false
                 state.manualLockScreenStandby = false
@@ -598,7 +607,9 @@ object NotificationMediaAodLyricHooker {
             val deadline = monotonicUptimeMs() + STANDBY_SCREEN_OFF_HANDOFF_GRACE_MS
             synchronized(states) { states.entries.toList() }.forEach { (controller, state) ->
                 val wasManual = state.manualLockScreenStandby
+                val wasChargingWake = state.chargingWakeStandby
                 state.manualLockScreenStandby = false
+                clearChargingWakeState(state)
                 val standby = state.standbyOverlay
                 if (standby != null) {
                     standby.setManualLockScreenMode(
@@ -608,7 +619,7 @@ object NotificationMediaAodLyricHooker {
                         onManualExitRequested = null,
                     )
                 }
-                if (wasManual && standby != null && !standby.isExiting) {
+                if ((wasManual || wasChargingWake) && standby != null && !standby.isExiting) {
                     state.pendingFullAodGraceUntilMs = deadline
                     scheduleManualStandbyScreenOffCleanup(controller, state)
                 }
@@ -627,7 +638,7 @@ object NotificationMediaAodLyricHooker {
                 val currentState = stateRef.get() ?: return@postDelayed
                 val isTracked = synchronized(states) { states[currentController] === currentState }
                 if (!isTracked || currentState.pendingFullAodGraceUntilMs <= 0L) return@postDelayed
-                if (currentState.manualLockScreenStandby) {
+                if (currentState.manualLockScreenStandby || currentState.chargingWakeStandby) {
                     currentState.pendingFullAodGraceUntilMs = 0L
                     return@postDelayed
                 }
@@ -642,6 +653,349 @@ object NotificationMediaAodLyricHooker {
             },
             STANDBY_SCREEN_OFF_HANDOFF_GRACE_MS,
         )
+    }
+
+    internal fun cancelChargingWakeTimers(state: ControllerState) {
+        state.chargingWakeSleepRunnable?.let { mainHandler.removeCallbacks(it) }
+        state.chargingWakeSleepRunnable = null
+        state.chargingWakeTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        state.chargingWakeTimeoutRunnable = null
+    }
+
+    internal fun clearChargingWakeState(state: ControllerState) {
+        cancelChargingWakeTimers(state)
+        state.chargingWakeStandby = false
+        state.chargingWakeForUnplug = false
+        state.chargingWakeDeadlineUptimeMs = 0L
+        state.standbyOverlay?.onChargingPlaybackCompleted = null
+        state.standbyOverlay?.onChargingCancelledByUnplug = null
+    }
+
+    private fun scheduleUnplugWakeReturnSleep(
+        controller: Any,
+        state: ControllerState,
+        standby: StandbyOverlay,
+    ) {
+        val now = monotonicUptimeMs()
+        cancelChargingWakeTimers(state)
+        state.chargingWakeStandby = true
+        state.chargingWakeForUnplug = true
+        state.pendingFullAodGraceUntilMs = 0L
+        state.chargingWakeDeadlineUptimeMs = now + UNPLUG_WAKE_HARD_TIMEOUT_MS
+        standby.onChargingPlaybackCompleted = null
+        standby.onChargingCancelledByUnplug = null
+        standby.cancelCharging()
+        val controllerRef = WeakReference(controller)
+        val stateRef = WeakReference(state)
+        val sleepRunnable = Runnable {
+            val c = controllerRef.get() ?: return@Runnable
+            val s = stateRef.get() ?: return@Runnable
+            finishChargingWakeAndReturnToSleep(c, s)
+        }
+        state.chargingWakeSleepRunnable = sleepRunnable
+        mainHandler.postDelayed(sleepRunnable, UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS)
+        val timeoutRunnable = Runnable {
+            val c = controllerRef.get() ?: return@Runnable
+            val s = stateRef.get() ?: return@Runnable
+            finishChargingWakeAndReturnToSleep(c, s)
+        }
+        state.chargingWakeTimeoutRunnable = timeoutRunnable
+        mainHandler.postDelayed(timeoutRunnable, UNPLUG_WAKE_HARD_TIMEOUT_MS)
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        updatePositionPolling()
+    }
+
+    internal fun transitionPlugChargingWakeToUnplugReturnSleep(
+        controller: Any,
+        state: ControllerState,
+    ) {
+        if (!state.chargingWakeStandby || state.manualLockScreenStandby || state.chargingWakeForUnplug) {
+            return
+        }
+        val standby = state.standbyOverlay ?: run {
+            exitChargingWakeStandbyToLockScreen(controller, state, "unplug_no_overlay")
+            return
+        }
+        if (standby.isReleased() || standby.isExiting) {
+            clearChargingWakeState(state)
+            NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+            return
+        }
+        scheduleUnplugWakeReturnSleep(controller, state, standby)
+        if (BuildConfig.DEBUG) {
+            HookLogger.i(TAG, "插电留守播放充电中途拔线：取消充电动画并转入 250ms 自动回落息屏衔接 Full AOD")
+        }
+    }
+
+    private fun activatePluggedChargingWakeStandby(
+        controller: Any,
+        state: ControllerState,
+        standby: StandbyOverlay,
+        resolveContext: Context?,
+        now: Long,
+        wakeReason: Int?,
+        plugEdgeAge: Long?,
+        recoveryReason: String? = null,
+    ) {
+        cancelChargingWakeTimers(state)
+        state.chargingWakeStandby = true
+        state.chargingWakeForUnplug = false
+        state.pendingFullAodGraceUntilMs = 0L
+        state.chargingWakeDeadlineUptimeMs = now + CHARGING_WAKE_HARD_TIMEOUT_MS
+        val controllerRef = WeakReference(controller)
+        val stateRef = WeakReference(state)
+        val sleepRunnable = Runnable {
+            val c = controllerRef.get() ?: return@Runnable
+            val s = stateRef.get() ?: return@Runnable
+            finishChargingWakeAndReturnToSleep(c, s)
+        }
+        state.chargingWakeSleepRunnable = sleepRunnable
+        standby.onChargingPlaybackCompleted = {
+            val c = controllerRef.get()
+            val s = stateRef.get()
+            if (c != null &&
+                s != null &&
+                s.chargingWakeStandby &&
+                !s.chargingWakeForUnplug &&
+                !s.manualLockScreenStandby &&
+                !standby.isReleased() &&
+                !standby.isExiting
+            ) {
+                mainHandler.removeCallbacks(sleepRunnable)
+                mainHandler.postDelayed(sleepRunnable, CHARGING_WAKE_POST_COMPLETE_SLEEP_DELAY_MS)
+            }
+        }
+        standby.onChargingCancelledByUnplug = {
+            val c = controllerRef.get()
+            val s = stateRef.get()
+            if (c != null && s != null && s.chargingWakeStandby && !s.manualLockScreenStandby) {
+                transitionPlugChargingWakeToUnplugReturnSleep(c, s)
+            }
+        }
+        val timeoutRunnable = Runnable {
+            val c = controllerRef.get() ?: return@Runnable
+            val s = stateRef.get() ?: return@Runnable
+            finishChargingWakeAndReturnToSleep(c, s)
+        }
+        state.chargingWakeTimeoutRunnable = timeoutRunnable
+        mainHandler.postDelayed(timeoutRunnable, CHARGING_WAKE_HARD_TIMEOUT_MS)
+
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        updatePositionPolling()
+        if (!standby.isChargingActiveForTest) {
+            val snap = NotificationMediaAodStandbySystemGuards.resolveCurrentBatterySnapshot(resolveContext)
+            if (snap != null && StandbyChargingPolicy.isPluggedCharging(snap.plugged, snap.wireState, snap.status)) {
+                standby.handleChargingEvent(
+                    levelPercent = snap.level,
+                    status = snap.status,
+                    plugged = snap.plugged,
+                    wireState = snap.wireState,
+                    fromControllerHook = true,
+                )
+            }
+        }
+        if (BuildConfig.DEBUG) {
+            val prefix = if (recoveryReason != null) {
+                "新插电接管原拔电回落任务 ($recoveryReason)"
+            } else {
+                "息屏插电唤醒：保留 Standby 进入 chargingWakeStandby"
+            }
+            HookLogger.i(
+                TAG,
+                "$prefix (reason=$wakeReason, plugAgeMs=$plugEdgeAge, ${NotificationMediaAodStandbySystemGuards.describeBatteryEvidenceForDiag(resolveContext, now)})",
+            )
+        }
+    }
+
+    internal fun tryPromoteToChargingWakeStandby(
+        controller: Any,
+        state: ControllerState,
+        context: Context? = null,
+    ): Boolean {
+        if (!isEnabled()) return false
+        val now = monotonicUptimeMs()
+        if (keyguardGoingAway || now < directUnlockSuppressUntilMs) return false
+        val resolveContext = context ?: state.standbyOverlay?.root?.context
+        val keyguardLocked = resolveContext?.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked
+        if (keyguardLocked == false) return false
+        if (state.manualLockScreenStandby) return false
+        val standby = state.standbyOverlay ?: return false
+        if (standby.isReleased() || standby.isExiting) return false
+
+        val pluggedNow = NotificationMediaAodStandbySystemGuards.isDeviceCurrentlyPlugged(resolveContext)
+        val wakeReason = NotificationMediaAodStandbySystemGuards.resolveRecentWakeReason(now)
+        val plugEdgeAge = NotificationMediaAodStandbySystemGuards.recentPlugInEdgeElapsedMs(now)
+
+        if (state.chargingWakeStandby) {
+            if (state.chargingWakeForUnplug && pluggedNow) {
+                activatePluggedChargingWakeStandby(
+                    controller = controller,
+                    state = state,
+                    standby = standby,
+                    resolveContext = resolveContext,
+                    now = now,
+                    wakeReason = wakeReason,
+                    plugEdgeAge = plugEdgeAge,
+                    recoveryReason = "tryPromote_unplug_to_plug",
+                )
+            }
+            return true
+        }
+
+        if (!pluggedNow) {
+            val unplugEdgeAge = NotificationMediaAodStandbySystemGuards.recentUnplugEdgeElapsedMs(now)
+            val reasonEligible = wakeReason == NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN ||
+                wakeReason == null ||
+                wakeReason == NotificationMediaAodStandbySystemGuards.WAKE_REASON_UNKNOWN
+            val latestEdgeIsUnplug = NotificationMediaAodStandbySystemGuards.isLatestBatteryEdgeUnplug(now)
+            if (!reasonEligible || !latestEdgeIsUnplug) {
+                if (BuildConfig.DEBUG && wakeReason == NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN) {
+                    HookLogger.i(
+                        TAG,
+                        "拒绝将陈旧拔电判为 chargingWakeForUnplug (reason=$wakeReason, unplugAgeMs=$unplugEdgeAge, latestEdgeIsUnplug=$latestEdgeIsUnplug, ${NotificationMediaAodStandbySystemGuards.describeBatteryEvidenceForDiag(resolveContext, now)})",
+                    )
+                }
+                return false
+            }
+            scheduleUnplugWakeReturnSleep(controller, state, standby)
+            if (BuildConfig.DEBUG) {
+                HookLogger.i(
+                    TAG,
+                    "息屏拔电唤醒：保留 Standby 进入 chargingWakeForUnplug (reason=$wakeReason, unplugAgeMs=$unplugEdgeAge, ${NotificationMediaAodStandbySystemGuards.describeBatteryEvidenceForDiag(resolveContext, now)})",
+                )
+            }
+            return true
+        }
+        val wakeMatched = wakeReason == NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN ||
+            ((wakeReason == null || wakeReason == NotificationMediaAodStandbySystemGuards.WAKE_REASON_UNKNOWN) &&
+                plugEdgeAge != null &&
+                plugEdgeAge in 0L..NotificationMediaAodStandbySystemGuards.PLUG_EDGE_CORRELATION_WINDOW_MS)
+        if (!wakeMatched) return false
+
+        activatePluggedChargingWakeStandby(
+            controller = controller,
+            state = state,
+            standby = standby,
+            resolveContext = resolveContext,
+            now = now,
+            wakeReason = wakeReason,
+            plugEdgeAge = plugEdgeAge,
+        )
+        return true
+    }
+
+    internal fun finishChargingWakeAndReturnToSleep(controller: Any, state: ControllerState) {
+        if (!state.chargingWakeStandby) return
+        val standby = state.standbyOverlay
+        val context = standby?.root?.context
+        val now = monotonicUptimeMs()
+        val keyguardLocked = context?.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked
+        val pluggedNow = NotificationMediaAodStandbySystemGuards.isDeviceCurrentlyPlugged(context)
+        if (!isEnabled() ||
+            keyguardGoingAway ||
+            now < directUnlockSuppressUntilMs ||
+            keyguardLocked == false ||
+            standby == null ||
+            standby.isReleased() ||
+            standby.isExiting ||
+            (!state.chargingWakeForUnplug && !pluggedNow)
+        ) {
+            exitChargingWakeStandbyToLockScreen(controller, state, "finish_invalid")
+            return
+        }
+        if (state.chargingWakeForUnplug && pluggedNow) {
+            activatePluggedChargingWakeStandby(
+                controller = controller,
+                state = state,
+                standby = standby,
+                resolveContext = context,
+                now = now,
+                wakeReason = NotificationMediaAodStandbySystemGuards.resolveRecentWakeReason(now),
+                plugEdgeAge = NotificationMediaAodStandbySystemGuards.recentPlugInEdgeElapsedMs(now),
+                recoveryReason = "finish_unplug_preempted_by_replug",
+            )
+            return
+        }
+        clearChargingWakeState(state)
+        state.pendingFullAodGraceUntilMs = now + STANDBY_SCREEN_OFF_HANDOFF_GRACE_MS
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        val slept = context?.let { NotificationMediaAodStandbySystemGuards.requestGoToSleep(it) } == true
+        if (BuildConfig.DEBUG) {
+            HookLogger.i(TAG, "Standby 充电唤醒动画结束，自动请求回落息屏: slept=$slept")
+        }
+        if (slept) {
+            scheduleManualStandbyScreenOffCleanup(controller, state)
+        } else {
+            state.pendingFullAodGraceUntilMs = 0L
+            val animateExit = shouldAnimateStandbyExit(context)
+            dismissStandbyOverlay(
+                state = state,
+                animate = animateExit,
+                anchor = if (animateExit) captureExitAnchorForState(controller, state) else null,
+                nativeAlbumView = if (animateExit) resolveNativeAlbumViewForState(controller, state) else null,
+                liveAnchorProvider = if (animateExit) createLiveAnchorProviderForState(controller, state) else null,
+            )
+            NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        }
+    }
+
+    internal fun exitChargingWakeStandbyToLockScreen(
+        controller: Any,
+        state: ControllerState,
+        reason: String,
+    ) {
+        if (!state.chargingWakeStandby) return
+        val standby = state.standbyOverlay
+        clearChargingWakeState(state)
+        state.pendingFullAodGraceUntilMs = 0L
+        if (reason.startsWith("unplug")) {
+            standby?.cancelCharging()
+        }
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        updatePositionPolling()
+        if (BuildConfig.DEBUG) {
+            HookLogger.i(TAG, "退出 Standby chargingWakeStandby 返回锁屏: reason=$reason")
+        }
+        if (standby != null && !standby.isReleased() && !standby.isExiting && !state.fullAod && !state.manualLockScreenStandby) {
+            val context = standby.root.context
+            val animateExit = shouldAnimateStandbyExit(context)
+            dismissStandbyOverlay(
+                state = state,
+                animate = animateExit,
+                anchor = if (animateExit) captureExitAnchorForState(controller, state) else null,
+                nativeAlbumView = if (animateExit) resolveNativeAlbumViewForState(controller, state) else null,
+                liveAnchorProvider = if (animateExit) createLiveAnchorProviderForState(controller, state) else null,
+            )
+            NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        }
+    }
+
+    internal fun exitChargingWakeStandbyForOverlay(standby: StandbyOverlay, reason: String) {
+        val match = synchronized(states) {
+            states.entries.firstOrNull { it.value.standbyOverlay === standby }
+                ?.let { it.key to it.value }
+        } ?: return
+        exitChargingWakeStandbyToLockScreen(match.first, match.second, reason)
+    }
+
+    internal fun onWakeReasonObserved(reason: Int) {
+        if (reason != NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN) return
+        val snapshot = synchronized(states) { states.entries.toList() }
+        snapshot.forEach { (controller, state) ->
+            val standby = state.standbyOverlay
+            if (standby != null && !standby.isReleased() && !standby.isExiting && !state.manualLockScreenStandby) {
+                tryPromoteToChargingWakeStandby(controller, state, standby.root.context)
+            }
+        }
+    }
+
+    internal fun onUserExplicitWakeObserved(reason: Int) {
+        val snapshot = synchronized(states) { states.entries.toList() }
+        snapshot.forEach { (controller, state) ->
+            if (state.chargingWakeStandby) {
+                exitChargingWakeStandbyToLockScreen(controller, state, "user_wake_$reason")
+            }
+        }
     }
 
     internal fun exitManualLockScreenStandby(controller: Any, state: ControllerState) = runOnMain {
@@ -688,7 +1042,10 @@ object NotificationMediaAodLyricHooker {
                     HookLogger.i(TAG, "亮屏事件已隐藏锁屏 AOD 歌词覆盖层")
                 }
             }
-            if (state.standbyOverlay != null && !state.manualLockScreenStandby) {
+            if (state.standbyOverlay != null &&
+                !state.manualLockScreenStandby &&
+                !tryPromoteToChargingWakeStandby(controller, state, state.standbyOverlay?.root?.context)
+            ) {
                 state.enteringFromDesktop = false
                 state.pendingFullAodGraceUntilMs = 0L
                 val context = state.standbyOverlay?.root?.context ?: (state.holder as? View)?.context
@@ -745,7 +1102,10 @@ object NotificationMediaAodLyricHooker {
             } else {
                 state.fullAod = false
                 state.enteringFromDesktop = false
-                if (!state.manualLockScreenStandby && state.standbyOverlay != null) {
+                if (!state.manualLockScreenStandby &&
+                    state.standbyOverlay != null &&
+                    !tryPromoteToChargingWakeStandby(controller, state, state.standbyOverlay?.root?.context)
+                ) {
                     state.pendingFullAodGraceUntilMs = 0L
                     val context = state.standbyOverlay?.root?.context ?: (state.holder as? View)?.context
                     val animateExit = shouldAnimateStandbyExit(context)
@@ -810,6 +1170,7 @@ object NotificationMediaAodLyricHooker {
                 restoreActions(state)
                 if (methodName == "detach") {
                     restoreLockScreenCoverTap(state)
+                    clearChargingWakeState(state)
                     state.manualLockScreenStandby = false
                     state.pendingFullAodGraceUntilMs = 0L
                     removeOverlay(state)
@@ -911,7 +1272,10 @@ object NotificationMediaAodLyricHooker {
                     overlay.root.visibility = View.GONE
                     hiddenCount++
                 }
-                if (state.standbyOverlay != null && !state.manualLockScreenStandby) {
+                if (state.standbyOverlay != null &&
+                    !state.manualLockScreenStandby &&
+                    !tryPromoteToChargingWakeStandby(controller, state, state.standbyOverlay?.root?.context)
+                ) {
                     state.enteringFromDesktop = false
                     state.pendingFullAodGraceUntilMs = 0L
                     val context = state.standbyOverlay?.root?.context ?: header.context
@@ -1038,13 +1402,30 @@ object NotificationMediaAodLyricHooker {
         }
     }
 
+    internal fun handleBiometricStartWakeAndUnlock(
+        mode: Int?,
+        biometricUnlockController: Any? = null,
+    ): Boolean {
+        if (mode == null || !StandbyAodPolicy.isDirectBiometricUnlockMode(mode)) return false
+        if (mode == StandbyAodPolicy.BIOMETRIC_MODE_UNLOCK_COLLAPSING &&
+            NotificationMediaAodStandbySystemGuards.isFaceUnlockStayScreenWithoutDismiss(
+                biometricUnlockController,
+            )
+        ) {
+            if (BuildConfig.DEBUG) {
+                HookLogger.i(TAG, "检测到人脸解锁停留锁屏态 (mode=$mode)，跳过 Standby 误撤")
+            }
+            return false
+        }
+        onDirectUnlockDetected("biometric_mode_$mode")
+        return true
+    }
+
     private class BiometricStartWakeAndUnlockHook : Hooker {
         override fun intercept(chain: Chain): Any? {
             if (SystemUiHookLifetime.retired) return chain.proceed()
             val mode = chain.args.firstOrNull() as? Int
-            if (mode != null && StandbyAodPolicy.isDirectBiometricUnlockMode(mode)) {
-                onDirectUnlockDetected("biometric_mode_$mode")
-            }
+            handleBiometricStartWakeAndUnlock(mode, chain.thisObject)
             return chain.proceed()
         }
     }
@@ -1068,6 +1449,8 @@ object NotificationMediaAodLyricHooker {
 
     /** 硬销毁：同步立即释放并摘除（detach / releaseAll / 切换样式 / 宿主变更）。 */
     internal fun removeStandbyOverlay(state: ControllerState) {
+        clearChargingWakeState(state)
+        state.manualLockScreenStandby = false
         val standby = state.standbyOverlay ?: return
         state.standbyOverlay = null
         standby.release()
@@ -1099,8 +1482,10 @@ object NotificationMediaAodLyricHooker {
             onFinished = {
                 if (state.standbyOverlay === standby) state.standbyOverlay = null
                 standby.release()
+                NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
             },
         )
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
     }
 
     internal fun releaseOtherStandbyOverlaysForHost(
@@ -1120,7 +1505,7 @@ object NotificationMediaAodLyricHooker {
     internal fun isAnyLockScreenAodActive(
         controllerStates: Iterable<ControllerState>,
     ): Boolean = controllerStates.any { controllerState ->
-        (controllerState.aodActive || controllerState.manualLockScreenStandby) &&
+        (controllerState.aodActive || controllerState.manualLockScreenStandby || controllerState.chargingWakeStandby) &&
             (controllerState.overlay?.root?.isShown == true ||
                 controllerState.standbyOverlay?.let { it.root.isShown && !it.isExiting } == true)
     }
@@ -1130,7 +1515,7 @@ object NotificationMediaAodLyricHooker {
         if (SystemUiHookLifetime.retired || !isEnabled()) return false
         val hasVisibleStandby = synchronized(states) {
             states.values.any { state ->
-                (state.aodActive || state.manualLockScreenStandby) &&
+                (state.aodActive || state.manualLockScreenStandby || state.chargingWakeStandby) &&
                     state.standbyOverlay?.let { it.root.isShown && !it.isExiting } == true
             }
         }
@@ -1146,7 +1531,7 @@ object NotificationMediaAodLyricHooker {
         if (SystemUiHookLifetime.retired || !isEnabled()) return@runOnMain
         val activeStandbys = synchronized(states) {
             states.values.mapNotNull { state ->
-                if (!state.aodActive && !state.manualLockScreenStandby) null
+                if (!state.aodActive && !state.manualLockScreenStandby && !state.chargingWakeStandby) null
                 else state.standbyOverlay?.takeIf { it.root.isShown && !it.isExiting }
             }
         }
@@ -1240,6 +1625,62 @@ object NotificationMediaAodLyricHooker {
             HookLogger.i(
                 TAG,
                 "全屏 Standby 通知提醒已展示: pkg=${payload.packageName}, mode=${payload.mode}, stageTwo=${payload.supportsStageTwo}",
+            )
+        }
+    }
+
+    internal fun dispatchStandbyChargingEvent(
+        levelPercent: Int,
+        status: Int,
+        plugged: Int,
+        wireState: Int,
+        fromControllerHook: Boolean,
+    ) = runOnMain {
+        if (SystemUiHookLifetime.retired || !isEnabled()) return@runOnMain
+        val snapshot = synchronized(states) { states.entries.toList() }
+        val pluggedActive = StandbyChargingPolicy.isPluggedCharging(plugged, wireState, status)
+        if (!pluggedActive) {
+            snapshot.forEach { (controller, state) ->
+                if (state.chargingWakeStandby && !state.manualLockScreenStandby && !state.chargingWakeForUnplug) {
+                    transitionPlugChargingWakeToUnplugReturnSleep(controller, state)
+                }
+            }
+        } else {
+            snapshot.forEach { (controller, state) ->
+                if (state.chargingWakeStandby && state.chargingWakeForUnplug && !state.manualLockScreenStandby) {
+                    val standby = state.standbyOverlay
+                    if (standby != null && !standby.isReleased() && !standby.isExiting) {
+                        val now = monotonicUptimeMs()
+                        activatePluggedChargingWakeStandby(
+                            controller = controller,
+                            state = state,
+                            standby = standby,
+                            resolveContext = standby.root.context,
+                            now = now,
+                            wakeReason = NotificationMediaAodStandbySystemGuards.resolveRecentWakeReason(now),
+                            plugEdgeAge = NotificationMediaAodStandbySystemGuards.recentPlugInEdgeElapsedMs(now),
+                            recoveryReason = "dispatch_replug_event",
+                        )
+                    }
+                }
+            }
+        }
+        val activeStandbys = snapshot.mapNotNull { (_, state) ->
+            if (!state.aodActive &&
+                !state.manualLockScreenStandby &&
+                !(state.chargingWakeStandby && (!state.chargingWakeForUnplug || pluggedActive))
+            ) null
+            else state.standbyOverlay?.takeIf { !it.isReleased() && !it.isExiting && it.root.isShown }
+        }
+        if (activeStandbys.isEmpty()) return@runOnMain
+        activeStandbys.forEach { standby ->
+            standby.handleChargingEvent(
+                levelPercent = levelPercent,
+                status = status,
+                plugged = plugged,
+                wireState = wireState,
+                fromControllerHook = fromControllerHook,
+                requestFrameRefresh = { requestAodFrameRefresh(null) },
             )
         }
     }

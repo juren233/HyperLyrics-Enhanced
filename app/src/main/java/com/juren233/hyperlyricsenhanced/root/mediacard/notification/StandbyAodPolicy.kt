@@ -89,6 +89,7 @@ internal data class StandbyMorphFrameState(
     val coverCornerRadiusPx: Float? = null,
     val coverElevationFraction: Float = 1f,
     val coverFadeFraction: Float = 0f,
+    val coverCoreExpandFraction: Float = 0f,
     val backgroundTransform: StandbyBackgroundMorphTransform = StandbyBackgroundMorphTransform.IDENTITY,
     val panelAlpha: Float,
     val panelScale: Float,
@@ -127,6 +128,14 @@ internal data class StandbyLineVisual(
     val blurRadiusPx: Int,
 )
 
+/** 全高动态封面进退场时的实时轮廓矩形（位于 `coverCard` 局部坐标系）。 */
+internal data class StandbyCoverOutlineBounds(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+)
+
 /** 全高渐隐封面的水平透明渐变采样点（position ∈ [0, 1]，alpha ∈ [0, 1]）。 */
 internal data class StandbyFadeStop(
     val position: Float,
@@ -162,8 +171,8 @@ internal object StandbyAodPolicy {
     const val FULL_HEIGHT_TALL_CORE_WIDTH_HEIGHT_RATIO = 0.86f
     const val FULL_HEIGHT_COVER_MAX_CANVAS_FRACTION = 0.65f
     const val FULL_HEIGHT_RIGHT_PANEL_LEFT_HEIGHT_RATIO = 1.07f
-    const val FULL_HEIGHT_CORE_LEFT_OFFSET_CUTOUT_MULTIPLIER = 0.55f
-    const val FULL_HEIGHT_CORE_LEFT_OFFSET_MAX_HEIGHT_RATIO = 0.065f
+    const val FULL_HEIGHT_CORE_LEFT_OFFSET_CUTOUT_MULTIPLIER = 0.95f
+    const val FULL_HEIGHT_CORE_LEFT_OFFSET_MAX_HEIGHT_RATIO = 0.115f
     const val FULL_HEIGHT_LEFT_BLUR_CUTOUT_MULTIPLIER = 1.45f
     const val FULL_HEIGHT_LEFT_BLUR_MIN_CORE_FRACTION = 0.16f
     const val FULL_HEIGHT_LEFT_BLUR_MAX_CORE_FRACTION = 0.25f
@@ -178,6 +187,10 @@ internal object StandbyAodPolicy {
     /** 3:4 等竖屏动态封面在 `0.86H × 1.00H` 核心区中的偏上安全区裁剪锚点（顶部仅裁 ~2.3%，总上下裁切 ~12.8%）。 */
     const val ANIMATED_COVER_TALL_THRESHOLD_RATIO = 0.92f
     const val ANIMATED_COVER_TALL_PIVOT_Y_FRACTION = 0.18f
+
+    /** 动态封面核心区展开终点与边缘 AGSL 出血渐隐起点（核心区须严格早于出血起点撑满全高，且进退场空中全过程保留圆角）。 */
+    const val FULL_HEIGHT_BLEED_START_PROGRESS = 0.72f
+    const val FULL_HEIGHT_CORE_EXPAND_END_PROGRESS = 0.60f
 
     /** 非动态封面与全高动态封面样式之间平滑过渡的时长与三阶缓动参数（真机与设置页预览共用）。 */
     const val FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS = 420L
@@ -196,6 +209,7 @@ internal object StandbyAodPolicy {
     const val FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION = 0.030f
     const val FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION = 0.042f
     const val FULL_HEIGHT_PROGRESSIVE_BLUR_MAX_SIGMA_FRACTION = FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
+    const val FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION = 0.08f
     const val FULL_HEIGHT_PROGRESSIVE_BLUR_STAGE1_CAP_FRACTION = 0.011f
     const val FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION = 0.80f
     const val FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION = 0.84f
@@ -258,10 +272,22 @@ internal object StandbyAodPolicy {
         morphProgress: Float = 1f,
     ): Float = (1f - fullHeightFraction.coerceIn(0f, 1f)) * morphProgress.coerceIn(0f, 1f)
 
+    fun resolveCoverCoreExpandFraction(
+        fullHeightFraction: Float,
+        morphProgress: Float = 1f,
+    ): Float = lerp(
+        1f,
+        smootherStep((morphProgress.coerceIn(0f, 1f) / FULL_HEIGHT_CORE_EXPAND_END_PROGRESS).coerceIn(0f, 1f)),
+        fullHeightFraction.coerceIn(0f, 1f),
+    )
+
     fun resolveCoverFadeFraction(
         fullHeightFraction: Float,
         morphProgress: Float = 1f,
-    ): Float = fullHeightFraction.coerceIn(0f, 1f) * smootherStep(morphProgress.coerceIn(0f, 1f))
+    ): Float = fullHeightFraction.coerceIn(0f, 1f) * smootherStep(
+        ((morphProgress.coerceIn(0f, 1f) - FULL_HEIGHT_BLEED_START_PROGRESS) /
+            (1f - FULL_HEIGHT_BLEED_START_PROGRESS)).coerceIn(0f, 1f),
+    )
 
     /**
      * 通知提醒显现/收起时的底层封面缩放与模糊边界策略：
@@ -305,16 +331,30 @@ internal object StandbyAodPolicy {
         } else {
             0f
         }
+        val leftMirrorSpan = if (safeCoreLeft > 0.5f) safeCoreLeft else 0f
+        val leftMirrorProgress = if (leftMirrorSpan > 0f) {
+            ((safeCoreLeft - x) / leftMirrorSpan).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val leftMirrorBoost = 1f + FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION * smootherStep(leftMirrorProgress)
         val sigmaLeft = safeH * FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION * fade *
-            dLeft * kotlin.math.sqrt(dLeft)
+            dLeft * kotlin.math.sqrt(dLeft) * leftMirrorBoost
 
         val rightBlurStartSteady = safeCoreLeft + safeCore * FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION
         val blurStartX = lerp(coreRight - 1f, rightBlurStartSteady, fade)
         val blurEndX = lerp(coreRight, safeW, fade)
         val dRightBlur = ((x - blurStartX) / (blurEndX - blurStartX).coerceAtLeast(1f))
             .coerceIn(0f, 1f)
+        val rightMirrorSpan = blurEndX - coreRight
+        val rightMirrorProgress = if (rightMirrorSpan > 0.5f) {
+            ((x - coreRight) / rightMirrorSpan).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val rightMirrorBoost = 1f + FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION * smootherStep(rightMirrorProgress)
         val sigmaRight = safeH * FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION * fade *
-            dRightBlur * kotlin.math.sqrt(dRightBlur)
+            dRightBlur * kotlin.math.sqrt(dRightBlur) * rightMirrorBoost
 
         val alpha = progressiveRightOnlyAlpha(
             xPx = x,
@@ -593,7 +633,7 @@ internal object StandbyAodPolicy {
     /** `BiometricUnlockController` 直进桌面解锁模式（跳过锁屏界面，禁止播放 Standby 退场动画）。 */
     private const val BIOMETRIC_MODE_WAKE_AND_UNLOCK = 1
     private const val BIOMETRIC_MODE_WAKE_AND_UNLOCK_PULSING = 2
-    private const val BIOMETRIC_MODE_UNLOCK_COLLAPSING = 5
+    const val BIOMETRIC_MODE_UNLOCK_COLLAPSING = 5
     private const val BIOMETRIC_MODE_WAKE_AND_UNLOCK_FROM_DREAM = 6
 
     /**
@@ -820,7 +860,8 @@ internal object StandbyAodPolicy {
         val standardRightPanelLeft = (coverMargin + standardCoverSide + panelGap).coerceAtMost(safeW - 1f)
 
         // 方案 C 全高态：封面左齐 0 覆盖摄像头区（不露流光）、高度=画布高度、总宽与右栏横坐标严格恒定；
-        // 核心画面右移避让左侧摄像头区（+0.55*cutoutLeft, 上限 0.065H），3:4 核心宽 0.86H，1:1 右缘预留缓冲不遮歌词。
+        // 核心画面右移完整避让左侧摄像头区（+0.95*cutoutLeft, 上限 0.115H），扩大左侧渐进模糊镜像并缩减右侧镜像尾段；
+        // 3:4 核心宽 0.86H，1:1 右缘预留缓冲不遮歌词。
         val isTallCover = coverAspectRatio.isFinite() &&
             coverAspectRatio >= 0.01f &&
             coverAspectRatio < ANIMATED_COVER_TALL_THRESHOLD_RATIO
@@ -1236,18 +1277,140 @@ internal object StandbyAodPolicy {
     }
 
     /**
+     * 在 `coverCard` 核心区域 `[coreLeftPx, 0, coreLeftPx + coreWidthPx, totalHeightPx]` 内，
+     * 居中计算匹配 [targetAspectRatio]（宽高比）的最大内接矩形。
+     */
+    internal fun resolveInscribedRectInCore(
+        coreLeftPx: Float,
+        coreWidthPx: Float,
+        totalHeightPx: Float,
+        targetAspectRatio: Float?,
+    ): StandbyCoverOutlineBounds {
+        val safeCoreLeft = coreLeftPx.coerceAtLeast(0f)
+        val safeCoreW = coreWidthPx.coerceAtLeast(1f)
+        val safeTotalH = totalHeightPx.coerceAtLeast(1f)
+        val coreRatio = safeCoreW / safeTotalH
+        val ratio = targetAspectRatio?.takeIf { it.isFinite() && it >= 0.01f } ?: coreRatio
+        val width: Float
+        val height: Float
+        if (ratio >= coreRatio) {
+            width = safeCoreW
+            height = (safeCoreW / ratio).coerceIn(1f, safeTotalH)
+        } else {
+            height = safeTotalH
+            width = (safeTotalH * ratio).coerceIn(1f, safeCoreW)
+        }
+        val left = safeCoreLeft + (safeCoreW - width) / 2f
+        val top = (safeTotalH - height) / 2f
+        return StandbyCoverOutlineBounds(
+            left = left,
+            top = top,
+            width = width,
+            height = height,
+        )
+    }
+
+    /**
+     * 计算全高动态封面在当前进退场时刻静态封面层 (`coverImageView` / `coverUnderlayView`) 应匹配的可见核心区宽高：
+     * - `coreExpandFraction = 0`（`p = 0`）与 `albumRect` 同宽高比内接，消除 `3:4` 容器内 `CENTER_CROP` 造成的 `1.163x` 跳缩放；
+     * - `coreExpandFraction -> 1`（`p -> 0.60`，严格早于 `0.62` 出血起点）平滑放大至核心区满尺寸 `(coreWidthPx, totalHeightPx)`，与动态视频无缝交接。
+     */
+    fun resolveDynamicCoverStaticVisibleSize(
+        coreWidthPx: Float,
+        totalHeightPx: Float,
+        fullHeightFraction: Float,
+        coreExpandFraction: Float,
+        albumAspectRatio: Float? = null,
+    ): Pair<Float, Float> {
+        val safeCoreW = coreWidthPx.coerceAtLeast(1f)
+        val safeTotalH = totalHeightPx.coerceAtLeast(1f)
+        if (fullHeightFraction <= 0.001f) {
+            return safeCoreW to safeTotalH
+        }
+        val startBounds = resolveInscribedRectInCore(
+            coreLeftPx = 0f,
+            coreWidthPx = safeCoreW,
+            totalHeightPx = safeTotalH,
+            targetAspectRatio = albumAspectRatio,
+        )
+        val expand = coreExpandFraction.coerceIn(0f, 1f)
+        return lerp(startBounds.width, safeCoreW, expand).coerceAtLeast(1f) to
+            lerp(startBounds.height, safeTotalH, expand).coerceAtLeast(1f)
+    }
+
+    /**
+     * 计算全高动态封面在进退息屏与样式切换过程中的实时 `Outline` 边界：
+     * - 先按 [coreExpandFraction]（`p = 0..0.60`）从等比例内接矩形平滑展开至核心区 `(safeCoreLeft..safeCoreLeft+safeCoreW, 0..safeTotalH)`；
+     * - 再按 [fadeFraction]（仅在 `p > 0.62` 贴边段起效）从核心区平滑外扩至 `(0, 0, totalWidthPx, totalHeightPx)` 全出血区域。
+     */
+    fun resolveDynamicCoverMorphOutlineBounds(
+        totalWidthPx: Float,
+        totalHeightPx: Float,
+        coreLeftPx: Float,
+        coreWidthPx: Float,
+        fullHeightFraction: Float,
+        fadeFraction: Float,
+        albumAspectRatio: Float? = null,
+        coreExpandFraction: Float = fadeFraction,
+    ): StandbyCoverOutlineBounds? {
+        if (fullHeightFraction <= 0.001f) return null
+        val safeTotalW = totalWidthPx.coerceAtLeast(1f)
+        val safeTotalH = totalHeightPx.coerceAtLeast(1f)
+        val safeCoreLeft = coreLeftPx.coerceIn(0f, (safeTotalW - 1f).coerceAtLeast(0f))
+        val safeCoreW = coreWidthPx.coerceIn(1f, (safeTotalW - safeCoreLeft).coerceAtLeast(1f))
+        val startBounds = resolveInscribedRectInCore(
+            coreLeftPx = safeCoreLeft,
+            coreWidthPx = safeCoreW,
+            totalHeightPx = safeTotalH,
+            targetAspectRatio = albumAspectRatio,
+        )
+        val coreExpand = coreExpandFraction.coerceIn(0f, 1f)
+        val coreLeft = lerp(startBounds.left, safeCoreLeft, coreExpand)
+        val coreTop = lerp(startBounds.top, 0f, coreExpand)
+        val coreRight = lerp(startBounds.left + startBounds.width, safeCoreLeft + safeCoreW, coreExpand)
+        val coreBottom = lerp(startBounds.top + startBounds.height, safeTotalH, coreExpand)
+        val fade = fadeFraction.coerceIn(0f, 1f)
+        val left = lerp(coreLeft, 0f, fade)
+        val top = lerp(coreTop, 0f, fade)
+        val right = lerp(coreRight, safeTotalW, fade)
+        val bottom = lerp(coreBottom, safeTotalH, fade)
+        return StandbyCoverOutlineBounds(
+            left = left,
+            top = top,
+            width = (right - left).coerceAtLeast(1f),
+            height = (bottom - top).coerceAtLeast(1f),
+        )
+    }
+
+    /**
      * 计算锁屏专辑封面 (`albumRect`，竖屏窗口坐标) 映射到横屏画布中 `coverCard` 的起始变换：
      * 叠加 `landscapeCanvas` 的 `+90°` 后总屏幕旋转恰好为 `0°`（正立竖屏），中心与边长像素对齐。
+     * 全高动态封面模式按核心区内 `albumRect` 等比例内接矩形推算 `startScale`，保证宽/高双轴与缩略图严格 1:1 贴合。
      */
     fun computeAnchoredCoverStartTransform(
         geometry: StandbyCanvasGeometry,
         albumRect: StandbyRect,
         coverRectInCanvas: StandbyRect,
+        fullHeightFraction: Float = 0f,
     ): StandbyCoverMorphTransform {
-        val targetSide = coverRectInCanvas.width.coerceAtLeast(1f)
         val startLocal = mapContainerPointToCanvas(geometry, albumRect.centerX, albumRect.centerY)
-        val albumSide = min(albumRect.width, albumRect.height).coerceAtLeast(1f)
-        val startScale = (albumSide / targetSide).coerceIn(0.08f, 1.5f)
+        val startScale = if (fullHeightFraction > 0.001f) {
+            val albumRatio = (albumRect.width / albumRect.height.coerceAtLeast(1f)).coerceAtLeast(0.01f)
+            val inscribed = resolveInscribedRectInCore(
+                coreLeftPx = 0f,
+                coreWidthPx = coverRectInCanvas.width,
+                totalHeightPx = coverRectInCanvas.height,
+                targetAspectRatio = albumRatio,
+            )
+            min(
+                albumRect.width / inscribed.width.coerceAtLeast(1f),
+                albumRect.height / inscribed.height.coerceAtLeast(1f),
+            ).coerceIn(0.08f, 1.5f)
+        } else {
+            val targetSide = coverRectInCanvas.width.coerceAtLeast(1f)
+            val albumSide = min(albumRect.width, albumRect.height).coerceAtLeast(1f)
+            (albumSide / targetSide).coerceIn(0.08f, 1.5f)
+        }
         return StandbyCoverMorphTransform(
             translationX = startLocal.x - coverRectInCanvas.centerX,
             translationY = startLocal.y - coverRectInCanvas.centerY,
@@ -1394,7 +1557,12 @@ internal object StandbyAodPolicy {
             }
             val effectiveAlbum = resolveAnchoredAlbumRect(validAnchor)
             val startCover = if (coverRectInCanvas != null && coverRectInCanvas.isValid) {
-                computeAnchoredCoverStartTransform(geometry, effectiveAlbum, coverRectInCanvas)
+                computeAnchoredCoverStartTransform(
+                    geometry = geometry,
+                    albumRect = effectiveAlbum,
+                    coverRectInCanvas = coverRectInCanvas,
+                    fullHeightFraction = fullT,
+                )
             } else {
                 StandbyCoverMorphTransform(
                     translationX = 0f,
@@ -1419,11 +1587,11 @@ internal object StandbyAodPolicy {
                 coverHasArtwork -> if (entering) 1f else smootherStep((p / 0.12f).coerceIn(0f, 1f))
                 else -> smootherStep((p / 0.35f).coerceIn(0f, 1f))
             }
+            val coreExpandFraction = resolveCoverCoreExpandFraction(fullT, p)
+            val fadeFraction = resolveCoverFadeFraction(fullT, p)
             val validCoverRect = coverRectInCanvas?.takeIf { it.isValid }
             val coverCornerRadiusPx = if (validAnchor.albumRect?.isValid == true && validCoverRect != null) {
                 val coverSide = min(validCoverRect.width, validCoverRect.height).coerceAtLeast(1f)
-                val targetCoverCorner = resolveCoverCornerRadiusPx(coverSide, fullT)
-                val startScale = startCover.scaleX.coerceAtLeast(0.01f)
                 val rawAlbumCorner = if (validAnchor.albumCornerRadiusPx >= 0f) {
                     validAnchor.albumCornerRadiusPx
                 } else {
@@ -1433,13 +1601,51 @@ internal object StandbyAodPolicy {
                     0f,
                     min(effectiveAlbum.width, effectiveAlbum.height) / 2f,
                 )
-                val startCoverCorner = (clampedAlbumCorner / startScale).coerceIn(0f, coverSide / 2f)
-                lerp(startCoverCorner, targetCoverCorner, p)
+                val albumAspect = effectiveAlbum.width / effectiveAlbum.height.coerceAtLeast(1f)
+                val startBoxSide = if (fullT > 0.001f) {
+                    val inscribed = resolveInscribedRectInCore(
+                        coreLeftPx = 0f,
+                        coreWidthPx = validCoverRect.width,
+                        totalHeightPx = validCoverRect.height,
+                        targetAspectRatio = albumAspect,
+                    )
+                    min(inscribed.width, inscribed.height).coerceAtLeast(1f)
+                } else {
+                    coverSide
+                }
+                val activeOutlineSide = if (fullT > 0.001f) {
+                    val activeBounds = resolveDynamicCoverMorphOutlineBounds(
+                        totalWidthPx = validCoverRect.width,
+                        totalHeightPx = validCoverRect.height,
+                        coreLeftPx = 0f,
+                        coreWidthPx = validCoverRect.width,
+                        fullHeightFraction = fullT,
+                        fadeFraction = fadeFraction,
+                        albumAspectRatio = albumAspect,
+                        coreExpandFraction = coreExpandFraction,
+                    )!!
+                    min(activeBounds.width, activeBounds.height).coerceAtLeast(1f)
+                } else {
+                    coverSide
+                }
+                val startLocalCorner = (clampedAlbumCorner / startCover.scaleX.coerceAtLeast(0.01f))
+                    .coerceIn(0f, startBoxSide / 2f)
+                val flightTargetLocalCorner = min(validCoverRect.width, validCoverRect.height) * COVER_CORNER_FRACTION
+                if (p >= 0.999f && fullT >= 0.999f) {
+                    0f
+                } else if (p >= 0.999f) {
+                    resolveCoverCornerRadiusPx(coverSide, fullT)
+                } else {
+                    lerp(startLocalCorner, flightTargetLocalCorner, p).coerceIn(0f, activeOutlineSide / 2f)
+                }
             } else {
-                if (fullT >= 0.999f) {
+                if (p >= 0.999f && fullT >= 0.999f) {
                     0f
                 } else {
-                    validCoverRect?.let { resolveCoverCornerRadiusPx(min(it.width, it.height), fullT) }
+                    validCoverRect?.let {
+                        val side = min(it.width, it.height)
+                        if (p >= 0.999f) resolveCoverCornerRadiusPx(side, fullT) else resolveCoverCornerRadiusPx(side, 0f)
+                    }
                 }
             }
             val panelP = if (entering) {
@@ -1457,7 +1663,8 @@ internal object StandbyAodPolicy {
                 coverTransform = coverTransform,
                 coverCornerRadiusPx = coverCornerRadiusPx,
                 coverElevationFraction = resolveCoverElevationFraction(fullT, p),
-                coverFadeFraction = resolveCoverFadeFraction(fullT, p),
+                coverFadeFraction = fadeFraction,
+                coverCoreExpandFraction = coreExpandFraction,
                 backgroundTransform = backgroundTransform,
                 panelAlpha = smootherStep(panelP),
                 panelScale = lerp(EXIT_CONTENT_SCALE, 1f, panelP),
@@ -1483,11 +1690,12 @@ internal object StandbyAodPolicy {
             rotationDegrees = lerp(ENTER_COVER_FALLBACK_ROTATION_DEG, 0f, p),
         )
         val coverAlpha = smootherStep((p / 0.55f).coerceIn(0f, 1f))
-        val coverCornerRadiusPx = if (fullT >= 0.999f) {
+        val coverCornerRadiusPx = if (p >= 0.999f && fullT >= 0.999f) {
             0f
         } else {
             coverRectInCanvas?.takeIf { it.isValid }?.let {
-                resolveCoverCornerRadiusPx(min(it.width, it.height), fullT)
+                val side = min(it.width, it.height)
+                if (p >= 0.999f) resolveCoverCornerRadiusPx(side, fullT) else resolveCoverCornerRadiusPx(side, 0f)
             }
         }
         val panelP = ((p - 0.18f) / 0.82f).coerceIn(0f, 1f)
@@ -1502,6 +1710,7 @@ internal object StandbyAodPolicy {
             coverCornerRadiusPx = coverCornerRadiusPx,
             coverElevationFraction = resolveCoverElevationFraction(fullT, p),
             coverFadeFraction = resolveCoverFadeFraction(fullT, p),
+            coverCoreExpandFraction = resolveCoverCoreExpandFraction(fullT, p),
             backgroundTransform = StandbyBackgroundMorphTransform.IDENTITY,
             panelAlpha = smootherStep(panelP),
             panelScale = lerp(EXIT_CONTENT_SCALE, 1f, panelP),

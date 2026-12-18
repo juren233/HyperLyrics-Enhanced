@@ -344,6 +344,8 @@ internal fun NotificationMediaAodLyricHooker.safeApply(controller: Any, state: C
             )
             restoreActions(state)
             state.manualLockScreenStandby = false
+            state.chargingWakeStandby = false
+            state.chargingWakeDeadlineUptimeMs = 0L
             state.pendingFullAodGraceUntilMs = 0L
             NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
             state.overlay?.let { overlay ->
@@ -357,7 +359,7 @@ internal fun NotificationMediaAodLyricHooker.safeApply(controller: Any, state: C
 
 internal fun NotificationMediaAodLyricHooker.shouldPollPosition(state: ControllerState): Boolean {
     return NotificationMediaAodLyricHooker.isEnabled() &&
-        (state.aodActive || state.manualLockScreenStandby) &&
+        (state.aodActive || state.manualLockScreenStandby || state.chargingWakeStandby) &&
         state.playing &&
         LyriconDataBridge.currentSong != null
 }

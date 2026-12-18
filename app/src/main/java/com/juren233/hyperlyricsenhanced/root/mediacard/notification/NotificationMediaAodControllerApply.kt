@@ -16,6 +16,8 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Matrix
+import android.graphics.Outline
+import android.graphics.Rect
 import android.media.session.MediaController
 import android.media.session.PlaybackState
 import android.os.Handler
@@ -557,13 +559,15 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     val keyguardGoingAway = NotificationMediaAodLyricHooker.isKeyguardGoingAwayForStandby()
     val enabled = NotificationMediaAodLyricHooker.isEnabled()
     if (!enabled ||
-        !textStyle.standbyLockScreenCoverTap ||
         keyguardLocked == false ||
         keyguardGoingAway
     ) {
         state.manualLockScreenStandby = false
+        NotificationMediaAodLyricHooker.clearChargingWakeState(state)
+    } else if (!textStyle.standbyLockScreenCoverTap) {
+        state.manualLockScreenStandby = false
     }
-    val show = AodMediaLyricPolicy.shouldShowStandby(
+    var show = AodMediaLyricPolicy.shouldShowStandby(
         enabled = enabled,
         fullAod = state.fullAod,
         playing = state.playing,
@@ -573,10 +577,35 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         interactive = interactive,
         manualLockScreenStandby = state.manualLockScreenStandby,
         keyguardLocked = keyguardLocked,
+        chargingWakeStandby = state.chargingWakeStandby,
     )
+    if (!show &&
+        hasContent &&
+        packageMatches &&
+        (state.playing || textStyle.pauseStyle == RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS)
+    ) {
+        if (NotificationMediaAodLyricHooker.tryPromoteToChargingWakeStandby(controller, state, player.context)) {
+            show = AodMediaLyricPolicy.shouldShowStandby(
+                enabled = enabled,
+                fullAod = state.fullAod,
+                playing = state.playing,
+                hasContent = hasContent,
+                packageMatches = packageMatches,
+                pauseStyle = textStyle.pauseStyle,
+                interactive = interactive,
+                manualLockScreenStandby = state.manualLockScreenStandby,
+                keyguardLocked = keyguardLocked,
+                chargingWakeStandby = state.chargingWakeStandby,
+            )
+        }
+    }
 
     val decisionReason = if (show) {
-        if (state.manualLockScreenStandby) "standby_manual_policy_passed" else "standby_policy_passed"
+        when {
+            state.chargingWakeStandby -> "standby_charging_wake_policy_passed"
+            state.manualLockScreenStandby -> "standby_manual_policy_passed"
+            else -> "standby_policy_passed"
+        }
     } else {
         when {
             !enabled -> "feature_disabled"
@@ -638,6 +667,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
             return
         }
         state.manualLockScreenStandby = false
+        NotificationMediaAodLyricHooker.clearChargingWakeState(state)
         state.pendingFullAodGraceUntilMs = 0L
         state.standbyOverlay?.setManualLockScreenMode(
             touchExitEnabled = false,
@@ -685,6 +715,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     val rootContainer = (player.rootView as? ViewGroup)?.takeIf { it !== player }
     if (rootContainer == null) {
         state.manualLockScreenStandby = false
+        NotificationMediaAodLyricHooker.clearChargingWakeState(state)
         state.pendingFullAodGraceUntilMs = 0L
         NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
         NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
@@ -722,7 +753,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     val standby = reusedStandby ?: createStandbyOverlay(rootContainer, player.context).also {
         state.standbyOverlay = it
     }
-    val standbyActive = state.aodActive || state.manualLockScreenStandby
+    val standbyActive = state.aodActive || state.manualLockScreenStandby || state.chargingWakeStandby
     val manualInteractive = state.manualLockScreenStandby && interactive && !state.fullAod
     val frameRefresh = {
         if (!interactive || state.fullAod) {
@@ -879,12 +910,12 @@ internal fun captureStandbyTransitionAnchor(
         }
     }
     val cornerRadiusPx = resolveStandbyCardCornerRadiusPx(player.context)
-    val rawAlbumCornerRadiusPx = resolveStandbyAlbumCornerRadiusPx(player.context)
-    val albumCornerRadiusPx = if (albumRect != null) {
-        rawAlbumCornerRadiusPx.coerceIn(0f, minOf(albumRect.width, albumRect.height) / 2f)
-    } else {
-        rawAlbumCornerRadiusPx
-    }
+    val albumCornerRadiusPx = resolveLiveAlbumCornerRadiusPx(
+        albumView = api.getAlbumView(holder),
+        albumImageView = api.getAlbumImageView(holder),
+        albumRect = albumRect,
+        context = player.context,
+    )
     return StandbyTransitionAnchor(
         cardRect = cardRect,
         albumRect = albumRect,
@@ -1010,10 +1041,61 @@ private fun resolveStandbyCardCornerRadiusPx(context: Context): Float =
         fallbackDp = StandbyAodPolicy.DEFAULT_CARD_CORNER_RADIUS_DP,
     )
 
-private fun resolveStandbyAlbumCornerRadiusPx(context: Context): Float =
+internal fun resolveLiveAlbumCornerRadiusPx(
+    albumView: View?,
+    albumImageView: ImageView?,
+    albumRect: StandbyRect?,
+    context: Context,
+): Float {
+    val maxCorner = if (albumRect != null && albumRect.isValid) {
+        minOf(albumRect.width, albumRect.height) / 2f
+    } else {
+        Float.MAX_VALUE
+    }
+    for (view in listOfNotNull(albumImageView, albumView).distinct()) {
+        val w = view.width
+        val h = view.height
+        if (!view.clipToOutline || w <= 0 || h <= 0) continue
+        val provider = view.outlineProvider ?: continue
+        val outline = Outline()
+        val ok = runCatching {
+            provider.getOutline(view, outline)
+            true
+        }.getOrDefault(false)
+        if (!ok || outline.isEmpty) continue
+        val rawRadius = outline.radius
+        val viewCornerPx = when {
+            rawRadius > 0.5f -> rawRadius
+            rawRadius < 0f -> {
+                val rect = Rect()
+                val hasRect = outline.getRect(rect)
+                if (hasRect && rect.width() > 0 && rect.height() > 0) {
+                    minOf(rect.width(), rect.height()) / 2f
+                } else {
+                    minOf(w, h) / 2f
+                }
+            }
+            else -> continue
+        }
+        val scale = if (albumRect != null && albumRect.isValid) {
+            minOf(albumRect.width / w.toFloat(), albumRect.height / h.toFloat()).coerceAtLeast(0.01f)
+        } else {
+            1f
+        }
+        return (viewCornerPx * scale).coerceIn(0f, maxCorner)
+    }
+    return resolveStandbyAlbumCornerRadiusPx(context).coerceIn(0f, maxCorner)
+}
+
+internal fun resolveStandbyAlbumCornerRadiusPx(context: Context): Float =
     resolveSystemUiDimenPx(
         context = context,
-        names = arrayOf("media_album_radius", "notification_media_album_radius"),
+        names = arrayOf(
+            "album_art_bg_radius",
+            "qs_media_album_radius",
+            "media_album_radius",
+            "notification_media_album_radius",
+        ),
         fallbackDp = StandbyAodPolicy.DEFAULT_ALBUM_CORNER_RADIUS_DP,
     )
 

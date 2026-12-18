@@ -1,12 +1,17 @@
 /* Copyright 2026 juren233 */
 package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
+import android.animation.Animator
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.os.BatteryManager
+import android.os.Bundle
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
@@ -420,5 +425,545 @@ class NotificationMediaAodStandbySystemGuardsTest {
         NotificationMediaAodStandbySystemGuards.restoreAfterReload(snapshot)
         assertSame(gxzw, NotificationMediaAodStandbySystemGuards.resolveGxzwManager())
         assertSame(kum, NotificationMediaAodStandbySystemGuards.resolveKeyguardUpdateMonitor())
+    }
+
+    private class FakeBatteryStatus(
+        @JvmField val level: Int,
+        @JvmField val status: Int,
+        @JvmField val plugged: Int,
+        @JvmField val wireState: Int,
+    )
+
+    private class FakeMiuiChargeController(
+        @JvmField var mChargeAnimationShowing: Boolean = false,
+        @JvmField var mMiuiWirelessChargeSlowlyView: View? = null,
+        @JvmField var mBatteryStatus: FakeBatteryStatus? = null,
+    ) {
+        val dismissedReasons = mutableListOf<String>()
+        val missedTipArgs = mutableListOf<Boolean>()
+
+        @Suppress("unused")
+        fun dismissChargeAnimationAndCancelScreenOff(reason: String) {
+            dismissedReasons += reason
+            mChargeAnimationShowing = false
+        }
+
+        @Suppress("unused")
+        fun showMissedTip(show: Boolean) {
+            missedTipArgs += show
+            if (!show) mMiuiWirelessChargeSlowlyView = null
+        }
+    }
+
+    private class FakeDynamicIslandController {
+        val removed = mutableListOf<Pair<String, Boolean>>()
+
+        @Suppress("unused")
+        fun removeDynamicIslandView(id: String, animate: Boolean) {
+            removed += id to animate
+        }
+    }
+
+    private class FakeDeviceNotifHandler(
+        @JvmField val controller: FakeDynamicIslandController,
+    )
+
+    private class FakeDeviceNotificationListener(
+        @JvmField var chargeIslandShowing: Boolean = false,
+        @JvmField val valueAnimator: Animator? = null,
+        @JvmField val deviceNotificationHandler: FakeDeviceNotifHandler,
+    )
+
+    @Test
+    fun `standby suppresses system charging screen and hyperisland charge capsule and dismisses active ones on entry`() {
+        val islandController = FakeDynamicIslandController()
+        val islandAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 500L
+            start()
+        }
+        val slowView = View(activity)
+        val mcc = FakeMiuiChargeController(
+            mChargeAnimationShowing = true,
+            mMiuiWirelessChargeSlowlyView = slowView,
+            mBatteryStatus = FakeBatteryStatus(
+                level = 77,
+                status = BatteryManager.BATTERY_STATUS_CHARGING,
+                plugged = BatteryManager.BATTERY_PLUGGED_AC,
+                wireState = 0,
+            ),
+        )
+        val listener = FakeDeviceNotificationListener(
+            chargeIslandShowing = true,
+            valueAnimator = islandAnim,
+            deviceNotificationHandler = FakeDeviceNotifHandler(islandController),
+        )
+        NotificationMediaAodStandbySystemGuards.setHostInstancesForTest(
+            miuiChargeController = mcc,
+            deviceNotificationListener = listener,
+        )
+
+        // 进入 Standby 前全部系统充电弹窗均不抑制，并锁定实机 DEX 完整类名
+        assertEquals(
+            "com.miui.systemui.interfacesmanager.InterfacesImplManager",
+            NotificationMediaAodStandbySystemGuards.INTERFACES_IMPL_MANAGER_CLASS,
+        )
+        assertFalse(NotificationMediaAodStandbySystemGuards.isStandbyChargeOverlaySuppressed())
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleShowChargeAnimation(mcc))
+        assertFalse(NotificationMediaAodStandbySystemGuards.handlePrepareChargeAnimation(mcc))
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleShowMissedTip(mcc, true))
+        val chargeBundle = Bundle().apply { putString("notifyId", "charge") }
+        val otherBundle = Bundle().apply { putString("notifyId", "focus") }
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleDeviceNotification(listener, chargeBundle))
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleStartAnimationForChargeNumber(listener))
+
+        // 启动手动 Standby -> 立即切换抑制并主动关闭已展示的充电动画 / 无线提示 / 充电胶囊
+        val (_, state, albumImage) = setupHarness(preventScreenOff = false)
+        assertTrue(albumImage.performClick())
+        layoutWindow()
+        val standby = state.standbyOverlay!!
+
+        assertTrue(NotificationMediaAodStandbySystemGuards.isStandbyChargeOverlaySuppressed())
+        assertEquals(listOf("isOccluded"), mcc.dismissedReasons)
+        assertEquals(listOf(false), mcc.missedTipArgs)
+        assertFalse("激活 Standby 时应取消 HyperIsland 充电动画", islandAnim.isStarted)
+        assertEquals(listOf("charge" to false), islandController.removed)
+
+        // Standby 激活期间拦截所有系统充电展示并按白名单转发至 Standby 充电覆盖层
+        assertTrue(NotificationMediaAodStandbySystemGuards.handleShowChargeAnimation(mcc))
+        assertTrue("showChargeAnimation 拦截后应转调 Standby 显示充电覆盖层", standby.isChargingActiveForTest)
+        assertEquals(77, standby.currentChargingPayloadForTest?.levelPercent)
+
+        assertTrue(NotificationMediaAodStandbySystemGuards.handlePrepareChargeAnimation(mcc))
+        assertTrue(NotificationMediaAodStandbySystemGuards.handleShowMissedTip(mcc, true))
+        assertFalse("showMissedTip(false) 清理调用不得被屏蔽", NotificationMediaAodStandbySystemGuards.handleShowMissedTip(mcc, false))
+        assertTrue(NotificationMediaAodStandbySystemGuards.handleDeviceNotification(listener, chargeBundle))
+        assertFalse("非充电 notifyId 不得被屏蔽", NotificationMediaAodStandbySystemGuards.handleDeviceNotification(listener, otherBundle))
+        assertTrue(NotificationMediaAodStandbySystemGuards.handleStartAnimationForChargeNumber(listener))
+
+        // checkBatteryStatus 转发电量更新到 Standby 充电覆盖层
+        NotificationMediaAodStandbySystemGuards.handleCheckBatteryStatus(
+            mcc,
+            FakeBatteryStatus(
+                level = 78,
+                status = BatteryManager.BATTERY_STATUS_CHARGING,
+                plugged = BatteryManager.BATTERY_PLUGGED_AC,
+                wireState = 0,
+            ),
+        )
+        assertEquals(78, standby.currentChargingPayloadForTest?.levelPercent)
+
+        // 热重载快照保留宿主引用并在 releaseAll 后恢复可用
+        val snapshot = NotificationMediaAodStandbySystemGuards.snapshotForReload()
+        NotificationMediaAodLyricHooker.onDirectUnlockDetected("biometric_mode_1")
+        assertFalse(NotificationMediaAodStandbySystemGuards.isStandbyChargeOverlaySuppressed())
+        NotificationMediaAodLyricHooker.releaseAll()
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleShowChargeAnimation(mcc))
+
+        NotificationMediaAodStandbySystemGuards.restoreAfterReload(snapshot)
+        assertSame(mcc, NotificationMediaAodStandbySystemGuards.resolveMiuiChargeController())
+    }
+
+    private class FakeWakeLifecycle(
+        @JvmField val mLastWakeReason: Int,
+    )
+
+    private class FakeWakeHandler(
+        @JvmField val mWakefulnessLifecycle: FakeWakeLifecycle,
+    )
+
+    @Test
+    fun `charging wake captures lifecycle reason restores snapshot detects unplug and exits on touch without blocking fingerprint`() {
+        val (_, state, albumImage) = setupHarness(preventScreenOff = true)
+        val shadeWindow = player.rootView as ViewGroup
+
+        val mccPlugged = FakeMiuiChargeController(
+            mBatteryStatus = FakeBatteryStatus(
+                level = 58,
+                status = BatteryManager.BATTERY_STATUS_CHARGING,
+                plugged = BatteryManager.BATTERY_PLUGGED_AC,
+                wireState = 11,
+            ),
+        )
+        val mccUnplugged = FakeMiuiChargeController(
+            mBatteryStatus = FakeBatteryStatus(
+                level = 58,
+                status = BatteryManager.BATTERY_STATUS_DISCHARGING,
+                plugged = 0,
+                wireState = StandbyChargingPolicy.MIUI_WIRE_STATE_DISCONNECTED,
+            ),
+        )
+        val wakeLifecycle = FakeWakeLifecycle(NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN)
+        val wakeHandler = FakeWakeHandler(wakeLifecycle)
+
+        NotificationMediaAodStandbySystemGuards.setHostInstancesForTest(miuiChargeController = mccPlugged)
+        assertTrue(NotificationMediaAodStandbySystemGuards.isDeviceCurrentlyPlugged(activity))
+
+        NotificationMediaAodStandbySystemGuards.handleKeyguardLifecycleMessage(
+            handlerInstance = wakeHandler,
+            what = NotificationMediaAodStandbySystemGuards.MSG_STARTED_WAKING_UP,
+            arg1 = NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+        )
+        assertEquals(
+            NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+            NotificationMediaAodStandbySystemGuards.resolveRecentWakeReason(),
+        )
+
+        val reloadSnapshot = NotificationMediaAodStandbySystemGuards.snapshotForReload()
+        NotificationMediaAodStandbySystemGuards.releaseAll()
+        NotificationMediaAodStandbySystemGuards.restoreAfterReload(reloadSnapshot)
+        // 清理时间窗缓存后仍可经由恢复的 mWakefulnessLifecycle 兜底读取 mLastWakeReason
+        assertEquals(
+            NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+            NotificationMediaAodStandbySystemGuards.resolveRecentWakeReason(),
+        )
+
+        NotificationMediaAodStandbySystemGuards.setHostInstancesForTest(miuiChargeController = mccUnplugged)
+        assertFalse(
+            "拔电产生的 WAKE_REASON_PLUGGED_IN=3 不得误判为供电中",
+            NotificationMediaAodStandbySystemGuards.isDeviceCurrentlyPlugged(activity),
+        )
+
+        // 先构造活跃 Standby，再切换为 chargingWakeStandby：不得屏蔽指纹，且 ACTION_DOWN 立即拦截消费并退出
+        NotificationMediaAodStandbySystemGuards.setHostInstancesForTest(miuiChargeController = mccPlugged)
+        assertTrue(albumImage.performClick())
+        layoutWindow()
+        val standby = state.standbyOverlay!!
+        standby.setManualLockScreenMode(
+            touchExitEnabled = true,
+            preventScreenOffEnabled = true,
+            exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+            onManualExitRequested = null,
+        )
+        state.manualLockScreenStandby = false
+        state.chargingWakeStandby = true
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+
+        assertFalse(
+            "chargingWakeStandby 期间绝不屏蔽指纹解锁",
+            NotificationMediaAodStandbySystemGuards.computeDesiredFingerprintBlocked(listOf(state)),
+        )
+        assertFalse(NotificationMediaAodStandbySystemGuards.isManualStandbyFingerprintBlocked())
+
+        val down = MotionEvent.obtain(2_000L, 2_000L, MotionEvent.ACTION_DOWN, 500f, 1200f, 0)
+        val move = MotionEvent.obtain(2_000L, 2_020L, MotionEvent.ACTION_MOVE, 500f, 1180f, 0)
+        val up = MotionEvent.obtain(2_000L, 2_040L, MotionEvent.ACTION_UP, 500f, 1180f, 0)
+        assertEquals(
+            true,
+            NotificationMediaAodStandbySystemGuards.handleShadeWindowDispatchTouchEvent(shadeWindow, down),
+        )
+        assertFalse("chargingWakeStandby 触屏 ACTION_DOWN 后必须立刻退出留守态", state.chargingWakeStandby)
+        assertEquals(
+            true,
+            NotificationMediaAodStandbySystemGuards.handleShadeWindowDispatchTouchEvent(shadeWindow, move),
+        )
+        assertEquals(
+            true,
+            NotificationMediaAodStandbySystemGuards.handleShadeWindowDispatchTouchEvent(shadeWindow, up),
+        )
+        down.recycle()
+        move.recycle()
+        up.recycle()
+
+        // 验证拔电沿追踪：先插电后拔电应记录最近一次拔电沿时间，供 Full AOD 拔电熄屏回落判定
+        val baseTime = android.os.SystemClock.uptimeMillis()
+        NotificationMediaAodStandbySystemGuards.setWakeTestOverrides(
+            recentWakeReason = NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+            recentWakeReasonUptimeMs = baseTime,
+            lastPlugInEdgeMs = baseTime - 2_000L,
+            lastUnplugEdgeMs = baseTime,
+            lastPluggedActive = false,
+            sleepRequester = { true },
+        )
+        assertEquals(0L, NotificationMediaAodStandbySystemGuards.recentUnplugEdgeElapsedMs(baseTime))
+        NotificationMediaAodStandbySystemGuards.releaseAll()
+        assertNull(NotificationMediaAodStandbySystemGuards.recentUnplugEdgeElapsedMs(baseTime + 10L))
+    }
+
+    private class FakePendingRequestFlow(
+        @JvmField var value: Any? = null,
+    ) {
+        val setValueHistory = mutableListOf<Any?>()
+
+        @Suppress("unused")
+        fun setValue(newValue: Any?) {
+            value = newValue
+            setValueHistory += newValue
+        }
+    }
+
+    private class FakeFaceAuthRepository(
+        @JvmField val pendingAuthenticateRequest: FakePendingRequestFlow = FakePendingRequestFlow("pending"),
+    ) {
+        var cancelCalls: Int = 0
+
+        @Suppress("unused")
+        fun cancel() {
+            cancelCalls++
+        }
+    }
+
+    private class FakeFaceAuthInteractor(
+        @JvmField val repository: Any,
+    )
+
+    private class FakeKumWithFaceAuth(
+        @JvmField val mFaceAuthInteractor: Any,
+    )
+
+    private class FakeFaceUnlockManager(
+        var stayScreen: Boolean,
+    ) {
+        @Suppress("unused")
+        fun isFaceUnlockSuccessAndStayScreen(): Boolean = stayScreen
+    }
+
+    private class FakeKumInjectorStub(
+        var fingerprintUnlock: Boolean,
+    ) {
+        @Suppress("unused")
+        fun isFingerprintUnlock(): Boolean = fingerprintUnlock
+    }
+
+    private class FakeKeyguardViewController(
+        var bouncerShowing: Boolean,
+    ) {
+        @Suppress("unused")
+        fun primaryBouncerIsOrWillBeShowing(): Boolean = bouncerShowing
+    }
+
+    private class FakeBiometricUnlockController(
+        @JvmField val mKeyguardViewController: FakeKeyguardViewController,
+    )
+
+    @Test
+    fun `face auth is blocked in manual standby regardless of preventScreenOff and in chargingWakeStandby without blocking Full AOD`() {
+        val repo = FakeFaceAuthRepository()
+        val kumWithFace = FakeKumWithFaceAuth(FakeFaceAuthInteractor(repo))
+        NotificationMediaAodStandbySystemGuards.setHostInstancesForTest(
+            keyguardUpdateMonitor = kumWithFace,
+        )
+
+        val (controller, state, albumImage) = setupHarness(preventScreenOff = false)
+        assertFalse(NotificationMediaAodStandbySystemGuards.isStandbyFaceAuthBlocked())
+        assertFalse(NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleRequestFaceAuthenticate(repo))
+        assertSame(repo, NotificationMediaAodStandbySystemGuards.resolveFaceAuthRepository())
+
+        // 1. 手动亮屏 Standby（防息屏关闭）：仍必须激活人脸屏蔽，清空 pendingAuthenticateRequest 并调用 cancel()
+        assertTrue(albumImage.performClick())
+        layoutWindow()
+        assertTrue(state.manualLockScreenStandby)
+        assertFalse(NotificationMediaAodStandbySystemGuards.isManualStandbyFingerprintBlocked())
+        assertTrue(NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        assertTrue(NotificationMediaAodStandbySystemGuards.isStandbyFaceAuthBlocked())
+        assertTrue(NotificationMediaAodStandbySystemGuards.handleRequestFaceAuthenticate(repo))
+        assertNull("激活人脸屏蔽瞬间必须清空 pendingAuthenticateRequest", repo.pendingAuthenticateRequest.value)
+        assertEquals(listOf<Any?>(null), repo.pendingAuthenticateRequest.setValueHistory)
+        assertEquals("激活人脸屏蔽瞬间必须调用 repo.cancel()", 1, repo.cancelCalls)
+
+        // 打开防息屏开关后人脸屏蔽依然保持开启
+        prefs.edit().putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF, true).commit()
+        NotificationMediaAodLyricHooker.refresh()
+        assertTrue(NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        assertTrue(NotificationMediaAodStandbySystemGuards.isManualStandbyFingerprintBlocked())
+
+        // 2. 手动退出 Standby -> 立刻解除人脸屏蔽，恢复放行 requestAuthenticate
+        NotificationMediaAodLyricHooker.exitManualLockScreenStandby(controller, state)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(state.manualLockScreenStandby)
+        assertFalse(NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleRequestFaceAuthenticate(repo))
+
+        // 3. 再次进入手动 Standby -> 息屏移交普通 Full AOD：不置 appliedFaceAuthBlocked，确保按电源键/抬起亮屏不阻断人脸
+        shadowOf(Looper.getMainLooper()).idleFor(
+            Duration.ofMillis(StandbyAodPolicy.EXIT_MORPH_DURATION_MS + 100L),
+        )
+        repo.pendingAuthenticateRequest.value = "pending-2"
+        assertTrue(albumImage.performClick())
+        layoutWindow()
+        assertTrue(NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        assertEquals(2, repo.cancelCalls)
+
+        shadowOf(activity.getSystemService(PowerManager::class.java)).setIsInteractive(false)
+        NotificationMediaAodLyricHooker.onScreenOffForStandby()
+        state.fullAod = true
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        assertFalse("普通息屏 Full AOD 不得屏蔽人脸解锁", NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleRequestFaceAuthenticate(repo))
+
+        // 4. chargingWakeStandby 必须激活人脸屏蔽，并在退出 chargingWakeStandby 时恢复放行
+        shadowOf(activity.getSystemService(PowerManager::class.java)).setIsInteractive(true)
+        state.fullAod = false
+        repo.pendingAuthenticateRequest.value = "pending-3"
+        state.chargingWakeStandby = true
+        NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        assertTrue("chargingWakeStandby 必须屏蔽人脸解锁", NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        assertTrue(NotificationMediaAodStandbySystemGuards.handleRequestFaceAuthenticate(repo))
+        assertNull(repo.pendingAuthenticateRequest.value)
+        assertEquals(3, repo.cancelCalls)
+
+        NotificationMediaAodLyricHooker.exitChargingWakeStandbyToLockScreen(controller, state, "test_exit")
+        assertFalse(NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleRequestFaceAuthenticate(repo))
+
+        // 5. detach（removeStandbyOverlay）与热重载快照/恢复、releaseAll 清理
+        shadowOf(Looper.getMainLooper()).idleFor(
+            Duration.ofMillis(StandbyAodPolicy.EXIT_MORPH_DURATION_MS + 100L),
+        )
+        assertTrue(albumImage.performClick())
+        layoutWindow()
+        assertTrue(NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
+        assertFalse("removeStandbyOverlay/detach 后必须立刻恢复人脸放行", NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleRequestFaceAuthenticate(repo))
+
+        assertTrue(albumImage.performClick())
+        layoutWindow()
+        assertTrue(NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        val snapshot = NotificationMediaAodStandbySystemGuards.snapshotForReload()
+        NotificationMediaAodLyricHooker.releaseAll()
+        assertFalse(NotificationMediaAodStandbySystemGuards.isAppliedFaceAuthBlockedForTest)
+        assertFalse(NotificationMediaAodStandbySystemGuards.handleRequestFaceAuthenticate(null))
+        assertNull(NotificationMediaAodStandbySystemGuards.resolveFaceAuthRepository())
+
+        NotificationMediaAodStandbySystemGuards.restoreAfterReload(snapshot)
+        assertSame(repo, NotificationMediaAodStandbySystemGuards.resolveFaceAuthRepository())
+    }
+
+    @Test
+    fun `biometric startWakeAndUnlock mode 5 skips stay-screen face unlock without dismissing Standby and preserves real unlocks`() {
+        val faceUnlockMgr = FakeFaceUnlockManager(stayScreen = true)
+        val kumStub = FakeKumInjectorStub(fingerprintUnlock = false)
+        val keyguardViewController = FakeKeyguardViewController(bouncerShowing = false)
+        val bioController = FakeBiometricUnlockController(keyguardViewController)
+        NotificationMediaAodStandbySystemGuards.setFaceUnlockDecisionOverridesForTest(
+            faceUnlockManager = faceUnlockMgr,
+            kumInjectorStub = kumStub,
+        )
+
+        val (_, state, albumImage) = setupHarness(preventScreenOff = false)
+        assertTrue(albumImage.performClick())
+        layoutWindow()
+        val standby = state.standbyOverlay!!
+
+        // 1. 人脸解锁成功且系统停留在锁屏（非指纹、无密码页）：mode = 5 不得误撤 Standby
+        assertFalse(NotificationMediaAodLyricHooker.handleBiometricStartWakeAndUnlock(5, bioController))
+        assertSame(standby, state.standbyOverlay)
+        assertTrue(state.manualLockScreenStandby)
+
+        // 2. 密码页正在/将要显示时：mode = 5 正常触发直进撤除
+        keyguardViewController.bouncerShowing = true
+        assertTrue(NotificationMediaAodLyricHooker.handleBiometricStartWakeAndUnlock(5, bioController))
+        assertNull(state.standbyOverlay)
+        assertFalse(state.manualLockScreenStandby)
+
+        // 3. 指纹解锁（isFingerprintUnlock = true）时：即使 stayScreen = true，mode = 5 也必须正常触发直进撤除
+        NotificationMediaAodLyricHooker.releaseAll()
+        NotificationMediaAodStandbySystemGuards.setFaceUnlockDecisionOverridesForTest(faceUnlockMgr, kumStub)
+        val (_, state2, albumImage2) = setupHarness(preventScreenOff = false)
+        assertTrue(albumImage2.performClick())
+        layoutWindow()
+        keyguardViewController.bouncerShowing = false
+        kumStub.fingerprintUnlock = true
+        assertTrue(NotificationMediaAodLyricHooker.handleBiometricStartWakeAndUnlock(5, bioController))
+        assertNull(state2.standbyOverlay)
+
+        // 4. 人脸解锁直接进桌面（stayScreen = false）时：mode = 5 正常触发直进撤除
+        NotificationMediaAodLyricHooker.releaseAll()
+        NotificationMediaAodStandbySystemGuards.setFaceUnlockDecisionOverridesForTest(faceUnlockMgr, kumStub)
+        val (_, state3, albumImage3) = setupHarness(preventScreenOff = false)
+        assertTrue(albumImage3.performClick())
+        layoutWindow()
+        kumStub.fingerprintUnlock = false
+        faceUnlockMgr.stayScreen = false
+        assertTrue(NotificationMediaAodLyricHooker.handleBiometricStartWakeAndUnlock(5, bioController))
+        assertNull(state3.standbyOverlay)
+
+        // 5. mode = 1（息屏指纹直进）与无宿主探测能力回退：均正常触发直进撤除
+        NotificationMediaAodLyricHooker.releaseAll()
+        NotificationMediaAodStandbySystemGuards.setFaceUnlockDecisionOverridesForTest(faceUnlockMgr, kumStub)
+        faceUnlockMgr.stayScreen = true
+        val (_, state4, albumImage4) = setupHarness(preventScreenOff = false)
+        assertTrue(albumImage4.performClick())
+        layoutWindow()
+        assertTrue(NotificationMediaAodLyricHooker.handleBiometricStartWakeAndUnlock(1, bioController))
+        assertNull(state4.standbyOverlay)
+
+        NotificationMediaAodLyricHooker.releaseAll()
+        val (_, state5, albumImage5) = setupHarness(preventScreenOff = false)
+        assertTrue(albumImage5.performClick())
+        layoutWindow()
+        assertTrue(NotificationMediaAodLyricHooker.handleBiometricStartWakeAndUnlock(5, null))
+        assertNull(state5.standbyOverlay)
+    }
+
+    @Test
+    fun `battery snapshot arbitration prevents stale MiuiChargeController or stale sticky from overriding newer direction`() {
+        NotificationMediaAodLyricHooker.releaseAll()
+        // 1. 拔电写入后 mcc 未更新（仍为 4 秒前 status=3, plugged=0），更新的广播 plug-in 必须胜出
+        val mccStaleUnplug = FakeMiuiChargeController(
+            mBatteryStatus = FakeBatteryStatus(
+                level = 64,
+                status = BatteryManager.BATTERY_STATUS_DISCHARGING,
+                plugged = 0,
+                wireState = StandbyChargingPolicy.MIUI_WIRE_STATE_DISCONNECTED,
+            ),
+        )
+        NotificationMediaAodStandbySystemGuards.setHostInstancesForTest(miuiChargeController = mccStaleUnplug)
+        assertFalse(NotificationMediaAodStandbySystemGuards.isDeviceCurrentlyPlugged(activity))
+
+        NotificationMediaAodStandbySystemGuards.recordBroadcastBatterySnapshot(
+            levelPercent = 64,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = 0,
+            wireState = 0,
+        )
+        assertTrue(
+            "unchanged stale mcc 绝不能覆盖更新的广播插电快照",
+            NotificationMediaAodStandbySystemGuards.isDeviceCurrentlyPlugged(activity),
+        )
+        assertFalse(
+            "最新边沿为插电时，isLatestBatteryEdgeUnplug 必须返回 false",
+            NotificationMediaAodStandbySystemGuards.isLatestBatteryEdgeUnplug(),
+        )
+
+        // 2. 相反回调顺序：真实拔电时 checkBatteryStatus(unplug) 先于系统 sticky 更新，新拔电必须胜出
+        activity.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 64)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+            },
+        )
+        assertTrue(NotificationMediaAodStandbySystemGuards.isDeviceCurrentlyPlugged(activity))
+
+        val unplugStatus = FakeBatteryStatus(
+            level = 64,
+            status = BatteryManager.BATTERY_STATUS_DISCHARGING,
+            plugged = 0,
+            wireState = StandbyChargingPolicy.MIUI_WIRE_STATE_DISCONNECTED,
+        )
+        mccStaleUnplug.mBatteryStatus = unplugStatus
+        NotificationMediaAodStandbySystemGuards.handleCheckBatteryStatus(mccStaleUnplug, unplugStatus)
+        assertFalse(
+            "checkBatteryStatus 率先更新为拔电时，旧 sticky 广播不得盖过新拔电证据",
+            NotificationMediaAodStandbySystemGuards.isDeviceCurrentlyPlugged(activity),
+        )
+        assertTrue(
+            "最新边沿为刚发生的拔电时，isLatestBatteryEdgeUnplug 必须返回 true",
+            NotificationMediaAodStandbySystemGuards.isLatestBatteryEdgeUnplug(),
+        )
+
+        // 3. 快速同毫秒插->拔->再插：plugSeq 超过 unplugSeq 后不得判为拔电边沿
+        val t = NotificationMediaAodLyricHooker.monotonicUptimeMs()
+        NotificationMediaAodStandbySystemGuards.setWakeTestOverrides(
+            recentWakeReason = NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+            recentWakeReasonUptimeMs = t,
+            lastUnplugEdgeMs = t,
+            lastPlugInEdgeMs = t,
+            lastPluggedActive = true,
+        )
+        assertFalse(NotificationMediaAodStandbySystemGuards.isLatestBatteryEdgeUnplug(t))
     }
 }

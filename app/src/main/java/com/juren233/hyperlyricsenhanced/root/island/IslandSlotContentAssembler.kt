@@ -417,6 +417,15 @@ internal object IslandSlotContentAssembler {
         return true
     }
 
+    /**
+     * Applies content to a slot view.
+     *
+     * @param lineOverride Optional raw lyric line override (translation presentation and
+     * display transforms have not yet been applied).
+     * @param preparedLine Optional slot-ready line (already presented and split, or a synthetic
+     * slot payload such as adjacent translation / minimal interlude); never re-runs translation
+     * presentation.
+     */
     fun applySlotContent(
         view: View,
         prefs: SharedPreferences,
@@ -428,6 +437,7 @@ internal object IslandSlotContentAssembler {
         suppressAnimation: Boolean = false,
         mediaInfo: MediaMetadataHelper.MediaInfo = currentMediaInfo(view.context),
         separatedMorphCommit: Boolean = false,
+        preparedLine: IRichLyricLine? = null,
     ): Boolean {
         // Cancelling an older YoYo bind can synchronously request native layout. Its
         // reentrant refresh must not interrupt the pair that is being committed now.
@@ -482,7 +492,8 @@ internal object IslandSlotContentAssembler {
                 view = view,
                 prefs = prefs,
                 config = config,
-                lineOverride = lineOverride ?: buildSlotLyricLine(view, prefs, config, isLeft),
+                preparedLine = preparedLine,
+                rawLineOverride = lineOverride,
                 force = force,
                 playbackActive = playbackActive,
                 suppressAnimation = suppressAnimation
@@ -496,7 +507,12 @@ internal object IslandSlotContentAssembler {
                 (config.lyricAnimationEnabled || previewEnabled)
             ) {
                 applyPlaybackActive(view, playbackActive)
-                val wholeLine = displayLyricLine(prefs, processedRawLine(prefs, config))
+                val wholeLine = displayLyricLine(
+                    prefs,
+                    preparedLine
+                        ?: lineOverride?.let { applyTranslationPresentation(it, config) }
+                        ?: processedRawLine(prefs, config)
+                )
                 val key = LyricTransitionKey(
                     continuous = !independentSlots,
                     version = LyriconDataBridge.versionCounter.get(),
@@ -510,11 +526,21 @@ internal object IslandSlotContentAssembler {
                     view, !independentSlots, key,
                     if (previewEnabled) 220L else (300L * config.switchAnimRateFactor).toLong().coerceAtLeast(1L),
                     wholeLine,
-                    incoming = { slot, isLeft -> buildSlotLyricLine(slot, prefs, config, isLeft) },
+                    incoming = { slot, slotIsLeft ->
+                        preparedLine
+                            ?: lineOverride?.let { buildSlotLyricLineFromRaw(slot, prefs, config, slotIsLeft, it) }
+                            ?: buildSlotLyricLine(slot, prefs, config, slotIsLeft)
+                    },
                 ) { slot, incoming ->
-                    applySlotContent(slot, prefs, config, mode, incoming, force = true,
-                        playbackActive = playbackActive, suppressAnimation = true, mediaInfo = mediaInfo,
-                        separatedMorphCommit = true)
+                    applySlotContent(
+                        slot, prefs, config, mode,
+                        force = true,
+                        playbackActive = playbackActive,
+                        suppressAnimation = true,
+                        mediaInfo = mediaInfo,
+                        separatedMorphCommit = true,
+                        preparedLine = incoming,
+                    )
                 }
                 if (result != IslandShortLyricTransition.UpdateResult.NOT_HANDLED) return result.contentChanged
             } else {
@@ -530,11 +556,16 @@ internal object IslandSlotContentAssembler {
                 !isInterludeIndicatorLine(LyriconDataBridge.currentLyricLine)
             if (canTransitionRoles) {
                 applyPlaybackActive(view, playbackActive)
+                val resolvedWholeLine = preparedLine
+                    ?: lineOverride?.let { applyTranslationPresentation(it, config) }
+                val resolvedSlotLine = preparedLine ?: lineOverride?.let {
+                    buildSlotLyricLineFromRaw(view, prefs, config, isLeft = false, rawLine = it)
+                }
                 val key = LyricTransitionKey(
                     continuous = !independentSlots,
                     version = LyriconDataBridge.versionCounter.get(),
                     lineSignature = lineContentSignature(
-                        displayLyricLine(prefs, lineOverride ?: processedRawLine(prefs, config))
+                        displayLyricLine(prefs, resolvedWholeLine ?: processedRawLine(prefs, config))
                     ),
                     styleSignature = config.styleSignature,
                     title = mediaInfo.title,
@@ -546,12 +577,17 @@ internal object IslandSlotContentAssembler {
                 val gapBeforeMorph = IslandGaplessSeam.isActiveSlot(view)
                 val transitionResult = IslandShortLyricTransition.update(
                         view, !independentSlots, key, duration,
-                        lineOverride ?: buildSlotLyricLine(view, prefs, config, isLeft = false),
+                        resolvedSlotLine ?: buildSlotLyricLine(view, prefs, config, isLeft = false),
                         allowRightPreviewHandoff = config.nextLineOnRight,
                     ) { slot, forceBind ->
-                        applySlotContent(slot, prefs, config, mode, lineOverride,
-                            force = forceBind, playbackActive = playbackActive, suppressAnimation = true,
-                            mediaInfo = mediaInfo)
+                        applySlotContent(
+                            slot, prefs, config, mode,
+                            force = forceBind,
+                            playbackActive = playbackActive,
+                            suppressAnimation = true,
+                            mediaInfo = mediaInfo,
+                            preparedLine = resolvedSlotLine,
+                        )
                         val gapChanged = IslandGaplessSeam.isActiveSlot(slot) != gapBeforeMorph
                         if (slot.main.isRightSide && (config.dynamicWidthEnabled || gapChanged)) {
                             // Native relayout can reenter slot binding; leave the atomic commit first.
@@ -567,7 +603,16 @@ internal object IslandSlotContentAssembler {
         }
         configureView(view, prefs, config, effectiveMode, mediaInfo, force)
         return if (effectiveMode == 7) {
-            applyLyricContent(view, prefs, config, lineOverride, force, playbackActive, suppressAnimation)
+            applyLyricContent(
+                view = view,
+                prefs = prefs,
+                config = config,
+                preparedLine = preparedLine,
+                rawLineOverride = lineOverride,
+                force = force,
+                playbackActive = playbackActive,
+                suppressAnimation = suppressAnimation,
+            )
         } else {
             applyPlaybackActive(view, playbackActive)
             applyMetadataContent(view, prefs, config, effectiveMode, force, mediaInfo, suppressAnimation)
@@ -578,8 +623,9 @@ internal object IslandSlotContentAssembler {
         view: View,
         prefs: SharedPreferences,
         config: IslandSlotRuntimeConfig,
-        lineOverride: IRichLyricLine?,
-        playbackActive: Boolean = true
+        lineOverride: IRichLyricLine? = null,
+        playbackActive: Boolean = true,
+        preparedLine: IRichLyricLine? = null,
     ): Boolean {
         if (IslandContentUpdateCoordinator.deferContent(view)) return false
         // 「歌曲信息」状态下两个槽都由 applySlotContent 的专用分支决定内容，换句不得直写歌词。
@@ -590,7 +636,8 @@ internal object IslandSlotContentAssembler {
                 config = config,
                 mode = config.modeForTag(view.tag as? String ?: return false),
                 lineOverride = lineOverride,
-                playbackActive = playbackActive
+                playbackActive = playbackActive,
+                preparedLine = preparedLine,
             )
         }
         // Line-only updates must also enter/leave the temporary metadata slot and
@@ -602,7 +649,8 @@ internal object IslandSlotContentAssembler {
                 config = config,
                 mode = 7,
                 lineOverride = lineOverride,
-                playbackActive = playbackActive
+                playbackActive = playbackActive,
+                preparedLine = preparedLine,
             )
         }
         applyDynamicDisplayOptions(view, prefs, config)
@@ -610,7 +658,8 @@ internal object IslandSlotContentAssembler {
             view = view,
             prefs = prefs,
             config = config,
-            lineOverride = lineOverride,
+            preparedLine = preparedLine,
+            rawLineOverride = lineOverride,
             force = false,
             playbackActive = playbackActive,
             suppressAnimation = false
@@ -859,15 +908,46 @@ internal object IslandSlotContentAssembler {
         prefs: SharedPreferences,
         config: IslandSlotRuntimeConfig,
         isLeft: Boolean
+    ): IRichLyricLine? = finalizeSlotLyricLine(
+        view = view,
+        prefs = prefs,
+        config = config,
+        isLeft = isLeft,
+        presentedLine = processedRawLine(prefs, config, isLeft),
+        sourceLineForGapPolicy = LyriconDataBridge.currentLyricLine,
+    )
+
+    private fun buildSlotLyricLineFromRaw(
+        view: View,
+        prefs: SharedPreferences,
+        config: IslandSlotRuntimeConfig,
+        isLeft: Boolean,
+        rawLine: IRichLyricLine,
+    ): IRichLyricLine? = finalizeSlotLyricLine(
+        view = view,
+        prefs = prefs,
+        config = config,
+        isLeft = isLeft,
+        presentedLine = applyTranslationPresentation(rawLine, config),
+        sourceLineForGapPolicy = rawLine,
+    )
+
+    private fun finalizeSlotLyricLine(
+        view: View,
+        prefs: SharedPreferences,
+        config: IslandSlotRuntimeConfig,
+        isLeft: Boolean,
+        presentedLine: IRichLyricLine?,
+        sourceLineForGapPolicy: IRichLyricLine?,
     ): IRichLyricLine? {
-        val rawLine = displayLyricLine(prefs, processedRawLine(prefs, config, isLeft))
+        val rawLine = displayLyricLine(prefs, presentedLine)
         if (!config.isSeparatedMode || rawLine == null || rawLine.text.isNullOrEmpty()) {
             // 全岛歌词：左右两槽绑定同一整行，由 SpaceGate 主从视口裁出连续文本带。
             // 单侧歌词：按槽位原样绑定当前行。
             return rawLine
         }
         if (IslandFullIslandGapPolicy.usesIndependentSlots(
-                config.activeMode, LyriconDataBridge.currentLyricLine
+                config.activeMode, sourceLineForGapPolicy
             )) {
             // 前奏占位与间奏指示器沿用全岛的独立槽布局，不拆分正文或时间窗。
             // applySlotContent 将左槽替换为歌曲信息，右槽保留完整当前行。
@@ -1017,7 +1097,7 @@ internal object IslandSlotContentAssembler {
             view = view,
             prefs = prefs,
             config = config,
-            lineOverride = minimalInterludeLine(),
+            preparedLine = minimalInterludeLine(),
             force = true,
             playbackActive = playbackActive,
             suppressAnimation = false,
@@ -1074,10 +1154,10 @@ internal object IslandSlotContentAssembler {
     }
 
     /**
-     * Applies the Island's lyric presentation preferences to every refresh
-     * path. In particular, BaseIslandRenderer can provide a raw line through
-     * lineOverride after the initial slot build; leaving that path untouched
-     * makes swapped translation flash once and then revert to the original.
+     * Applies the Island's non-idempotent lyric presentation preferences (such as
+     * swapTranslation or translationOnly) to a raw line exactly once. Callers passing
+     * already-presented or synthetic slot lines must use `preparedLine` instead of
+     * `lineOverride` so presentation is never applied twice.
      */
     internal fun applyTranslationPresentation(
         line: IRichLyricLine,
@@ -1109,25 +1189,29 @@ internal object IslandSlotContentAssembler {
         view: View,
         prefs: SharedPreferences,
         config: IslandSlotRuntimeConfig,
-        lineOverride: IRichLyricLine?,
+        preparedLine: IRichLyricLine? = null,
+        rawLineOverride: IRichLyricLine? = null,
         force: Boolean,
         playbackActive: Boolean,
         suppressAnimation: Boolean
     ): Boolean {
         if (isNextSongPreviewContent(view)) return false
-        val sourceLine = lineOverride ?: buildSlotLyricLine(
+        val isLeft = view.tag == IslandProbeUtils.LEFT_TEST_VIEW_TAG
+        val sourceLine = preparedLine ?: rawLineOverride?.let { raw ->
+            buildSlotLyricLineFromRaw(
+                view = view,
+                prefs = prefs,
+                config = config,
+                isLeft = isLeft,
+                rawLine = raw,
+            )
+        } ?: buildSlotLyricLine(
             view = view,
             prefs = prefs,
             config = config,
-            isLeft = view.tag == IslandProbeUtils.LEFT_TEST_VIEW_TAG
+            isLeft = isLeft,
         )
-        val targetLine = displayLyricLine(
-            prefs,
-            sourceLine?.let { line ->
-                if (lineOverride != null) applyTranslationPresentation(line, config) else line
-            }
-        )
-        val isLeft = view.tag == IslandProbeUtils.LEFT_TEST_VIEW_TAG
+        val targetLine = displayLyricLine(prefs, sourceLine)
         // 全岛歌词下两槽画的是同一条文本带，居中/靠右必须两侧一致，
         // 统一采用左槽的位置偏好（带的原点是岛左缘），否则两个视口错位。
         val continuousSpaceGate = config.isFullIslandMode &&

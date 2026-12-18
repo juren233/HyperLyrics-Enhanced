@@ -205,8 +205,9 @@ internal object AodMediaLyricPolicy {
         interactive: Boolean = false,
         manualLockScreenStandby: Boolean = false,
         keyguardLocked: Boolean? = null,
+        chargingWakeStandby: Boolean = false,
     ): Boolean {
-        if (manualLockScreenStandby) {
+        if (manualLockScreenStandby || chargingWakeStandby) {
             return enabled && hasContent && packageMatches && keyguardLocked != false
         }
         return !interactive && shouldShow(

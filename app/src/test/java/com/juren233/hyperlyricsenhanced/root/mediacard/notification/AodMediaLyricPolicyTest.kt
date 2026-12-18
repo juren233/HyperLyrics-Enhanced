@@ -1225,7 +1225,7 @@ class AodMediaLyricPolicyTest {
                 keyguardLocked = true,
             )
         )
-        // 非手动模式保持原有约束不变。
+        // 非手动与非插电唤醒模式保持原有约束不变。
         assertFalse(
             AodMediaLyricPolicy.shouldShowStandby(
                 enabled = true,
@@ -1236,6 +1236,47 @@ class AodMediaLyricPolicyTest {
                 interactive = true,
                 manualLockScreenStandby = false,
                 keyguardLocked = true,
+                chargingWakeStandby = false,
+            )
+        )
+        // 息屏插电唤醒留守模式：亮屏交互态下仍允许保留 Standby，解锁/关开关/包不匹配立即放行退出。
+        assertTrue(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = false,
+                playing = false,
+                hasContent = true,
+                packageMatches = true,
+                interactive = true,
+                manualLockScreenStandby = false,
+                keyguardLocked = true,
+                chargingWakeStandby = true,
+            )
+        )
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = true,
+                fullAod = false,
+                playing = true,
+                hasContent = true,
+                packageMatches = true,
+                interactive = true,
+                manualLockScreenStandby = false,
+                keyguardLocked = false,
+                chargingWakeStandby = true,
+            )
+        )
+        assertFalse(
+            AodMediaLyricPolicy.shouldShowStandby(
+                enabled = false,
+                fullAod = false,
+                playing = true,
+                hasContent = true,
+                packageMatches = true,
+                interactive = true,
+                manualLockScreenStandby = false,
+                keyguardLocked = true,
+                chargingWakeStandby = true,
             )
         )
     }

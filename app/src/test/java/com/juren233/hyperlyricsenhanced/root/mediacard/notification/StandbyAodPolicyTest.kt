@@ -1011,10 +1011,11 @@ class StandbyAodPolicyTest {
         assertEquals(30f, expectedStartScreenCorner, 0.25f)
         val expectedEndCorner = 920f * StandbyAodPolicy.COVER_CORNER_FRACTION
         assertEquals(expectedEndCorner, requireNotNull(endState.coverCornerRadiusPx), 0.25f)
-        assertEquals(
-            (requireNotNull(startState.coverCornerRadiusPx) + expectedEndCorner) / 2f,
-            requireNotNull(midState.coverCornerRadiusPx),
-            0.25f,
+        val actualMidScreenCorner = requireNotNull(midState.coverCornerRadiusPx) * midState.coverTransform.scaleX
+        assertTrue(actualMidScreenCorner in 30f..expectedEndCorner)
+        // 在画布坐标系中保持饱满过渡：从 startLocalCorner 平滑递减到 8% 标准卡圆角
+        assertTrue(
+            requireNotNull(midState.coverCornerRadiusPx) >= expectedEndCorner - 0.5f,
         )
         // 无真实 albumRect 时直接使用目标圆角
         val syntheticOnly = StandbyAodPolicy.evaluateMorphState(
@@ -1355,5 +1356,321 @@ class StandbyAodPolicyTest {
             "锁屏已解除（isKeyguardLocked=false）必须屏蔽退场动画",
             StandbyAodPolicy.shouldAnimateStandbyExit(directUnlockActive = false, keyguardLocked = false),
         )
+    }
+
+    @Test
+    fun `dynamic cover morph aligns screen-space corners and inscribed outline bounds for square and circular lockscreen art`() {
+        val w = 1200
+        val h = 2670
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(w, h)
+        val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = geometry.canvasWidth.toFloat(),
+            canvasHeight = geometry.canvasHeight.toFloat(),
+            cutoutLeft = 140f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 0.75f,
+        )
+        // coverRectInCanvas 对应 3:4 核心区 (width = 0.86H = 1032, height = 1200)
+        val coverRectInCanvas = StandbyRect(
+            left = metrics.coverCoreLeftOffset,
+            top = 0f,
+            right = metrics.coverCoreLeftOffset + metrics.coverCoreWidth,
+            bottom = metrics.coverSide,
+        )
+        val squareAnchor = StandbyTransitionAnchor(
+            cardRect = StandbyRect(46f, 920f, 1154f, 1480f),
+            albumRect = StandbyRect(96f, 960f, 276f, 1140f), // 180x180 (1:1)
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 36f,
+        )
+
+        val p0Square = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = squareAnchor,
+            coverRectInCanvas = coverRectInCanvas,
+            fullHeightFraction = 1f,
+        )
+        val p0Bounds = StandbyAodPolicy.resolveDynamicCoverMorphOutlineBounds(
+            totalWidthPx = metrics.coverWidth,
+            totalHeightPx = metrics.coverSide,
+            coreLeftPx = metrics.coverCoreLeftOffset,
+            coreWidthPx = metrics.coverCoreWidth,
+            fullHeightFraction = 1f,
+            fadeFraction = p0Square.coverFadeFraction,
+            albumAspectRatio = 1f,
+        )!!
+        // p=0：3:4 核心区内 1:1 内接矩形应居中且边长等于 coreWidth (=1032)
+        assertEquals(metrics.coverCoreLeftOffset, p0Bounds.left, 0.5f)
+        assertEquals((metrics.coverSide - metrics.coverCoreWidth) / 2f, p0Bounds.top, 0.5f)
+        assertEquals(metrics.coverCoreWidth, p0Bounds.width, 0.5f)
+        assertEquals(metrics.coverCoreWidth, p0Bounds.height, 0.5f)
+        // 乘以 startScale 后在屏幕宽/高双轴均精准 1:1 匹配 180x180，圆角匹配 36px
+        assertEquals(180f, p0Bounds.width * p0Square.coverTransform.scaleX, 0.5f)
+        assertEquals(180f, p0Bounds.height * p0Square.coverTransform.scaleY, 0.5f)
+        assertEquals(36f, requireNotNull(p0Square.coverCornerRadiusPx) * p0Square.coverTransform.scaleX, 0.5f)
+
+        // p=1：全高稳态轮廓应完整覆盖 totalWidth x totalHeight 且圆角精确为 0f
+        val p1Square = StandbyAodPolicy.evaluateMorphState(
+            progress = 1f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = squareAnchor,
+            coverRectInCanvas = coverRectInCanvas,
+            fullHeightFraction = 1f,
+        )
+        val p1Bounds = StandbyAodPolicy.resolveDynamicCoverMorphOutlineBounds(
+            totalWidthPx = metrics.coverWidth,
+            totalHeightPx = metrics.coverSide,
+            coreLeftPx = metrics.coverCoreLeftOffset,
+            coreWidthPx = metrics.coverCoreWidth,
+            fullHeightFraction = 1f,
+            fadeFraction = p1Square.coverFadeFraction,
+            albumAspectRatio = 1f,
+        )!!
+        assertEquals(0f, p1Bounds.left, 0.5f)
+        assertEquals(0f, p1Bounds.top, 0.5f)
+        assertEquals(metrics.coverWidth, p1Bounds.width, 0.5f)
+        assertEquals(metrics.coverSide, p1Bounds.height, 0.5f)
+        assertEquals(0f, requireNotNull(p1Square.coverCornerRadiusPx), 0.1f)
+
+        // 圆形锁屏专辑封面（albumCorner = width / 2 = 90px）：p=0 处未截断且严格维持正圆比例
+        val circleAnchor = squareAnchor.copy(albumCornerRadiusPx = 90f)
+        val p0Circle = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = false,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = circleAnchor,
+            coverRectInCanvas = coverRectInCanvas,
+            fullHeightFraction = 1f,
+        )
+        assertEquals(90f, requireNotNull(p0Circle.coverCornerRadiusPx) * p0Circle.coverTransform.scaleX, 0.5f)
+    }
+
+    @Test
+    fun `dynamic cover decouples core expand and edge bleed and eliminates midflight sharp corners`() {
+        val w = 1200
+        val h = 2670
+        val geometry = StandbyAodPolicy.resolveCanvasGeometry(w, h)
+        val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = geometry.canvasWidth.toFloat(),
+            canvasHeight = geometry.canvasHeight.toFloat(),
+            cutoutLeft = 140f,
+            cutoutRight = 0f,
+            density = 3.25f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 0.75f,
+        )
+        val coverRect = StandbyRect(
+            metrics.coverCoreLeftOffset,
+            0f,
+            metrics.coverCoreLeftOffset + metrics.coverCoreWidth,
+            metrics.coverSide,
+        )
+        val anchor = StandbyTransitionAnchor(
+            cardRect = StandbyRect(46f, 920f, 1154f, 1502f),
+            albumRect = StandbyRect(96f, 1347f, 267f, 1518f), // 171x171
+            cardCornerRadiusPx = 84f,
+            albumCornerRadiusPx = 32.5f,
+        )
+
+        assertEquals(0.72f, StandbyAodPolicy.FULL_HEIGHT_BLEED_START_PROGRESS, 0.0001f)
+        assertTrue(
+            "核心区展开终点必须早于或等于边缘出血起点，防止出血期间上下露黑边",
+            StandbyAodPolicy.FULL_HEIGHT_CORE_EXPAND_END_PROGRESS <= StandbyAodPolicy.FULL_HEIGHT_BLEED_START_PROGRESS,
+        )
+        val checkpoints = listOf(0f, 0.25f, 0.50f, 0.60f, 0.72f, 0.85f, 0.95f, 1.0f)
+        for (p in checkpoints) {
+            val enterState = StandbyAodPolicy.evaluateMorphState(
+                progress = p,
+                entering = true,
+                containerWidth = w,
+                containerHeight = h,
+                density = 3.25f,
+                anchor = anchor,
+                coverRectInCanvas = coverRect,
+                fullHeightFraction = 1f,
+            )
+            val exitState = StandbyAodPolicy.evaluateMorphState(
+                progress = p,
+                entering = false,
+                containerWidth = w,
+                containerHeight = h,
+                density = 3.25f,
+                anchor = anchor,
+                coverRectInCanvas = coverRect,
+                fullHeightFraction = 1f,
+            )
+            if (p <= StandbyAodPolicy.FULL_HEIGHT_BLEED_START_PROGRESS + 0.0001f) {
+                assertEquals("p=$p 空中飞行段不得提前展开 AGSL 出血", 0f, enterState.coverFadeFraction, 0.0001f)
+            } else if (p < 1f) {
+                assertEquals(1f, enterState.coverCoreExpandFraction, 0.0001f)
+                assertTrue(enterState.coverFadeFraction > 0f && enterState.coverFadeFraction < 1f)
+            }
+            if (p < 0.999f) {
+                val corner = requireNotNull(enterState.coverCornerRadiusPx)
+                val (visW, visH) = StandbyAodPolicy.resolveDynamicCoverStaticVisibleSize(
+                    coreWidthPx = metrics.coverCoreWidth,
+                    totalHeightPx = metrics.coverSide,
+                    fullHeightFraction = 1f,
+                    coreExpandFraction = enterState.coverCoreExpandFraction,
+                    albumAspectRatio = 1f,
+                )
+                assertTrue(
+                    "p=$p 落位前圆角不得塌缩成尖角 (corner=$corner, side=${minOf(visW, visH)})",
+                    corner >= minOf(visW, visH) * StandbyAodPolicy.COVER_CORNER_FRACTION - 0.5f,
+                )
+            }
+            assertEquals(enterState.coverCornerRadiusPx ?: -1f, exitState.coverCornerRadiusPx ?: -1f, 0.01f)
+            assertEquals(enterState.coverFadeFraction, exitState.coverFadeFraction, 0.001f)
+            assertEquals(enterState.coverCoreExpandFraction, exitState.coverCoreExpandFraction, 0.001f)
+        }
+
+        // p=0 静态封面可见核心尺寸严格匹配 coreWidth x coreWidth 正方形（消除 1.163x 跳缩放）
+        val p0State = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3.25f,
+            anchor = anchor,
+            coverRectInCanvas = coverRect,
+            fullHeightFraction = 1f,
+        )
+        val (visW0, visH0) = StandbyAodPolicy.resolveDynamicCoverStaticVisibleSize(
+            coreWidthPx = metrics.coverCoreWidth,
+            totalHeightPx = metrics.coverSide,
+            fullHeightFraction = 1f,
+            coreExpandFraction = p0State.coverCoreExpandFraction,
+            albumAspectRatio = 1f,
+        )
+        assertEquals(metrics.coverCoreWidth, visW0, 0.5f)
+        assertEquals(metrics.coverCoreWidth, visH0, 0.5f)
+
+        val p1State = StandbyAodPolicy.evaluateMorphState(
+            progress = 1f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3.25f,
+            anchor = anchor,
+            coverRectInCanvas = coverRect,
+            fullHeightFraction = 1f,
+        )
+        val (visW1, visH1) = StandbyAodPolicy.resolveDynamicCoverStaticVisibleSize(
+            coreWidthPx = metrics.coverCoreWidth,
+            totalHeightPx = metrics.coverSide,
+            fullHeightFraction = 1f,
+            coreExpandFraction = p1State.coverCoreExpandFraction,
+            albumAspectRatio = 1f,
+        )
+        assertEquals(metrics.coverCoreWidth, visW1, 0.5f)
+        assertEquals(metrics.coverSide, visH1, 0.5f)
+        assertEquals(0f, requireNotNull(p1State.coverCornerRadiusPx), 0.01f)
+        assertEquals(1f, p1State.coverFadeFraction, 0.001f)
+    }
+
+    @Test
+    fun `dynamic cover 8 percent mirror sigma boost keeps static mode, gradients, and layout geometry untouched`() {
+        val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 2670f,
+            canvasHeight = 1200f,
+            cutoutLeft = 140f,
+            cutoutRight = 0f,
+            density = 3.25f,
+            fullHeightCover = true,
+            coverAspectRatio = 1f,
+        )
+        val coreLeft = metrics.coverCoreLeftOffset
+        val coreRight = coreLeft + metrics.coverCoreWidth
+        val totalW = metrics.coverWidth
+        val height = metrics.coverSide
+
+        // 1. 静态圆角布局与全屏位置尺寸、渐变起止区间保持不变
+        assertEquals(0.80f, StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.84f, StandbyAodPolicy.FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.08f, StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION, 0.0001f)
+
+        // 2. 采样对比：真实画面内保留基准 sigma，镜像区域向外 C² 递增加强至 1.08x
+        val leftBoundary = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = coreLeft,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = metrics.coverCoreWidth,
+            leftBlurWidthPx = metrics.leftBlurWidth,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        val leftMidMirror = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = coreLeft * 0.5f,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = metrics.coverCoreWidth,
+            leftBlurWidthPx = metrics.leftBlurWidth,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        val leftOuterMirror = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = 0f,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = metrics.coverCoreWidth,
+            leftBlurWidthPx = metrics.leftBlurWidth,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        assertTrue(leftOuterMirror.sigmaLeftPx > leftMidMirror.sigmaLeftPx && leftMidMirror.sigmaLeftPx > leftBoundary.sigmaLeftPx)
+        assertEquals(height * 0.030f * 1.08f, leftOuterMirror.sigmaLeftPx, 0.01f)
+
+        val coreCenter = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = coreLeft + metrics.coverCoreWidth * 0.5f,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = metrics.coverCoreWidth,
+            leftBlurWidthPx = metrics.leftBlurWidth,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        assertEquals(0f, coreCenter.totalSigmaPx, 0.0001f)
+        assertEquals(1f, coreCenter.alpha, 0.0001f)
+
+        val rightBoundary = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = coreRight,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = metrics.coverCoreWidth,
+            leftBlurWidthPx = metrics.leftBlurWidth,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        val rightMidMirror = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = (coreRight + totalW) * 0.5f,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = metrics.coverCoreWidth,
+            leftBlurWidthPx = metrics.leftBlurWidth,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        val rightOuterMirror = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = totalW,
+            totalWidthPx = totalW,
+            heightPx = height,
+            coreWidthPx = metrics.coverCoreWidth,
+            leftBlurWidthPx = metrics.leftBlurWidth,
+            fadeFraction = 1f,
+            coreLeftPx = coreLeft,
+        )
+        assertTrue(rightOuterMirror.sigmaRightPx > rightMidMirror.sigmaRightPx && rightMidMirror.sigmaRightPx > rightBoundary.sigmaRightPx)
+        assertEquals(height * 0.042f * 1.08f, rightOuterMirror.sigmaRightPx, 0.01f)
     }
 }

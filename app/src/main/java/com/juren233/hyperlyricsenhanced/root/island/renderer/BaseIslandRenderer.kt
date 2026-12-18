@@ -799,17 +799,11 @@ object BaseIslandRenderer : IslandRenderer {
         if (isSlotReservedByNextSongPreview(cv, tag)) return false
         if (mode != 7) return false
         val view = cv.findViewWithTag<View>(tag) ?: return false
-        val line = IslandSlotContentAssembler.buildSlotLyricLine(
-            view = view,
-            prefs = prefs,
-            config = config,
-            isLeft = tag == IslandProbeUtils.LEFT_TEST_VIEW_TAG
-        )
         return IslandSlotContentAssembler.applyLyricLineContent(
             view = view,
             prefs = prefs,
             config = config,
-            lineOverride = line,
+            lineOverride = null,
             playbackActive = playbackActive
         )
     }
@@ -841,22 +835,12 @@ object BaseIslandRenderer : IslandRenderer {
             isLeft = isLeft
         )
         val effectiveMode = if (adjacentTranslation != null) 7 else mode
-        val lineOverride = adjacentTranslation ?: if (effectiveMode == 7) {
-            IslandSlotContentAssembler.buildSlotLyricLine(
-                view = view,
-                prefs = prefs,
-                config = config,
-                isLeft = isLeft
-            )
-        } else {
-            null
-        }
         return IslandSlotContentAssembler.applySlotContent(
             view = view,
             prefs = prefs,
             config = config,
             mode = effectiveMode,
-            lineOverride = lineOverride,
+            preparedLine = adjacentTranslation,
             playbackActive = playbackActive,
             mediaInfo = mediaInfo
         )

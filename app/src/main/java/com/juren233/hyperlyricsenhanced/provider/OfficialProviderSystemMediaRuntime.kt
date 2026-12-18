@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 object OfficialProviderSystemMediaRuntime {
     private const val TAG = "OfficialProviderSystemMediaRuntime"
     private val activeRuntimes = ConcurrentHashMap<String, ActiveRuntime>()
+    private val loggedUnavailableReasons = ConcurrentHashMap.newKeySet<String>()
     private var cleanupFailure: RuntimeResourceCleanupException? = null
 
     fun installIfAvailable(
@@ -44,6 +45,7 @@ object OfficialProviderSystemMediaRuntime {
     fun releaseAll() {
         val previousRuntimes = activeRuntimes.values.toList()
         activeRuntimes.clear()
+        loggedUnavailableReasons.clear()
         val cleanup = RuntimeResourceCleanup()
         cleanup.attempt("previous SystemMedia cleanup") { cleanupFailure?.let { throw it } }
         previousRuntimes.forEach { runtime ->
@@ -63,12 +65,13 @@ object OfficialProviderSystemMediaRuntime {
         if (activeRuntimes.containsKey(definition.id)) return true
         return runCatching {
             val preferences = module.getRemotePreferences(UIConstants.PREF_NAME)
-            check(
-                preferences.getBoolean(
-                    OfficialProviderCatalog.enabledKey(definition.id),
-                    false,
-                ),
-            ) { "disabled" }
+            val enabled = preferences.getBoolean(
+                OfficialProviderCatalog.enabledKey(definition.id),
+                false,
+            )
+            if (!enabled) {
+                return logUnavailable(module, definition.id, targetPackage, "disabled")
+            }
             val installedVersion = preferences.getInt(
                 OfficialProviderCatalog.installedVersionKey(definition.id),
                 0,
@@ -153,6 +156,24 @@ object OfficialProviderSystemMediaRuntime {
                     "reason=${error.message}",
             ) }
         }.getOrDefault(false)
+    }
+
+    private fun logUnavailable(
+        module: XposedModule,
+        pluginId: String,
+        packageName: String,
+        reason: String,
+    ): Boolean {
+        if (loggedUnavailableReasons.add("$packageName:$reason")) {
+            runCatching {
+                module.persistentLog(
+                    Log.INFO,
+                    TAG,
+                    "SystemMedia Provider 未加载: id=$pluginId package=$packageName reason=$reason",
+                )
+            }
+        }
+        return false
     }
 
     private data class ActiveRuntime(

@@ -788,27 +788,55 @@ object MediaMetadataHelper {
     private val metadataDumpedTrack = HashMap<String, String>()
 
     /**
-     * 仅 debug：每首歌一次，列出元数据的全部键与文本/整数值，用于确认各播放器是否带平台歌曲 ID。
-     * 不含位图；文本截断，避免日志膨胀。
+     * 格式化调试元数据键输出：过滤可能出现的 `null` 键并容错读取字段，防止部分系统/播放器返回畸形键集导致排序崩掉。
      */
-    private fun MediaMetadata.dumpMetadataKeysOnce(packageName: String, snapshot: MetadataSnapshot) {
-        val trackKey = "${snapshot.mediaId}|${snapshot.title}|${snapshot.artist}"
-        synchronized(metadataDumpedTrack) {
-            if (metadataDumpedTrack[packageName] == trackKey) return
-            metadataDumpedTrack[packageName] = trackKey
-        }
-        val entries = keySet().sorted().joinToString("; ") { key ->
-            val text = runCatching { getString(key) }.getOrNull()
+    internal fun formatMetadataDumpEntries(
+        keys: Iterable<String?>?,
+        readString: (String) -> String?,
+        readLong: (String) -> Long?,
+    ): String {
+        val sortedKeys = runCatching {
+            keys?.asSequence()?.filterNotNull()?.sorted()?.toList().orEmpty()
+        }.getOrDefault(emptyList())
+        return sortedKeys.joinToString("; ") { key ->
+            val text = runCatching { readString(key) }.getOrNull()
             val value = when {
                 text != null -> "\"" + text.replace('\n', ' ').take(160) + "\""
-                else -> runCatching { getLong(key) }.getOrNull()?.takeIf { it != 0L }?.toString() ?: "<non-text>"
+                else -> runCatching { readLong(key) }.getOrNull()?.takeIf { it != 0L }?.toString() ?: "<non-text>"
             }
             "$key=$value"
         }
-        android.util.Log.w(
-            "MediaMetaDump",
-            "pkg=$packageName descriptionMediaId=${description.mediaId} keys=[$entries]",
-        )
+    }
+
+    internal fun dumpMetadataKeysForTest(metadata: MediaMetadata, packageName: String) {
+        runCatching {
+            metadata.dumpMetadataKeysOnce(packageName, metadata.snapshot())
+        }
+    }
+
+    /**
+     * 仅 debug：每首歌一次，列出元数据的全部键与文本/整数值，用于确认各播放器是否带平台歌曲 ID。
+     * 不含位图；文本截断，避免日志膨胀。整个过程完全兜底，诊断绝不可中断 `toMediaInfo()`。
+     */
+    private fun MediaMetadata.dumpMetadataKeysOnce(packageName: String, snapshot: MetadataSnapshot) {
+        runCatching {
+            val trackKey = "${snapshot.mediaId}|${snapshot.title}|${snapshot.artist}"
+            synchronized(metadataDumpedTrack) {
+                if (metadataDumpedTrack[packageName] == trackKey) return
+                metadataDumpedTrack[packageName] = trackKey
+            }
+            val keys = runCatching { keySet() }.getOrNull()
+            val entries = formatMetadataDumpEntries(
+                keys = keys,
+                readString = { getString(it) },
+                readLong = { getLong(it) },
+            )
+            val descriptionMediaId = runCatching { description.mediaId }.getOrNull()
+            android.util.Log.w(
+                "MediaMetaDump",
+                "pkg=$packageName descriptionMediaId=$descriptionMediaId keys=[$entries]",
+            )
+        }
     }
 
     private fun MediaMetadata.snapshot(): MetadataSnapshot {

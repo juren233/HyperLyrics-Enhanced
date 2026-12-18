@@ -6,11 +6,13 @@ import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Insets
+import android.graphics.Outline
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Icon
@@ -19,6 +21,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Looper
 import android.os.PowerManager
@@ -26,6 +29,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.view.Display
 import android.view.DisplayCutout
 import android.view.Gravity
 import android.view.MotionEvent
@@ -5243,7 +5247,11 @@ class NotificationMediaAodStandbyTest {
         assertTrue(standby.isHeroBlurAppliedForTest)
         assertTrue(standby.lastAppliedNotificationBlurPxForTest > 0f)
         assertSame(standby.root.landscapeCanvas, standby.flowBackground.parent)
-        assertSame(standby.root.landscapeCanvas, standby.contentUnderlayLayer.parent)
+        assertSame(standby.root.contentMorphFrame.landscapeCanvas, standby.contentUnderlayLayer.parent)
+        assertTrue(
+            standby.root.indexOfChild(standby.root.contentMorphFrame) > standby.root.indexOfChild(standby.root.heroCoverLayer),
+        )
+        assertTrue(standby.root.contentMorphFrame.ownRenderEffectAttachedForTest)
         assertEquals(1f, standby.root.morphFrame.scaleX, 0.001f)
         assertEquals(1f, standby.root.morphFrame.scaleY, 0.001f)
         assertEquals(1f, standby.flowBackground.scaleX, 0.001f)
@@ -5764,10 +5772,14 @@ class NotificationMediaAodStandbyTest {
             assertEquals(1f, standby.coverTextureView?.alpha ?: -1f, 0.001f)
             assertEquals(1f, standby.staticCoverAlphaForTest, 0.001f)
 
-            // Verify TextureView sits below staticCoverContainer in coverCard child Z-order
+            // Verify TextureView sits below staticCoverContainer in effectHost child Z-order, and coverCard owns no RenderEffect
             val cardGroup = standby.coverCard as android.view.ViewGroup
-            val texIndex = cardGroup.indexOfChild(standby.coverTextureView)
-            val staticIndex = cardGroup.indexOfChild(standby.staticCoverContainer)
+            val fadeLayout = standby.coverCard as StandbyCoverFadeFrameLayout
+            val effectHost = fadeLayout.effectHostForTest
+            assertEquals(0, cardGroup.indexOfChild(effectHost))
+            assertFalse(fadeLayout.ownRenderEffectAttachedForTest)
+            val texIndex = effectHost.indexOfChild(standby.coverTextureView)
+            val staticIndex = effectHost.indexOfChild(standby.staticCoverContainer)
             assertTrue("TextureView ($texIndex) 应位于 staticCoverContainer ($staticIndex) 下方", texIndex in 0 until staticIndex)
 
             // 切换为 3:4 竖屏动态封面：总宽度与右栏位置完全不变，仅核心画面区（staticCoverContainer & TextureView）收至 0.86H
@@ -6791,5 +6803,1012 @@ class NotificationMediaAodStandbyTest {
         NotificationMediaAodLyricHooker.onDirectUnlockDetected("biometric_mode_1")
         assertFalse(state.manualLockScreenStandby)
         assertNull(state.standbyOverlay)
+    }
+
+    @Test
+    fun `resolveLiveAlbumCornerRadiusPx reads rounded and circular native view outlines and dynamic morph updates pivotX and outline bounds`() {
+        val albumRect = StandbyRect(96f, 940f, 259f, 1103f) // 163x163
+        val imageView = ImageView(activity).apply {
+            measure(
+                View.MeasureSpec.makeMeasureSpec(163, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(163, View.MeasureSpec.EXACTLY),
+            )
+            layout(0, 0, 163, 163)
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, 42f)
+                }
+            }
+        }
+        assertEquals(
+            42f,
+            resolveLiveAlbumCornerRadiusPx(imageView, imageView, albumRect, activity),
+            0.25f,
+        )
+
+        // 圆形 Outline（setOval -> outline.radius < 0）返回半宽作为最大圆角
+        val circleView = ImageView(activity).apply {
+            measure(
+                View.MeasureSpec.makeMeasureSpec(163, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(163, View.MeasureSpec.EXACTLY),
+            )
+            layout(0, 0, 163, 163)
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+        }
+        assertEquals(
+            81.5f,
+            resolveLiveAlbumCornerRadiusPx(circleView, circleView, albumRect, activity),
+            0.5f,
+        )
+
+        // 若子视图 Outline.radius == 0f（直角矩形），必须跳过并回落父容器圆角或默认圆角
+        val zeroRectChild = ImageView(activity).apply {
+            measure(
+                View.MeasureSpec.makeMeasureSpec(163, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(163, View.MeasureSpec.EXACTLY),
+            )
+            layout(0, 0, 163, 163)
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRect(0, 0, view.width, view.height)
+                }
+            }
+        }
+        assertEquals(
+            42f,
+            resolveLiveAlbumCornerRadiusPx(imageView, zeroRectChild, albumRect, activity),
+            0.25f,
+        )
+
+        // View 层全高动态封面 OutlineProvider + pivotX 对齐验证
+        prefs.edit().apply {
+            putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
+                RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
+            )
+            commit()
+        }
+        val (_, state, pair) = setupManualStandbyHarness(playing = true)
+        pair.first.apply {
+            clipToOutline = true
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, 36f)
+                }
+            }
+        }
+        assertTrue(pair.first.performClick())
+        val standby = state.standbyOverlay!!
+        standby.hostContainer.measure(
+            View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY),
+        )
+        standby.hostContainer.layout(0, 0, 1200, 2670)
+
+        // 退场/入场中全高 coverCard 应开启 clipToOutline 并保持核心中心为 pivotX
+        val fadeCard = standby.coverCard as StandbyCoverFadeFrameLayout
+        val expectedPivotX = fadeCard.resolvedCoreLeftPx(fadeCard.width) +
+            fadeCard.resolvedCoreWidthPx(fadeCard.width) / 2f
+        assertTrue(fadeCard.width > 0)
+        assertEquals(expectedPivotX, fadeCard.pivotX, 1f)
+        assertTrue("全高动态封面入场 p=0 应开启 clipToOutline 同步缩略图圆角与比例", fadeCard.clipToOutline)
+
+        // p=0.85（出血已启动但尚未稳态）：parent 仍必须开启 clipToOutline 且 cornerRadiusPx > 0，RenderEffect 挂在 effectHost 上而非 coverCard 本身
+        standby.setCoverAspectRatioForTest(0.75f)
+        standby.applyMorphFrame(0.85f, entering = true)
+        assertTrue("全高动态封面 p=0.85 仍必须保持 clipToOutline 消除直角边", fadeCard.clipToOutline)
+        assertFalse("AGSL RenderEffect 必须挂在内部 effectHost 而非外层 coverCard", fadeCard.ownRenderEffectAttachedForTest)
+        assertTrue("p=0.85 effectHost 必须挂载渐进模糊 RenderEffect", fadeCard.isProgressiveRenderEffectAttachedForTest)
+        val providerMid = fadeCard.outlineProvider as StandbyCoverOutlineProvider
+        assertTrue("p=0.85 轮廓圆角不得提前归零", (providerMid.cornerRadiusPx ?: 0f) > 20f)
+        // 验证 Z-Order：contentMorphFrame（右侧歌名/歌词）严格位于 heroCoverLayer（渐进出血封面）之上
+        assertTrue(
+            "右侧歌名/歌词层必须在 heroCoverLayer 之上，杜绝被左侧渐进模糊染色发暗",
+            standby.root.indexOfChild(standby.root.contentMorphFrame) > standby.root.indexOfChild(standby.root.heroCoverLayer),
+        )
+        assertTrue(
+            "effectHost 尺寸必须填满父容器以承载全出血 RenderEffect",
+            fadeCard.effectHostForTest.width == fadeCard.width && fadeCard.effectHostForTest.height == fadeCard.height,
+        )
+
+        idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 100L)
+        assertFalse("全高动态封面稳态 p=1 应关闭硬裁切保护右缘渐隐", fadeCard.clipToOutline)
+        val provider = fadeCard.outlineProvider as StandbyCoverOutlineProvider
+        assertEquals(0f, requireNotNull(provider.cornerRadiusPx), 0.1f)
+    }
+
+    @Test
+    fun `charging overlay skips sticky broadcast shows on plug updates smoothly hands off with notification and unregisters receiver on exit and detach`() {
+        prefs.edit().putInt(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
+            RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+        ).commit()
+        val (_, state, pair) = setupManualStandbyHarness(playing = true)
+        assertTrue(pair.first.performClick())
+        val standby = state.standbyOverlay!!
+        standby.hostContainer.measure(
+            View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY),
+        )
+        standby.hostContainer.layout(0, 0, 1200, 2670)
+        idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 100L)
+
+        var uptime = 10_000L
+        standby.chargingMillisProviderForTest = { uptime }
+        assertTrue("进入 Standby 时应注册 ACTION_BATTERY_CHANGED 接收器", standby.isBatteryReceiverRegisteredForTest)
+
+        // 1. 首次未通过控制器触发（模拟注册粘性广播）仅初始化状态，不弹出充电层
+        activity.sendBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 60)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            },
+        )
+        idle(10L)
+        assertFalse(standby.isChargingActiveForTest)
+
+        // 2. 插入充电器（由广播送达）触发 StandBy 充电环与底层模糊压暗
+        uptime = 11_000L
+        activity.sendBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 65)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+            },
+        )
+        idle(20L)
+        assertTrue(standby.isChargingActiveForTest)
+        assertEquals(View.VISIBLE, standby.root.chargingLayer.visibility)
+        assertEquals(65, standby.currentChargingPayloadForTest?.levelPercent)
+        assertEquals(0.65f, standby.currentChargingFrameForTest.progress, 0.001f)
+
+        // 3. 电量涨到 66%：原地平滑刷新文案，不重播入场
+        uptime = 11_800L
+        activity.sendBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 66)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+            },
+        )
+        idle(250L)
+        assertEquals(66, standby.currentChargingPayloadForTest?.levelPercent)
+        assertEquals(
+            "66%",
+            standby.root.chargingLayer.chargingCanvas.percentTextView.text.toString(),
+        )
+        assertEquals(
+            "Charged",
+            standby.root.chargingLayer.chargingCanvas.labelTextView.text.toString(),
+        )
+        assertEquals(1, standby.root.chargingLayer.chargingCanvas.percentTextView.maxLines)
+        assertEquals(1, standby.root.chargingLayer.chargingCanvas.labelTextView.maxLines)
+        val chargingCanvas = standby.root.chargingLayer.chargingCanvas
+        val ringView = chargingCanvas.ringView
+        assertTrue(
+            "悬浮 MagSafe 充电环必须走硬件加速而非 LAYER_TYPE_SOFTWARE",
+            ringView.layerType != View.LAYER_TYPE_SOFTWARE,
+        )
+        val expectedChargingLayout = chargingCanvas.resolveLayoutMetrics(
+            chargingCanvas.width,
+            chargingCanvas.height,
+        )
+        assertEquals(
+            expectedChargingLayout.backdropDiameterPx,
+            ringView.backdropDiameterPxForTest,
+            0.5f,
+        )
+        assertTrue(
+            "淡白色圆形遮罩直径必须大于充电圆环外径",
+            ringView.backdropDiameterPxForTest > expectedChargingLayout.ringDiameterPx,
+        )
+        assertEquals(
+            chargingCanvas.width * 0.5f,
+            (ringView.left + ringView.right) * 0.5f,
+            1.5f,
+        )
+        assertEquals(
+            expectedChargingLayout.ringCenterY,
+            (ringView.top + ringView.bottom) * 0.5f,
+            1.5f,
+        )
+        assertEquals(StandbyChargingPolicy.COLOR_RING_BACKDROP_ARGB, ringView.backdropPaintForTest.color)
+        assertEquals("闪电禁止携带阴影", 0f, ringView.boltPaintForTest.shadowLayerRadius, 0.001f)
+        assertEquals("进度弧禁止携带阴影", 0f, ringView.progressPaintForTest.shadowLayerRadius, 0.001f)
+        assertEquals("淡白圆形遮罩禁止携带阴影", 0f, ringView.backdropPaintForTest.shadowLayerRadius, 0.001f)
+        assertFalse("充电糊底 RenderEffect 不应挂在外层 coverCard", (standby.coverCard as StandbyCoverFadeFrameLayout).ownRenderEffectAttachedForTest)
+        assertTrue("充电展示时 contentMorphFrame 应同步挂模糊 RenderEffect", standby.root.contentMorphFrame.ownRenderEffectAttachedForTest)
+
+        // 4. 通知与充电覆盖层互斥交接：切至通知时隐藏充电层，保持底板模糊连续；再切回无线充电时隐藏通知层
+        standby.showNotification(
+            payload = StandbyNotificationPayload(
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+                key = "k1",
+                packageName = "com.example.msg",
+                appName = "Msg",
+                primaryTitle = "Hi",
+                shortSubtitle = "New",
+                metaText = "Msg",
+                bodyText = "Body",
+                useCircularAvatar = false,
+                hasAppBadge = false,
+                supportsStageTwo = true,
+            ),
+            mainIcon = ColorDrawable(Color.GREEN),
+            badgeIcon = null,
+        )
+        assertFalse("展示通知时必须互斥关闭充电层避免双重黑底", standby.isChargingActiveForTest)
+        assertEquals(View.GONE, standby.root.chargingLayer.visibility)
+        assertTrue(standby.isNotificationActiveForTest)
+
+        uptime = 13_000L
+        standby.handleChargingEvent(
+            levelPercent = 67,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_WIRELESS,
+            wireState = StandbyChargingPolicy.MIUI_WIRE_STATE_WIRELESS,
+            fromControllerHook = true,
+        )
+        assertTrue(standby.isChargingActiveForTest)
+        assertFalse("展示充电层时必须互斥关闭通知层", standby.isNotificationActiveForTest)
+        assertEquals(View.GONE, standby.root.notificationLayer.visibility)
+
+        // 5. 拔电立即收起充电层
+        uptime = 13_500L
+        activity.sendBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 67)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            },
+        )
+        idle(20L)
+        assertFalse(standby.isChargingActiveForTest)
+        assertEquals(View.GONE, standby.root.chargingLayer.visibility)
+
+        // 6. animateExit 与 detach/releaseAll 必定注销广播接收器，不发生 Receiver 泄漏
+        standby.animateExit(onFinished = {})
+        assertFalse("退出 Standby 后必须注销电池广播接收器", standby.isBatteryReceiverRegisteredForTest)
+    }
+
+    @Test
+    fun `dynamic cover applies static crop matrix at p0 without jump zoom and keeps Standby on plug wake then sleeps back to Full AOD`() {
+        val powerManager = activity.getSystemService(PowerManager::class.java)!!
+        shadowOf(powerManager).setIsInteractive(false)
+        val keyguardManager = activity.getSystemService(KeyguardManager::class.java)!!
+        shadowOf(keyguardManager).setKeyguardLocked(true)
+
+        val (_, state, pair) = setupManualStandbyHarness(playing = true)
+        val pm = activity.getSystemService(PowerManager::class.java)!!
+
+        // 1. 验证静态封面 Matrix 在 3:4 全高动态封面进退场全链路行为（不中途重新 setImageBitmap）：
+        //    - p=0：使用 ScaleType.MATRIX 匹配核心正方形，消除退场回卡片的 1.163x 跳缩放；
+        //    - p=0.30：必须真实刷新绘制矩阵并触发 invalidate（回归 250244 原地改 imageMatrix 导致黑边卡死 bug）；
+        //    - p=0.60 & p=1.0：必须在边缘出血启动前切回原生 ScaleType.CENTER_CROP，杜绝变动态封面之前出现黑边；
+        //    - 退场回 p=0.30 -> p=0：真实回退至 1.0x 核心正方形。
+        val squareBitmap = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888)
+        prefs.edit().putInt(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
+            RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
+        ).commit()
+        shadowOf(pm).setIsInteractive(true)
+        val decorRoot = player.rootView
+        decorRoot.measure(
+            View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY),
+        )
+        decorRoot.layout(0, 0, 1200, 2670)
+        assertTrue(pair.first.performClick())
+        val morphStandby = state.standbyOverlay!!
+        morphStandby.setCoverAspectRatioForTest(0.75f)
+        morphStandby.hostContainer.measure(
+            View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY),
+        )
+        morphStandby.hostContainer.layout(0, 0, 1200, 2670)
+        morphStandby.coverImageView.setImageBitmap(squareBitmap)
+        val fadeCard = morphStandby.coverCard as StandbyCoverFadeFrameLayout
+        val coreW = fadeCard.resolvedCoreWidthPx(fadeCard.width).toFloat()
+        val viewH = fadeCard.height.toFloat()
+        assertTrue("3:4 动态封面核心宽应小于高度 (coreW=$coreW, viewH=$viewH)", coreW < viewH - 50f)
+
+        val drawMatrixField = ImageView::class.java.getDeclaredField("mDrawMatrix").apply { isAccessible = true }
+
+        morphStandby.applyMorphFrame(0f, entering = true)
+        assertEquals(ImageView.ScaleType.MATRIX, morphStandby.coverImageView.scaleType)
+        val matrixValuesP0 = FloatArray(9)
+        morphStandby.coverImageView.imageMatrix.getValues(matrixValuesP0)
+        val expectedScaleP0 = (minOf(coreW, viewH) + 2f).coerceAtMost(viewH) / 600f
+        assertEquals("p=0 静态图缩放应精准匹配核心正方形而非 view 高度（消除 1.163x 跳缩放）", expectedScaleP0, matrixValuesP0[android.graphics.Matrix.MSCALE_X], 0.02f)
+
+        // 中段推进 p=0.30：不得复用原 imageMatrix 原地修改，必须真实更新 mDrawMatrix 且触发脏标记
+        morphStandby.coverImageView.invalidate()
+        val prevScaleP0 = matrixValuesP0[android.graphics.Matrix.MSCALE_X]
+        morphStandby.applyMorphFrame(0.30f, entering = true)
+        assertEquals(ImageView.ScaleType.MATRIX, morphStandby.coverImageView.scaleType)
+        val matrixValuesP30 = FloatArray(9)
+        (drawMatrixField.get(morphStandby.coverImageView) as android.graphics.Matrix).getValues(matrixValuesP30)
+        assertTrue("p=0.30 mDrawMatrix 必须随进度放大 (p0=$prevScaleP0, p30=${matrixValuesP30[android.graphics.Matrix.MSCALE_X]})", matrixValuesP30[android.graphics.Matrix.MSCALE_X] > prevScaleP0 + 0.05f)
+
+        // p=0.60（早于 0.72 出血起点）及 p=1.0 稳态：必须切回原生 CENTER_CROP，确保满铺 viewH 零黑边
+        morphStandby.applyMorphFrame(0.60f, entering = true)
+        assertEquals("p=0.60 核心撑满时必须切回原生 CENTER_CROP", ImageView.ScaleType.CENTER_CROP, morphStandby.coverImageView.scaleType)
+        morphStandby.applyMorphFrame(1f, entering = true)
+        assertEquals("p=1.0 稳态（变动态封面之前）必须为原生 CENTER_CROP，杜绝黑边", ImageView.ScaleType.CENTER_CROP, morphStandby.coverImageView.scaleType)
+        val steadyDrawValues = FloatArray(9)
+        (drawMatrixField.get(morphStandby.coverImageView) as android.graphics.Matrix).getValues(steadyDrawValues)
+        assertEquals("p=1.0 稳态 mDrawMatrix 必须按全高满铺", maxOf(coreW / 600f, viewH / 600f), steadyDrawValues[android.graphics.Matrix.MSCALE_X], 0.02f)
+
+        // 退场回 p=0.30 -> p=0.0：必须真实切回 MATRIX 并平滑退回核心正方形，消除退场回到媒体通知卡片时的 1.163x 跳缩放
+        morphStandby.applyMorphFrame(0.30f, entering = false)
+        assertEquals(ImageView.ScaleType.MATRIX, morphStandby.coverImageView.scaleType)
+        morphStandby.applyMorphFrame(0f, entering = false)
+        assertEquals(ImageView.ScaleType.MATRIX, morphStandby.coverImageView.scaleType)
+        val exitValuesP0 = FloatArray(9)
+        (drawMatrixField.get(morphStandby.coverImageView) as android.graphics.Matrix).getValues(exitValuesP0)
+        assertEquals("退场 p=0 回到媒体通知卡片时必须精准收束到 1.0x 核心正方形", expectedScaleP0, exitValuesP0[android.graphics.Matrix.MSCALE_X], 0.02f)
+        NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
+        state.manualLockScreenStandby = false
+
+        // 2. 息屏 Full AOD Standby -> 插电唤醒(WAKE_REASON_PLUGGED_IN=3)：原地保留 Standby 播放充电后自动 goToSleep 回落 Full AOD
+        prefs.edit().putInt(
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER,
+            RootConstants.AOD_STANDBY_ANIMATED_COVER_ON,
+        ).commit()
+        shadowOf(pm).setIsInteractive(false)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+        idle(20L)
+        val aodStandby = state.standbyOverlay!!
+        assertTrue(state.fullAod)
+        assertFalse(state.chargingWakeStandby)
+
+        var sleepRequests = 0
+        NotificationMediaAodStandbySystemGuards.setWakeTestOverrides(
+            recentWakeReason = NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+            recentWakeReasonUptimeMs = NotificationMediaAodLyricHooker.monotonicUptimeMs(),
+            lastPlugInEdgeMs = NotificationMediaAodLyricHooker.monotonicUptimeMs(),
+            lastPluggedActive = true,
+            sleepRequester = {
+                sleepRequests++
+                shadowOf(pm).setIsInteractive(false)
+                true
+            },
+        )
+        var standbyClock = 20_000L
+        aodStandby.chargingMillisProviderForTest = { standbyClock }
+
+        // 模拟息屏插电引起 SYSTEM_UI 亮屏、隐藏头图、退出 fullAod 与主动刷新，同时发送真实电量广播快照
+        activity.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 55)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+            },
+        )
+        shadowOf(pm).setIsInteractive(true)
+        NotificationMediaAodLyricHooker.onWakeReasonObserved(NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN)
+        NotificationMediaAodLyricHooker.hideLockScreenOverlays()
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = false, fromDesktop = false)
+        NotificationMediaAodLyricHooker.handleMediaHeaderVisibilityChanged(pair.first, View.VISIBLE)
+        NotificationMediaAodLyricHooker.applyState(state.let { s ->
+            NotificationMediaAodLyricHooker.states.entries.first { it.value === s }.key
+        }, state)
+
+        assertTrue("息屏插电亮屏后必须留守 chargingWakeStandby", state.chargingWakeStandby)
+        assertSame(aodStandby, state.standbyOverlay)
+        assertFalse(aodStandby.isExiting)
+        assertTrue("插电唤醒留守期应自动补触发 MagSafe 充电动画", aodStandby.isChargingActiveForTest)
+
+        // 等待 MagSafe 动画自然播完 + 350ms 延迟 -> 自动请求 goToSleep 并进入 900ms 宽限回落 Full AOD
+        aodStandby.chargingMillisProviderForTest = { 20_000L + StandbyChargingTimeline().totalDurationMs + 50L }
+        idle(StandbyChargingTimeline().totalDurationMs + NotificationMediaAodLyricHooker.CHARGING_WAKE_POST_COMPLETE_SLEEP_DELAY_MS + 120L)
+        assertEquals("MagSafe 播完后应自动调用一次 goToSleep 回落息屏", 1, sleepRequests)
+        assertFalse(state.chargingWakeStandby)
+        assertTrue("回落息屏时应保留待交接宽限期无缝衔接 Full AOD", state.pendingFullAodGraceUntilMs > 0L)
+        assertSame(aodStandby, state.standbyOverlay)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+        assertSame("进入 Full AOD 后原地复用同一个 StandbyOverlay 零闪烁", aodStandby, state.standbyOverlay)
+
+        // 3. 主动按键唤醒（WAKE_REASON_POWER_BUTTON=1）立即退出 chargingWakeStandby 且不再触发自动息屏
+        shadowOf(pm).setIsInteractive(true)
+        NotificationMediaAodLyricHooker.onWakeReasonObserved(NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = false, fromDesktop = false)
+        assertTrue(state.chargingWakeStandby)
+        NotificationMediaAodLyricHooker.onUserExplicitWakeObserved(NotificationMediaAodStandbySystemGuards.WAKE_REASON_POWER_BUTTON)
+        assertFalse("主动电源键唤醒应立即退出 chargingWakeStandby", state.chargingWakeStandby)
+        idle(NotificationMediaAodLyricHooker.CHARGING_WAKE_HARD_TIMEOUT_MS + 100L)
+        assertEquals("主动唤醒退出后不得再误调用 goToSleep", 1, sleepRequests)
+
+        // 4. 若极端无播完回调，4500ms 硬超时兜底仍自动回落息屏
+        shadowOf(pm).setIsInteractive(false)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+        idle(20L)
+        shadowOf(pm).setIsInteractive(true)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = false, fromDesktop = false)
+        assertTrue(state.chargingWakeStandby)
+        state.standbyOverlay?.cancelCharging()
+        idle(NotificationMediaAodLyricHooker.CHARGING_WAKE_HARD_TIMEOUT_MS + 100L)
+        assertEquals("4500ms 硬超时兜底必须自动调用 goToSleep", 2, sleepRequests)
+
+        // 5. Full AOD 息屏拔电带来 WAKE_REASON_PLUGGED_IN=3：原地保留 Standby、不弹充电环，250ms 后自动 goToSleep 回落 Full AOD（不退回锁屏）
+        activity.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 55)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            },
+        )
+        val unplugBaseMs = NotificationMediaAodLyricHooker.monotonicUptimeMs()
+        NotificationMediaAodStandbySystemGuards.setWakeTestOverrides(
+            recentWakeReason = NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+            recentWakeReasonUptimeMs = unplugBaseMs,
+            lastUnplugEdgeMs = unplugBaseMs,
+            lastPluggedActive = false,
+            sleepRequester = {
+                sleepRequests++
+                shadowOf(pm).setIsInteractive(false)
+                true
+            },
+        )
+        shadowOf(pm).setIsInteractive(false)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+        idle(20L)
+        val unplugAodStandby = state.standbyOverlay!!
+        shadowOf(pm).setIsInteractive(true)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = false, fromDesktop = false)
+        assertTrue("息屏拔电亮屏应原地留守 chargingWakeStandby", state.chargingWakeStandby)
+        assertTrue("拔电回落应标记 chargingWakeForUnplug=true", state.chargingWakeForUnplug)
+        assertFalse("拔电亮屏不得播 MagSafe 充电动画", unplugAodStandby.isChargingActiveForTest)
+        assertSame(unplugAodStandby, state.standbyOverlay)
+        assertFalse(unplugAodStandby.isExiting)
+        idle(NotificationMediaAodLyricHooker.UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS + 100L)
+        assertEquals("拔电留守 250ms 后应自动 goToSleep 回落息屏", 3, sleepRequests)
+        assertFalse(state.chargingWakeStandby)
+        assertFalse(state.chargingWakeForUnplug)
+        assertTrue("拔电回落息屏应保留待交接宽限期无缝衔接 Full AOD", state.pendingFullAodGraceUntilMs > 0L)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+        assertSame("拔电回落 Full AOD 原地复用同一个 StandbyOverlay 零退场闪烁", unplugAodStandby, state.standbyOverlay)
+
+        // 6. 插电唤醒播放 MagSafe 充电动画途中拔掉充电线 -> 取消充电层并在 250ms 后自动息屏回落 Full AOD
+        activity.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 55)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+            },
+        )
+        val plugMidBaseMs = NotificationMediaAodLyricHooker.monotonicUptimeMs()
+        NotificationMediaAodStandbySystemGuards.setWakeTestOverrides(
+            recentWakeReason = NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+            recentWakeReasonUptimeMs = plugMidBaseMs,
+            lastPlugInEdgeMs = plugMidBaseMs,
+            lastPluggedActive = true,
+            sleepRequester = {
+                sleepRequests++
+                shadowOf(pm).setIsInteractive(false)
+                true
+            },
+        )
+        shadowOf(pm).setIsInteractive(true)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = false, fromDesktop = false)
+        assertTrue(state.chargingWakeStandby)
+        assertFalse(state.chargingWakeForUnplug)
+        assertTrue(unplugAodStandby.isChargingActiveForTest)
+        activity.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 55)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            },
+        )
+        NotificationMediaAodStandbySystemGuards.setWakeTestOverrides(
+            recentWakeReason = NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+            recentWakeReasonUptimeMs = plugMidBaseMs,
+            lastUnplugEdgeMs = NotificationMediaAodLyricHooker.monotonicUptimeMs(),
+            lastPluggedActive = false,
+            sleepRequester = {
+                sleepRequests++
+                shadowOf(pm).setIsInteractive(false)
+                true
+            },
+        )
+        NotificationMediaAodLyricHooker.dispatchStandbyChargingEvent(
+            levelPercent = 55,
+            status = BatteryManager.BATTERY_STATUS_DISCHARGING,
+            plugged = 0,
+            wireState = StandbyChargingPolicy.MIUI_WIRE_STATE_DISCONNECTED,
+            fromControllerHook = true,
+        )
+        assertFalse("充电动画途中拔电应立即收起充电动画", unplugAodStandby.isChargingActiveForTest)
+        assertTrue("充电动画途中拔电应原地留守并转入拔电自动息屏回落", state.chargingWakeStandby && state.chargingWakeForUnplug)
+        idle(NotificationMediaAodLyricHooker.UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS + 100L)
+        assertEquals("充电途中拔电 250ms 后应自动 goToSleep 回落 Full AOD", 4, sleepRequests)
+
+        // 7. 亮屏手动 Standby 下拔电不自动熄屏；且用户手动按键唤醒时立即退出不自动熄屏
+        state.chargingWakeStandby = false
+        state.chargingWakeForUnplug = false
+        state.manualLockScreenStandby = true
+        NotificationMediaAodLyricHooker.dispatchStandbyChargingEvent(
+            levelPercent = 55,
+            status = BatteryManager.BATTERY_STATUS_DISCHARGING,
+            plugged = 0,
+            wireState = StandbyChargingPolicy.MIUI_WIRE_STATE_DISCONNECTED,
+            fromControllerHook = true,
+        )
+        idle(NotificationMediaAodLyricHooker.UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS + 100L)
+        assertEquals("手动 Standby 拔电绝不自动息屏", 4, sleepRequests)
+    }
+
+    @Test
+    fun `charging overlay ignores duplicate same-level progress across ENTER to HOLD updates labels and smoothly bridges real level changes`() {
+        val (_, state, pair) = setupManualStandbyHarness(playing = true)
+        assertTrue(pair.first.performClick())
+        val standby = state.standbyOverlay!!
+        standby.hostContainer.measure(
+            View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY),
+        )
+        standby.hostContainer.layout(0, 0, 1200, 2670)
+        idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 100L)
+
+        var uptime = 10_000L
+        standby.chargingMillisProviderForTest = { uptime }
+        standby.localeOverrideForTest = java.util.Locale.US
+
+        // 1. 复现 80% 充电入场并在 1000ms（扫弧中段）收到广播与控制器重复 80% 回调
+        standby.handleChargingEvent(
+            levelPercent = 80,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 0,
+            fromControllerHook = true,
+        )
+        idle(1_000L)
+        assertFalse("首帧可见后不得继续挂起 OnPreDraw", standby.isChargingPendingFirstFrameForTest)
+        val progressAt1000 = standby.currentChargingFrameForTest.displayedProgress
+        assertTrue("1000ms 应处于 1300ms 扫弧中段 (actual=$progressAt1000)", progressAt1000 in 0.20f..0.75f)
+
+        // 1000ms 重复 80% 回调（广播 + 控制器）与超过 1500ms 防抖窗的控制器重复回调均不得重置或回退
+        standby.handleChargingEvent(
+            levelPercent = 80,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 0,
+            fromControllerHook = false,
+        )
+        standby.handleChargingEvent(
+            levelPercent = 80,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 0,
+            fromControllerHook = true,
+        )
+        assertEquals(progressAt1000, standby.currentChargingFrameForTest.displayedProgress, 0.001f)
+
+        // 跨越 1700ms (ENTER -> HOLD) 逐段采样：绝不回退、绝不突跳、绝不二次补跑
+        var prevProgress = progressAt1000
+        repeat(18) { step ->
+            idle(50L)
+            if (step == 10) {
+                // 在 1500ms+ 防抖窗外再次送达同电量 80% 控制器回调与文案语言切换，文案照常刷新但进度零重置
+                uptime += 1_600L
+                standby.localeOverrideForTest = java.util.Locale.SIMPLIFIED_CHINESE
+                standby.handleChargingEvent(
+                    levelPercent = 80,
+                    status = BatteryManager.BATTERY_STATUS_CHARGING,
+                    plugged = BatteryManager.BATTERY_PLUGGED_AC,
+                    wireState = 0,
+                    fromControllerHook = true,
+                )
+                assertEquals("已充电", standby.root.chargingLayer.chargingCanvas.labelTextView.text.toString())
+            }
+            val current = standby.currentChargingFrameForTest
+            assertTrue("进度必须单调不回退: prev=$prevProgress, cur=${current.displayedProgress}", current.displayedProgress >= prevProgress - 0.0001f)
+            assertEquals("同电量重复回调不得重播入场缩放", 1f, current.ringScale, 0.001f)
+            prevProgress = current.displayedProgress
+        }
+        assertEquals(StandbyChargingPhase.HOLD, standby.currentChargingFrameForTest.phase)
+        assertEquals(0.80f, standby.currentChargingFrameForTest.displayedProgress, 0.001f)
+
+        // 2. HOLD 期真实电量变化 80% -> 82%：从当前画面 0.80 平滑过渡至 0.82
+        standby.handleChargingEvent(
+            levelPercent = 82,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 0,
+            fromControllerHook = false,
+        )
+        assertEquals("82%", standby.root.chargingLayer.chargingCanvas.percentTextView.text.toString())
+        idle(240L)
+        val midTransition = standby.currentChargingFrameForTest.displayedProgress
+        assertTrue("HOLD 期真实涨电 240ms 应平滑走在 0.80..0.82 中间 ($midTransition)", midTransition > 0.801f && midTransition < 0.819f)
+        idle(300L)
+        assertEquals(0.82f, standby.currentChargingFrameForTest.displayedProgress, 0.001f)
+
+        // 等待自然播完收口，然后验证 ENTER 中段真实涨电（99% + FULL -> 100%）跨 ENTER -> HOLD 无回退
+        idle(StandbyChargingPolicy.EXIT_DURATION_MS + 1_200L)
+        assertFalse(standby.isChargingActiveForTest)
+
+        uptime += 2_000L
+        standby.handleChargingEvent(
+            levelPercent = 98,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 0,
+            fromControllerHook = true,
+        )
+        idle(1_550L)
+        val beforeFullChange = standby.currentChargingFrameForTest.displayedProgress
+        standby.handleChargingEvent(
+            levelPercent = 99,
+            status = BatteryManager.BATTERY_STATUS_FULL,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 0,
+            fromControllerHook = false,
+        )
+        assertEquals("100%", standby.root.chargingLayer.chargingCanvas.percentTextView.text.toString())
+        assertEquals("已充满", standby.root.chargingLayer.chargingCanvas.labelTextView.text.toString())
+        var prevFull = beforeFullChange
+        repeat(14) {
+            idle(50L)
+            val frame = standby.currentChargingFrameForTest
+            assertTrue("跨 ENTER->HOLD 真实涨电不得回退: prev=$prevFull, cur=${frame.displayedProgress}", frame.displayedProgress >= prevFull - 0.0001f)
+            prevFull = frame.displayedProgress
+        }
+        assertEquals(StandbyChargingPhase.HOLD, standby.currentChargingFrameForTest.phase)
+        assertEquals(1.0f, standby.currentChargingFrameForTest.displayedProgress, 0.001f)
+    }
+
+    @Test
+    fun `charging animation starts on actual visible OnPreDraw without advancing while invisible or leaking after cancel`() {
+        val (_, state, pair) = setupManualStandbyHarness(playing = true)
+        assertTrue(pair.first.performClick())
+        val standby = state.standbyOverlay!!
+        standby.hostContainer.measure(
+            View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY),
+        )
+        standby.hostContainer.layout(0, 0, 1200, 2670)
+        idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 100L)
+
+        // 1. 宿主不可见（root.isShown == false）时触发插电：不得吞掉 TRIGGER 边沿也不得启动动画
+        standby.root.visibility = View.INVISIBLE
+        standby.handleChargingEvent(
+            levelPercent = 70,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 0,
+            fromControllerHook = true,
+        )
+        assertFalse("root 不可见时不得激活充电动画", standby.isChargingActiveForTest)
+
+        // 2. 宿主恢复可见但屏幕仍处于 STATE_OFF（模拟息屏插电唤醒首帧尚未亮屏）：
+        //    挂起等待首帧 OnPreDraw，300ms 延迟内 0ms 消耗（停在 45% 起点且透明度 0）
+        standby.root.visibility = View.VISIBLE
+        val display = standby.root.display
+        assertNotNull(display)
+        shadowOf(display!!).setState(Display.STATE_OFF)
+        standby.handleChargingEvent(
+            levelPercent = 70,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 0,
+            fromControllerHook = true,
+        )
+        assertTrue("此前不可见触发未吞边沿，恢复可见后应成功挂载充电覆盖层", standby.isChargingActiveForTest)
+        assertTrue("屏幕尚未可见时必须等待首帧 OnPreDraw", standby.isChargingPendingFirstFrameForTest)
+        assertEquals(0.45f, standby.currentChargingFrameForTest.ringScale, 0.001f)
+        assertEquals(0f, standby.currentChargingFrameForTest.ringAlpha, 0.001f)
+
+        idle(300L)
+        assertTrue("不可见延迟 300ms 期间仍不得消耗动画时长", standby.isChargingPendingFirstFrameForTest)
+        assertEquals(0.45f, standby.currentChargingFrameForTest.ringScale, 0.001f)
+        assertEquals(0f, standby.currentChargingFrameForTest.ringAlpha, 0.001f)
+        assertEquals(0f, standby.currentChargingFrameForTest.displayedProgress, 0.001f)
+
+        // 3. 等待首帧期间拔电取消：必须彻底清除挂起监听与视图，之后亮屏重绘也不得残留起播
+        standby.handleChargingEvent(
+            levelPercent = 70,
+            status = BatteryManager.BATTERY_STATUS_DISCHARGING,
+            plugged = 0,
+            wireState = StandbyChargingPolicy.MIUI_WIRE_STATE_DISCONNECTED,
+            fromControllerHook = false,
+        )
+        assertFalse(standby.isChargingPendingFirstFrameForTest)
+        assertFalse(standby.isChargingActiveForTest)
+        assertEquals(View.GONE, standby.root.chargingLayer.visibility)
+
+        shadowOf(display).setState(Display.STATE_ON)
+        standby.root.chargingLayer.invalidate()
+        standby.root.chargingLayer.viewTreeObserver.dispatchOnPreDraw()
+        idle(300L)
+        assertFalse("取消后即使亮屏重绘也不得幽灵起播", standby.isChargingActiveForTest)
+        assertEquals(View.GONE, standby.root.chargingLayer.visibility)
+
+        // 4. 再度在 STATE_OFF 触发充电后亮屏 STATE_ON 触发可见首帧：完整从 0ms 起播
+        shadowOf(display).setState(Display.STATE_OFF)
+        standby.handleChargingEvent(
+            levelPercent = 75,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 0,
+            fromControllerHook = true,
+        )
+        assertTrue(standby.isChargingPendingFirstFrameForTest)
+        idle(200L)
+        assertEquals(0.45f, standby.currentChargingFrameForTest.ringScale, 0.001f)
+
+        shadowOf(display).setState(Display.STATE_ON)
+        standby.root.chargingLayer.invalidate()
+        idle(16L)
+        standby.root.chargingLayer.viewTreeObserver.dispatchOnPreDraw()
+        assertFalse("屏幕可见首帧后正式起播", standby.isChargingPendingFirstFrameForTest)
+
+        idle(128L)
+        val startedFrame = standby.currentChargingFrameForTest
+        assertTrue("起播后圆环可见并正在放大 (alpha=${startedFrame.ringAlpha})", startedFrame.ringAlpha > 0.85f)
+        assertTrue("起播后圆环处于放大段 (scale=${startedFrame.ringScale})", startedFrame.ringScale in 0.55f..0.90f)
+        idle(StandbyChargingPolicy.TOTAL_DURATION_MS + 100L)
+        assertFalse(standby.isChargingActiveForTest)
+    }
+
+    private class FakeReplugBatteryStatus(
+        @JvmField var level: Int,
+        @JvmField var status: Int,
+        @JvmField var plugged: Int,
+        @JvmField var wireState: Int,
+    )
+
+    private class FakeReplugChargeController(
+        @JvmField var mBatteryStatus: FakeReplugBatteryStatus,
+    )
+
+    @Test
+    fun `replugging after Full AOD unplug does not let stale MiuiChargeController or wake reason 3 cancel charging animation into unplug sleep`() {
+        val pm = activity.getSystemService(PowerManager::class.java)!!
+        val km = activity.getSystemService(KeyguardManager::class.java)!!
+        shadowOf(pm).setIsInteractive(false)
+        shadowOf(km).setKeyguardLocked(true)
+
+        val (_, state, _) = setupManualStandbyHarness(playing = true, interactive = false)
+        var sleepRequests = 0
+        val staleMcc = FakeReplugChargeController(
+            mBatteryStatus = FakeReplugBatteryStatus(
+                level = 64,
+                status = BatteryManager.BATTERY_STATUS_CHARGING,
+                plugged = BatteryManager.BATTERY_PLUGGED_AC,
+                wireState = 11,
+            ),
+        )
+        NotificationMediaAodStandbySystemGuards.setHostInstancesForTest(miuiChargeController = staleMcc)
+        NotificationMediaAodStandbySystemGuards.setWakeTestOverrides(
+            sleepRequester = {
+                sleepRequests++
+                shadowOf(pm).setIsInteractive(false)
+                true
+            },
+        )
+
+        // 0. 处于 Full AOD Standby 中
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+        idle(20L)
+        val standby = state.standbyOverlay!!
+        var clockMs = 47_000L
+        standby.chargingMillisProviderForTest = { clockMs }
+
+        // 1. 47.057 拔电 -> checkBatteryStatus 更新为 status=3, plugged=0, wireState=-1 并产生拔电唤醒 reason=3
+        val unplugStatus = FakeReplugBatteryStatus(
+            level = 64,
+            status = BatteryManager.BATTERY_STATUS_DISCHARGING,
+            plugged = 0,
+            wireState = StandbyChargingPolicy.MIUI_WIRE_STATE_DISCONNECTED,
+        )
+        staleMcc.mBatteryStatus = unplugStatus
+        NotificationMediaAodStandbySystemGuards.handleCheckBatteryStatus(staleMcc, unplugStatus)
+        activity.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 64)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            },
+        )
+        idle(17L)
+        clockMs += 17L
+        shadowOf(pm).setIsInteractive(true)
+        NotificationMediaAodStandbySystemGuards.handleKeyguardLifecycleMessage(
+            handlerInstance = null,
+            what = NotificationMediaAodStandbySystemGuards.MSG_STARTED_WAKING_UP,
+            arg1 = NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+        )
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = false, fromDesktop = false)
+        assertTrue(state.chargingWakeForUnplug)
+
+        idle(NotificationMediaAodLyricHooker.UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS + 60L)
+        clockMs += NotificationMediaAodLyricHooker.UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS + 60L
+        assertEquals(1, sleepRequests)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+        idle(20L)
+        assertFalse(state.chargingWakeStandby)
+
+        // 2. 4.2 秒后重新插线（复现 250250-events.log 51.010 -> 51.365 时序）：
+        //    先到 ACTION_BATTERY_CHANGED(status=2, plug=0)，再亮屏与 plug=1 广播；
+        //    此时 MiuiChargeController.mBatteryStatus 尚未更新（仍为 4.2 秒前的 unplugStatus）！
+        idle(4_000L)
+        clockMs += 4_000L
+        activity.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 64)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            },
+        )
+        idle(20L)
+        clockMs += 20L
+        assertTrue("再插首条 status=2 广播应启动 Standby 充电动画", standby.isChargingActiveForTest)
+
+        idle(150L)
+        clockMs += 150L
+        shadowOf(pm).setIsInteractive(true)
+        activity.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 64)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+            },
+        )
+        NotificationMediaAodStandbySystemGuards.handleKeyguardLifecycleMessage(
+            handlerInstance = null,
+            what = NotificationMediaAodStandbySystemGuards.MSG_STARTED_WAKING_UP,
+            arg1 = NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+        )
+        idle(20L)
+        clockMs += 20L
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = false, fromDesktop = false)
+
+        // 核心断言：绝不能误判成 chargingWakeForUnplug 或在 230ms 取消充电动画，也不能在 250ms 提前睡回 AOD
+        assertFalse(
+            "再插电存在更新的插电证据时，绝不能用 4.2s 前拔电快照进入 chargingWakeForUnplug",
+            state.chargingWakeForUnplug,
+        )
+        assertTrue("再插电唤醒必须停留在插电留守 Standby 态", state.chargingWakeStandby)
+        assertTrue("再插电充电动画必须继续播放而不能一闪而过被取消", standby.isChargingActiveForTest)
+
+        idle(350L)
+        clockMs += 350L
+        assertEquals("再插电未播完前不得被旧拔电睡眠任务误杀 goToSleep", 1, sleepRequests)
+        assertTrue("350ms 后充电动画仍应持续播放", standby.isChargingActiveForTest)
+
+        // 3. 随后迟到的 checkBatteryStatus(status=2, plugged=1, wireState=11) 到来，继续平滑播完再回落息屏
+        val latePlugStatus = FakeReplugBatteryStatus(
+            level = 64,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 11,
+        )
+        staleMcc.mBatteryStatus = latePlugStatus
+        NotificationMediaAodStandbySystemGuards.handleCheckBatteryStatus(staleMcc, latePlugStatus)
+        assertTrue(standby.isChargingActiveForTest)
+        assertFalse(state.chargingWakeForUnplug)
+    }
+
+    @Test
+    fun `rapid unplug then replug cancels stale unplug sleep task, supports reversed unplug callbacks, and stops mid-animation unplug cleanly`() {
+        val pm = activity.getSystemService(PowerManager::class.java)!!
+        val km = activity.getSystemService(KeyguardManager::class.java)!!
+        shadowOf(km).setKeyguardLocked(true)
+
+        val (_, state, _) = setupManualStandbyHarness(playing = true, interactive = false)
+        var sleepRequests = 0
+        val mcc = FakeReplugChargeController(
+            mBatteryStatus = FakeReplugBatteryStatus(
+                level = 72,
+                status = BatteryManager.BATTERY_STATUS_CHARGING,
+                plugged = BatteryManager.BATTERY_PLUGGED_AC,
+                wireState = 11,
+            ),
+        )
+        NotificationMediaAodStandbySystemGuards.setHostInstancesForTest(miuiChargeController = mcc)
+        NotificationMediaAodStandbySystemGuards.setWakeTestOverrides(
+            sleepRequester = {
+                sleepRequests++
+                shadowOf(pm).setIsInteractive(false)
+                true
+            },
+        )
+
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = false)
+        idle(20L)
+        val standby = state.standbyOverlay!!
+        var clockMs = 60_000L
+        standby.chargingMillisProviderForTest = { clockMs }
+
+        // 1. 拔电进入 chargingWakeForUnplug（挂上 250ms 自动睡眠任务）
+        val unplugStatus = FakeReplugBatteryStatus(
+            level = 72,
+            status = BatteryManager.BATTERY_STATUS_DISCHARGING,
+            plugged = 0,
+            wireState = StandbyChargingPolicy.MIUI_WIRE_STATE_DISCONNECTED,
+        )
+        mcc.mBatteryStatus = unplugStatus
+        NotificationMediaAodStandbySystemGuards.handleCheckBatteryStatus(mcc, unplugStatus)
+        activity.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 72)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_DISCHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, 0)
+            },
+        )
+        shadowOf(pm).setIsInteractive(true)
+        NotificationMediaAodStandbySystemGuards.handleKeyguardLifecycleMessage(
+            handlerInstance = null,
+            what = NotificationMediaAodStandbySystemGuards.MSG_STARTED_WAKING_UP,
+            arg1 = NotificationMediaAodStandbySystemGuards.WAKE_REASON_PLUGGED_IN,
+        )
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = false, fromDesktop = false)
+        assertTrue(state.chargingWakeStandby && state.chargingWakeForUnplug)
+
+        // 2. 100ms 后在 250ms 睡眠任务尚未触发前立即重插（逆向恢复 plug-in，再伴随同电量重复回调）
+        idle(100L)
+        clockMs += 100L
+        val replugStatus = FakeReplugBatteryStatus(
+            level = 72,
+            status = BatteryManager.BATTERY_STATUS_CHARGING,
+            plugged = BatteryManager.BATTERY_PLUGGED_AC,
+            wireState = 11,
+        )
+        mcc.mBatteryStatus = replugStatus
+        NotificationMediaAodStandbySystemGuards.handleCheckBatteryStatus(mcc, replugStatus)
+        NotificationMediaAodStandbySystemGuards.handleShowChargeAnimation(mcc)
+        assertFalse("重插后必须撤销 chargingWakeForUnplug 并取消旧睡眠任务", state.chargingWakeForUnplug)
+        assertTrue("重插后必须保持在插电 chargingWakeStandby", state.chargingWakeStandby)
+        assertTrue("重插后应正常启动 MagSafe 充电动画", standby.isChargingActiveForTest)
+
+        // 跨过原本 250ms 拔电睡眠死线，旧任务绝不能误杀重插；重复同电量回调不重播
+        idle(220L)
+        clockMs += 220L
+        assertEquals("旧拔电睡眠任务不得误杀重插", 0, sleepRequests)
+        assertTrue(standby.isChargingActiveForTest)
+        val midProgress = standby.currentChargingFrameForTest.displayedProgress
+        NotificationMediaAodStandbySystemGuards.handleCheckBatteryStatus(mcc, replugStatus)
+        assertEquals(midProgress, standby.currentChargingFrameForTest.displayedProgress, 0.05f)
+
+        // 3. 相反回调顺序下的真实中途拔线：system sticky 广播仍滞留为充电中时，checkBatteryStatus(unplug) 率先到达，仍应取消充电并 250ms 留守回落
+        activity.sendStickyBroadcast(
+            Intent(Intent.ACTION_BATTERY_CHANGED).apply {
+                putExtra(BatteryManager.EXTRA_LEVEL, 72)
+                putExtra(BatteryManager.EXTRA_SCALE, 100)
+                putExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_CHARGING)
+                putExtra(BatteryManager.EXTRA_PLUGGED, BatteryManager.BATTERY_PLUGGED_AC)
+            },
+        )
+        idle(10L)
+        clockMs += 10L
+        mcc.mBatteryStatus = unplugStatus
+        NotificationMediaAodStandbySystemGuards.handleCheckBatteryStatus(mcc, unplugStatus)
+        assertFalse("动画途中真实拔线必须立即取消充电动画", standby.isChargingActiveForTest)
+        assertTrue("真实拔线仍需进入 chargingWakeForUnplug 留守回落", state.chargingWakeForUnplug)
+        idle(NotificationMediaAodLyricHooker.UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS + 60L)
+        clockMs += NotificationMediaAodLyricHooker.UNPLUG_WAKE_RETURN_SLEEP_DELAY_MS + 60L
+        assertEquals("动画途中真实拔线应在 250ms 后自动息屏回落", 1, sleepRequests)
     }
 }

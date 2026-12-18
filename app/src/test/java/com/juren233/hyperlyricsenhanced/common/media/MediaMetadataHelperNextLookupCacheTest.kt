@@ -256,4 +256,62 @@ class MediaMetadataHelperNextLookupCacheTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun dumpMetadataKeysHandlesNullKeysAndThrowingReadersWithoutInterruptingGetMediaInfo() {
+        val throwingIterable = Iterable<String?> {
+            throw IllegalStateException("corrupted keySet")
+        }
+        assertEquals(
+            "",
+            MediaMetadataHelper.formatMetadataDumpEntries(
+                keys = throwingIterable,
+                readString = { null },
+                readLong = { null },
+            ),
+        )
+
+        val formatted = MediaMetadataHelper.formatMetadataDumpEntries(
+            keys = listOf("zeta.num", null, "alpha.text", "broken.key", "zero.num"),
+            readString = { key ->
+                when (key) {
+                    "alpha.text" -> "Line1\nLine2"
+                    "broken.key" -> throw IllegalArgumentException("bad string")
+                    else -> null
+                }
+            },
+            readLong = { key ->
+                when (key) {
+                    "zeta.num" -> 42L
+                    "zero.num" -> 0L
+                    "broken.key" -> throw IllegalArgumentException("bad long")
+                    else -> null
+                }
+            },
+        )
+        assertEquals(
+            "alpha.text=\"Line1 Line2\"; broken.key=<non-text>; zero.num=<non-text>; zeta.num=42",
+            formatted,
+        )
+
+        val metadata = MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_MEDIA_ID, "qq-null-key-id")
+            .putString(MediaMetadata.METADATA_KEY_TITLE, "QQ Null Key Song")
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, "QQ Artist")
+            .build()
+        val bundleField = MediaMetadata::class.java.getDeclaredField("mBundle").apply { isAccessible = true }
+        val bundle = bundleField.get(metadata) as android.os.Bundle
+        val mapField = android.os.BaseBundle::class.java.getDeclaredField("mMap").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val backingMap = mapField.get(bundle) as MutableMap<String?, Any?>
+        backingMap[null] = "malformed-null-key"
+
+        mediaSession.setMetadata(metadata)
+        shadowOf(mediaSession.controller).setMetadata(metadata)
+        MediaMetadataHelper.clearMediaInfoCache()
+
+        val result = MediaMetadataHelper.getMediaInfo(context, playerPkg)
+        assertEquals("QQ Null Key Song", result.title)
+        assertEquals("QQ Artist", result.artist)
+    }
 }

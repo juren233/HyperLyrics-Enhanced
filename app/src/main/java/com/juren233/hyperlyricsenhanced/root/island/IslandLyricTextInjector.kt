@@ -749,7 +749,7 @@ internal object IslandLyricTextInjector {
             prefs,
             config,
             effectiveMode,
-            lineOverride = adjacentTranslation,
+            preparedLine = adjacentTranslation,
             force = force,
             suppressAnimation = suppressAnimation,
             mediaInfo = mediaInfo
