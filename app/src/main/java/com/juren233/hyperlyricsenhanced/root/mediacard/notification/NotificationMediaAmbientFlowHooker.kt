@@ -25,6 +25,7 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.MediaArtworkSampler
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowBackgroundView
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowOverlayLayout
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTimeline
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.background.NotificationMediaBackgroundController
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
@@ -703,7 +704,11 @@ object NotificationMediaAmbientFlowHooker {
         }
 
         val view = if (customMode) {
-            MediaFlowBackgroundView(mediaBg.context, appleMusicStyle = true)
+            MediaFlowBackgroundView(
+                mediaBg.context,
+                timeline = MediaFlowTimeline.sharedPhase(),
+                appleMusicStyle = true,
+            )
         } else {
             requireNotNull(nativeApi).createView(mediaBg.context)
         }
@@ -962,6 +967,61 @@ object NotificationMediaAmbientFlowHooker {
             current = current.superclass
         }
         return emptyList()
+    }
+
+    internal data class ActiveCustomFlowSnapshot(
+        val seconds: Float,
+        val tone: MediaFlowTone,
+        val playing: Boolean,
+        val artwork: MediaFlowArtwork?,
+    )
+
+    /**
+     * 返回当前锁屏媒体卡片真实正在显示的 `MediaFlowBackgroundView` 只读快照
+     * （实际秒数、实际明暗色调、播放状态与封面），供 Standby 进退场精确无缝交接。
+     */
+    internal fun activeCustomFlowSnapshot(): ActiveCustomFlowSnapshot? {
+        val snapshot = synchronized(states) { states.values.toList() }
+        val candidates = snapshot.mapNotNull { state ->
+            val view = state.view as? MediaFlowBackgroundView ?: return@mapNotNull null
+            if (!state.hasColors) return@mapNotNull null
+            view
+        }
+        val chosen = candidates.firstOrNull { it.isShown }
+            ?: candidates.firstOrNull { it.isAttachedToWindow }
+            ?: candidates.firstOrNull()
+            ?: return null
+        return ActiveCustomFlowSnapshot(
+            seconds = chosen.displayedSeconds,
+            tone = chosen.displayedTone,
+            playing = chosen.isCurrentlyPlaying,
+            artwork = chosen.displayedArtwork,
+        )
+    }
+
+    /**
+     * Standby 退场归还锁屏媒体卡片时，显式同步可见卡片视图到 Standby 末帧相位，
+     * 保留卡片自身明暗色调与播放状态，消除因各自独立暂停/冻结造成的交接断层。
+     */
+    internal fun syncActiveCustomFlowPhase(
+        seconds: Float,
+        artwork: MediaFlowArtwork? = null,
+    ) {
+        val snapshot = synchronized(states) { states.values.toList() }
+        for (state in snapshot) {
+            val view = state.view as? MediaFlowBackgroundView ?: continue
+            if (!state.hasColors) continue
+            view.syncToHandoffFrame(
+                seconds = seconds,
+                tone = view.displayedTone,
+                artwork = artwork,
+            )
+        }
+    }
+
+    internal fun isLightCustomFlowActive(context: Context): Boolean {
+        activeCustomFlowSnapshot()?.let { return it.tone == MediaFlowTone.LIGHT }
+        return isCustomMode(currentMode()) && currentFlowTone(context) == MediaFlowTone.LIGHT
     }
 
     private fun currentMode(): Int {

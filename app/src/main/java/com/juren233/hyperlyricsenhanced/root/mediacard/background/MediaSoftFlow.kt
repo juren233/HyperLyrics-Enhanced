@@ -486,15 +486,56 @@ internal class MediaFlowArtwork private constructor(
     }
 }
 
-internal class MediaFlowTimeline {
+/**
+ * 进程内共享的只读流光相位基准：让 SystemUI 内媒体通知卡片、超级岛展开态与全屏 Standby
+ * 的 `AppleLyricsFlowRenderer` 保持同一时间相位，各视图仍拥有独立的冻结快照。
+ */
+internal object SharedAmbientFlowClock {
+    @Volatile
+    private var originNanos: Long = SystemClock.elapsedRealtimeNanos()
+
+    fun currentSeconds(nowNanos: Long = SystemClock.elapsedRealtimeNanos()): Float =
+        ((nowNanos - originNanos).coerceAtLeast(0L)) / 1_000_000_000f
+
+    internal fun resetForTest(nowNanos: Long = SystemClock.elapsedRealtimeNanos()) {
+        originNanos = nowNanos
+    }
+}
+
+internal class MediaFlowTimeline(
+    private val useSharedPhase: Boolean = false,
+) {
     private var accumulatedSeconds = 0f
     private var startedAtNanos = 0L
+    private var hasAnchoredPhase = false
+    private var savedSeconds = 0f
+    private var phaseOffsetSeconds = 0f
     private var playing = false
     private var frozen = false
 
     fun setPlaying(playing: Boolean) {
         if (this.playing == playing) return
         val now = SystemClock.elapsedRealtimeNanos()
+        if (useSharedPhase) {
+            if (!playing) {
+                if (!frozen) {
+                    savedSeconds = currentRunningSharedSeconds(now)
+                    hasAnchoredPhase = true
+                }
+            } else {
+                val base = SharedAmbientFlowClock.currentSeconds(now)
+                if (!hasAnchoredPhase) {
+                    savedSeconds = base
+                    phaseOffsetSeconds = 0f
+                    hasAnchoredPhase = true
+                } else if (!frozen) {
+                    // 从暂停恢复播放：固定相位偏移，后续严格以 1x 推进，不做指数追赶。
+                    phaseOffsetSeconds = savedSeconds - base
+                }
+            }
+            this.playing = playing
+            return
+        }
         if (this.playing && !frozen && startedAtNanos != 0L) {
             accumulatedSeconds += (now - startedAtNanos) / 1_000_000_000f
         }
@@ -505,6 +546,29 @@ internal class MediaFlowTimeline {
     fun setFrozen(frozen: Boolean) {
         if (this.frozen == frozen) return
         val now = SystemClock.elapsedRealtimeNanos()
+        if (useSharedPhase) {
+            if (frozen) {
+                if (playing) {
+                    savedSeconds = currentRunningSharedSeconds(now)
+                    hasAnchoredPhase = true
+                } else if (!hasAnchoredPhase) {
+                    savedSeconds = SharedAmbientFlowClock.currentSeconds(now)
+                    hasAnchoredPhase = true
+                }
+            } else if (playing) {
+                val base = SharedAmbientFlowClock.currentSeconds(now)
+                // 解冻时从保存的展示相位以固定偏移恢复，严格保持 1x 匀速。
+                if (!hasAnchoredPhase) {
+                    savedSeconds = base
+                    phaseOffsetSeconds = 0f
+                    hasAnchoredPhase = true
+                } else {
+                    phaseOffsetSeconds = savedSeconds - base
+                }
+            }
+            this.frozen = frozen
+            return
+        }
         if (this.frozen) {
             startedAtNanos = if (playing) now else 0L
         } else {
@@ -516,10 +580,38 @@ internal class MediaFlowTimeline {
         this.frozen = frozen
     }
 
+    /** 跨视图交接时精确对齐到来源视图当前展示秒数，后续播放以固定偏移严格 1x 推进。 */
+    fun syncPhaseSeconds(targetSeconds: Float) {
+        val now = SystemClock.elapsedRealtimeNanos()
+        savedSeconds = targetSeconds
+        hasAnchoredPhase = true
+        if (useSharedPhase) {
+            phaseOffsetSeconds = targetSeconds - SharedAmbientFlowClock.currentSeconds(now)
+        } else {
+            accumulatedSeconds = targetSeconds
+            startedAtNanos = if (playing && !frozen) now else 0L
+        }
+    }
+
+    private fun currentRunningSharedSeconds(nowNanos: Long): Float =
+        SharedAmbientFlowClock.currentSeconds(nowNanos) + phaseOffsetSeconds
+
     fun currentTimeSeconds(): Float {
+        if (useSharedPhase) {
+            val now = SystemClock.elapsedRealtimeNanos()
+            return if (frozen || !playing) {
+                if (hasAnchoredPhase) savedSeconds else SharedAmbientFlowClock.currentSeconds(now)
+            } else {
+                currentRunningSharedSeconds(now)
+            }
+        }
         if (!playing || frozen || startedAtNanos == 0L) return accumulatedSeconds
         return accumulatedSeconds +
             (SystemClock.elapsedRealtimeNanos() - startedAtNanos) / 1_000_000_000f
+    }
+
+    companion object {
+        fun sharedPhase(): MediaFlowTimeline = MediaFlowTimeline(useSharedPhase = true)
     }
 }
 
@@ -562,19 +654,34 @@ internal class MediaFlowBackgroundView(
     private val crossfade = MediaArtworkCrossfade<MediaFlowArtwork>()
     private var artworkFraction = 1f
     private var diagnosticFirstDraw = false
-    private var animationTime = 0f
+    private var animationTime = timeline.currentTimeSeconds()
     private var frameScheduled = false
     private var lastFrameNanos = 0L
     private var playing = false
     private var morphFrozen = false
     private var scrollFrozen = false
     private var notificationFrozen = false
+    private var rotationFrozen = false
     internal val isMorphFrozenForTest: Boolean get() = morphFrozen
     internal val isScrollFrozenForTest: Boolean get() = scrollFrozen
     internal val isNotificationFrozenForTest: Boolean get() = notificationFrozen
+    internal val isRotationFrozenForTest: Boolean get() = rotationFrozen
     internal val isFrozenForTest: Boolean get() = isFlowFrozen
-    private val isFlowFrozen: Boolean get() = morphFrozen || scrollFrozen || notificationFrozen
+    private val isFlowFrozen: Boolean
+        get() = morphFrozen || scrollFrozen || notificationFrozen || rotationFrozen
     private var tone = MediaFlowTone.DARK
+    private var currentArtworkRef: MediaFlowArtwork? = null
+    private var morphLightToneBlend = 0f
+    internal val morphLightToneBlendForTest: Float get() = morphLightToneBlend
+    internal val displayedSeconds: Float
+        get() = appleRenderer?.takeIf { it.hasRenderedFrameForTest && it.lastRenderedSecondsForTest.isFinite() }
+            ?.lastRenderedSecondsForTest
+            ?: animationTime
+    internal val displayedTone: MediaFlowTone
+        get() = appleRenderer?.lastRenderedToneForTest ?: tone
+    internal val isCurrentlyPlaying: Boolean get() = playing
+    internal val displayedArtwork: MediaFlowArtwork?
+        get() = currentArtworkRef
     private var transitionViewport: Rect? = null
     private val visibleRect = Rect()
     private var released = false
@@ -608,10 +715,27 @@ internal class MediaFlowBackgroundView(
         updateFrozenState()
     }
 
+    /** Standby 横竖屏旋转动画期间独立冻结底层流光 CPU 模糊重算，结束/取消/释放后自动解冻。 */
+    fun setRotationFrozen(frozen: Boolean) {
+        if (released || rotationFrozen == frozen) return
+        rotationFrozen = frozen
+        updateFrozenState()
+    }
+
+    /** 进退息屏 Morph 期间在 GPU 绘制层平滑混合浅色模式卡片亮度（0=稳态当前 tone，1=浅色卡片）。 */
+    fun setMorphLightToneBlend(blend: Float) {
+        if (released) return
+        val clamped = blend.coerceIn(0f, 1f)
+        if (kotlin.math.abs(morphLightToneBlend - clamped) <= 0.0005f) return
+        morphLightToneBlend = clamped
+        invalidate()
+    }
+
     private fun updateFrozenState() {
         val frozen = isFlowFrozen
         timeline.setFrozen(frozen)
         appleRenderer?.frozen = frozen
+        animationTime = timeline.currentTimeSeconds()
         if (frozen) {
             if (frameScheduled) {
                 Choreographer.getInstance().removeFrameCallback(this)
@@ -620,7 +744,6 @@ internal class MediaFlowBackgroundView(
             lastFrameNanos = 0L
         } else {
             lastFrameNanos = 0L
-            animationTime = timeline.currentTimeSeconds()
             if (shouldScheduleFrames()) scheduleFrame()
             invalidate()
         }
@@ -632,7 +755,6 @@ internal class MediaFlowBackgroundView(
         playing: Boolean
     ) {
         if (released) return
-        animationTime = timeline.currentTimeSeconds()
         if (BuildConfig.DEBUG && this.playing != playing) {
             HookLogger.i("MediaFlowCrossfade", "event=playback view=${System.identityHashCode(this)} " +
                 "previous=${this.playing} next=$playing transition=${crossfade.active} fraction=$artworkFraction shown=$isShown")
@@ -640,6 +762,7 @@ internal class MediaFlowBackgroundView(
         this.tone = tone
         this.playing = playing
         timeline.setPlaying(playing)
+        animationTime = timeline.currentTimeSeconds()
         if (artwork != null && crossfade.offer(artwork)) updateArtwork(artwork)
         if (shouldScheduleFrames()) scheduleFrame() else stopFrames()
         invalidate()
@@ -652,7 +775,31 @@ internal class MediaFlowBackgroundView(
         invalidate()
     }
 
+    /**
+     * 跨视图无缝交接：精确同步相位、封面与强制失效陈旧 frontBuffer，保证即便处于冻结态
+     * 首帧也能渲染出与来源卡片同帧同构图的画面。
+     */
+    fun syncToHandoffFrame(
+        seconds: Float,
+        tone: MediaFlowTone = this.tone,
+        artwork: MediaFlowArtwork? = null,
+    ) {
+        if (released) return
+        timeline.syncPhaseSeconds(seconds)
+        animationTime = seconds
+        this.tone = tone
+        if (artwork != null && artwork !== currentArtworkRef) {
+            currentArtworkRef = artwork
+            crossfade.offer(artwork)
+            appleRenderer?.updateArtwork(artwork, playing = false)
+            artworkFraction = 1f
+        }
+        appleRenderer?.markFrameStale()
+        invalidate()
+    }
+
     private fun updateArtwork(artwork: MediaFlowArtwork) {
+        currentArtworkRef = artwork
         appleRenderer?.updateArtwork(artwork, crossfade.active)
         if (runtimeShader != null) {
             val nextTexture = createTexture(artwork)
@@ -749,7 +896,10 @@ internal class MediaFlowBackgroundView(
         val shaderHeight = viewport?.height()?.coerceAtLeast(1) ?: height
         if (appleRenderer != null) {
             if (viewport == null) {
-                appleRenderer.draw(canvas, width, height, animationTime, transitionFraction(), tone)
+                appleRenderer.draw(
+                    canvas, width, height, animationTime, transitionFraction(), tone,
+                    lightToneBlend = morphLightToneBlend,
+                )
             } else {
                 val extensionHeight = (height - viewport.top).coerceAtLeast(shaderHeight)
                 val checkpoint = canvas.save()
@@ -757,7 +907,8 @@ internal class MediaFlowBackgroundView(
                 canvas.clipRect(0f, 0f, shaderWidth.toFloat(), extensionHeight.toFloat())
                 appleRenderer.draw(
                     canvas, shaderWidth, shaderHeight, animationTime, transitionFraction(), tone,
-                    drawHeight = extensionHeight
+                    drawHeight = extensionHeight,
+                    lightToneBlend = morphLightToneBlend,
                 )
                 canvas.restoreToCount(checkpoint)
             }

@@ -1057,13 +1057,22 @@ class StandbyAodPolicyTest {
             screenCornerRadiusPx = screenCornerPx,
         )
         assertEquals(84f, start.morphCornerRadiusPx, 0.01f)
-        // 旋转 90° 画布下，backgroundTransform.scaleX 对应竖屏高度比，scaleY 对应竖屏宽度比
-        assertEquals(cardRect.height / geometry.canvasWidth.toFloat(), start.backgroundTransform.scaleX, 0.001f)
-        assertEquals(cardRect.width / geometry.canvasHeight.toFloat(), start.backgroundTransform.scaleY, 0.001f)
+        // 背景流光层锁定物理竖屏（1200x2670, 0°），Morph 期间等比居中缩放不压扁，scaleX == scaleY。
+        val bgGeometry = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = w,
+            containerHeight = h,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+        )
+        val expectedUniformScale = maxOf(
+            cardRect.width / bgGeometry.canvasWidth.toFloat(),
+            cardRect.height / bgGeometry.canvasHeight.toFloat(),
+        )
+        assertEquals(expectedUniformScale, start.backgroundTransform.scaleX, 0.001f)
+        assertEquals(expectedUniformScale, start.backgroundTransform.scaleY, 0.001f)
         val mappedBgCenter = StandbyAodPolicy.mapCanvasPointToContainer(
-            geometry,
-            geometry.canvasWidth / 2f + start.backgroundTransform.translationX,
-            geometry.canvasHeight / 2f + start.backgroundTransform.translationY,
+            bgGeometry,
+            bgGeometry.canvasWidth / 2f + start.backgroundTransform.translationX,
+            bgGeometry.canvasHeight / 2f + start.backgroundTransform.translationY,
         )
         assertEquals(cardRect.centerX, mappedBgCenter.x, 0.5f)
         assertEquals(cardRect.centerY, mappedBgCenter.y, 0.5f)
@@ -1316,15 +1325,24 @@ class StandbyAodPolicyTest {
         assertEquals(expandedLockCard.cardRect.bottom, clip.bottom, 0.5f)
         assertEquals(expandedLockCard.cardCornerRadiusPx, finalState.morphCornerRadiusPx, 0.5f)
 
+        val bgGeometry = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = w,
+            containerHeight = h,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+        )
         val expectedLocalCenter = StandbyAodPolicy.mapContainerPointToCanvas(
-            geometry = geometry,
+            geometry = bgGeometry,
             containerX = expandedLockCard.cardRect.centerX,
             containerY = expandedLockCard.cardRect.centerY,
         )
-        assertEquals(expectedLocalCenter.x - geometry.canvasWidth / 2f, finalState.backgroundTransform.translationX, 0.5f)
-        assertEquals(expectedLocalCenter.y - geometry.canvasHeight / 2f, finalState.backgroundTransform.translationY, 0.5f)
-        assertEquals(expandedLockCard.cardRect.height, finalState.backgroundTransform.scaleX * geometry.canvasWidth, 0.5f)
-        assertEquals(expandedLockCard.cardRect.width, finalState.backgroundTransform.scaleY * geometry.canvasHeight, 0.5f)
+        assertEquals(expectedLocalCenter.x - bgGeometry.canvasWidth / 2f, finalState.backgroundTransform.translationX, 0.5f)
+        assertEquals(expectedLocalCenter.y - bgGeometry.canvasHeight / 2f, finalState.backgroundTransform.translationY, 0.5f)
+        val expectedScale = maxOf(
+            expandedLockCard.cardRect.width / bgGeometry.canvasWidth.toFloat(),
+            expandedLockCard.cardRect.height / bgGeometry.canvasHeight.toFloat(),
+        )
+        assertEquals(expectedScale, finalState.backgroundTransform.scaleX, 0.001f)
+        assertEquals(expectedScale, finalState.backgroundTransform.scaleY, 0.001f)
     }
 
     @Test
@@ -1869,8 +1887,33 @@ class StandbyAodPolicyTest {
             StandbyAodPolicy.resolveCoverCornerRadiusPx(dynamicFullBleed.coverSide, 1f, isPortraitLayout = true),
             0.001f,
         )
-        assertTrue(dynamicFullBleed.rightPanelTop >= dynamicFullBleed.coverSide - 42f - 1f)
+        assertEquals(
+            dynamicFullBleed.coverSide * StandbyAodPolicy.PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION,
+            dynamicFullBleed.rightPanelTop,
+            0.01f,
+        )
         assertEquals(dynamicFullBleed.rightPanelLeft, 1200f - dynamicFullBleed.rightPanelRight, 0.01f)
+        // 704x1568 预览参考画幅：歌名起点应落在 y=810..825 的渐进模糊区内。
+        val preview704 = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 704f,
+            canvasHeight = 1568f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 704f / 393f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 0f,
+            cutoutBottom = 0f,
+        )
+        assertTrue(
+            "704x1568 预览歌名 top 应落在 810..825: actual=${preview704.rightPanelTop}",
+            preview704.rightPanelTop in 810f..825f,
+        )
+        assertEquals(
+            1568f - StandbyAodPolicy.RIGHT_BOTTOM_PADDING_DP * (704f / 393f),
+            preview704.rightPanelBottom,
+            0.01f,
+        )
 
         // 中间过渡 t=0.5f 必须单调平滑插值 coverTop/coverLeft/宽高 与文字起始 Y。
         val midTransition = StandbyAodPolicy.resolveLayoutMetrics(
@@ -1947,5 +1990,176 @@ class StandbyAodPolicyTest {
             isPortraitLayout = true,
         )
         assertEquals(0f, morphEnd.coverCornerRadiusPx ?: -1f, 0.001f)
+    }
+
+    @Test
+    fun `portrait static and dynamic lyrics panels share identical 28dp side padding while keeping static cover margins`() {
+        val density = 3f
+        val staticNoCutout = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = density,
+            fullHeightFraction = 0f,
+            coverAspectRatio = 1f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+        )
+        val dynamicNoCutout = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = density,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+        )
+        // 静态封面左右留白与尺寸保持不变（coverMargin = 140px）。
+        assertEquals(140f, staticNoCutout.coverLeft, 0.01f)
+        assertEquals(920f, staticNoCutout.coverWidth, 0.01f)
+        assertEquals(920f, staticNoCutout.coverSide, 0.01f)
+        // 歌词面板左右边距严格等于 28dp，静态与动态一致不重折行。
+        assertEquals(28f * density, staticNoCutout.rightPanelLeft, 0.01f)
+        assertEquals(1200f - 28f * density, staticNoCutout.rightPanelRight, 0.01f)
+        assertEquals(dynamicNoCutout.rightPanelLeft, staticNoCutout.rightPanelLeft, 0.01f)
+        assertEquals(dynamicNoCutout.rightPanelRight, staticNoCutout.rightPanelRight, 0.01f)
+        assertEquals(dynamicNoCutout.rightPanelWidth, staticNoCutout.rightPanelWidth, 0.01f)
+
+        // 有左右挖孔且大于 28dp 时取 max(cutoutLeft, cutoutRight)。
+        val staticWithCutout = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 100f,
+            cutoutRight = 120f,
+            density = density,
+            fullHeightFraction = 0f,
+            coverAspectRatio = 1f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+        )
+        val dynamicWithCutout = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 100f,
+            cutoutRight = 120f,
+            density = density,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+        )
+        assertEquals(120f, staticWithCutout.rightPanelLeft, 0.01f)
+        assertEquals(1200f - 120f, staticWithCutout.rightPanelRight, 0.01f)
+        assertEquals(dynamicWithCutout.rightPanelWidth, staticWithCutout.rightPanelWidth, 0.01f)
+    }
+
+    @Test
+    fun `resolveShortestRotationDelta always picks shortest signed arc in minus 180 to 180`() {
+        assertEquals(0f, StandbyAodPolicy.resolveShortestRotationDelta(90f, 90f), 0.001f)
+        assertEquals(90f, StandbyAodPolicy.resolveShortestRotationDelta(0f, 90f), 0.001f)
+        assertEquals(-90f, StandbyAodPolicy.resolveShortestRotationDelta(90f, 0f), 0.001f)
+        assertEquals(-90f, StandbyAodPolicy.resolveShortestRotationDelta(0f, 270f), 0.001f)
+        assertEquals(90f, StandbyAodPolicy.resolveShortestRotationDelta(270f, 0f), 0.001f)
+        assertEquals(180f, StandbyAodPolicy.resolveShortestRotationDelta(90f, -90f), 0.001f)
+        assertEquals(180f, StandbyAodPolicy.resolveShortestRotationDelta(-90f, 90f), 0.001f)
+        assertEquals(180f, StandbyAodPolicy.resolveShortestRotationDelta(0f, 180f), 0.001f)
+        assertEquals(180f, StandbyAodPolicy.resolveShortestRotationDelta(180f, 0f), 0.001f)
+    }
+
+    @Test
+    fun `portrait fallback morph never applies -12 degree rotation across no-card, invalid-card, and missing-cover paths`() {
+        val portraitGeo = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 1080,
+            containerHeight = 2400,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+        )
+        val landscapeGeo = StandbyAodPolicy.resolveCanvasGeometry(
+            containerWidth = 1080,
+            containerHeight = 2400,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE,
+        )
+        val invalidAnchor = StandbyTransitionAnchor(
+            cardRect = StandbyRect(0f, 0f, 0f, 0f),
+            albumRect = null,
+            cardCornerRadiusPx = 72f,
+        )
+        val validAnchor = StandbyTransitionAnchor(
+            cardRect = StandbyRect(48f, 920f, 1032f, 1420f),
+            albumRect = StandbyRect(96f, 968f, 260f, 1132f),
+            cardCornerRadiusPx = 72f,
+        )
+        val invalidCover = StandbyRect(0f, 0f, 0f, 0f)
+        val validCover = StandbyRect(140f, 140f, 940f, 940f)
+
+        // 竖屏：无卡片、无效卡片、有卡但无有效封面矩形 — 全程 p ∈ [0,1]、进退场、静动态封面均恒为 0°。
+        val cases = listOf(
+            null to validCover,
+            invalidAnchor to validCover,
+            validAnchor to null,
+            validAnchor to invalidCover,
+        )
+        for ((anchor, cover) in cases) {
+            for (fullHeight in listOf(0f, 1f)) {
+                for (entering in listOf(true, false)) {
+                    for (p in listOf(0f, 0.25f, 0.5f, 0.75f, 1f)) {
+                        val state = StandbyAodPolicy.evaluateMorphState(
+                            progress = p,
+                            entering = entering,
+                            containerWidth = 1080,
+                            containerHeight = 2400,
+                            density = 3f,
+                            anchor = anchor,
+                            coverRectInCanvas = cover,
+                            fullHeightFraction = fullHeight,
+                            geometry = portraitGeo,
+                            isPortraitLayout = true,
+                        )
+                        assertEquals(
+                            "竖屏兜底不得误转: anchor=${anchor != null} cover=$cover full=$fullHeight enter=$entering p=$p",
+                            0f,
+                            state.coverTransform.rotationDegrees,
+                            0.0001f,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 横屏兜底保持既有 -12° 微旋转不变。
+        val landscapeNoCard = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = 1080,
+            containerHeight = 2400,
+            density = 3f,
+            anchor = null,
+            coverRectInCanvas = validCover,
+            geometry = landscapeGeo,
+            isPortraitLayout = false,
+        )
+        assertEquals(
+            StandbyAodPolicy.ENTER_COVER_FALLBACK_ROTATION_DEG,
+            landscapeNoCard.coverTransform.rotationDegrees,
+            0.0001f,
+        )
+        val landscapeMissingCover = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = 1080,
+            containerHeight = 2400,
+            density = 3f,
+            anchor = validAnchor,
+            coverRectInCanvas = null,
+            geometry = landscapeGeo,
+            isPortraitLayout = false,
+        )
+        assertEquals(
+            StandbyAodPolicy.ENTER_COVER_FALLBACK_ROTATION_DEG,
+            landscapeMissingCover.coverTransform.rotationDegrees,
+            0.0001f,
+        )
     }
 }

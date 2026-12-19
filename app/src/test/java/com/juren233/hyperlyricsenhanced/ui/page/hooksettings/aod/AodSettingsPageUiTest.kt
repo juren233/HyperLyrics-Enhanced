@@ -916,7 +916,8 @@ class AodSettingsPageUiTest {
         assertEquals(0, count("应用白名单"))
         assertEquals(0, count("预览通知效果"))
 
-        // 切到「显示通知内容」并预览：先阶段一（标题 + 正文）再阶段二（「信息 · 刚刚」+ 标题 + 正文），最后切回「歌词卡片」立即停止。
+        // 切到「显示通知内容」并预览：
+        // 1) 默认竖屏预览（AUTO + 竖屏配置）仅显示单阶段居中头像 + 标题 + 正文，不进入二阶段（无「信息 · 刚刚」）。
         compose.onNodeWithText("通知提醒").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("显示通知内容").performClick()
@@ -925,6 +926,18 @@ class AodSettingsPageUiTest {
         compose.onNodeWithText("预览通知效果").performClick()
         val twoStage = StandbyNotificationPolicy.buildTimeline(supportsStageTwo = true)
         compose.mainClock.advanceTimeBy(twoStage.stageTwoHoldStartMs + 200L)
+        compose.waitForIdle()
+        compose.onNodeWithTag(AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG).assertExists()
+        assertEquals(0, previewCount("信息 · 刚刚"))
+        assertEquals(1, previewCount("林间微风"))
+        assertEquals(1, previewCount("今晚一起去听音乐会吗？演出八点半开始，别忘了带耳机。"))
+
+        // 2) 切换到「横屏」后，预览保留原有二阶段（「信息 · 刚刚」+ 标题 + 正文），最后切回「歌词卡片」立即停止。
+        compose.onNodeWithText("Standby方向").performClick()
+        compose.mainClock.advanceTimeBy(300L)
+        compose.waitForIdle()
+        compose.onNode(hasText("横屏") and isSelectable()).performClick()
+        compose.mainClock.advanceTimeBy(twoStage.stageTwoHoldStartMs + 500L)
         compose.waitForIdle()
         compose.onNodeWithTag(AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG).assertExists()
         assertEquals(1, previewCount("信息 · 刚刚"))

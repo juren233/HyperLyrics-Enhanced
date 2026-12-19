@@ -544,4 +544,153 @@ class StandbyNotificationPolicyTest {
         assertTrue(layout.stageTwoTextLeft + layout.stageTwoTextWidth <= 393f - 28f + 0.01f)
         assertTrue(layout.stageTwoTextWidth > 180f)
     }
+
+    @Test
+    fun `portrait single stage details predicate, timeline, typography, and safe area shift match spec`() {
+        assertTrue(
+            StandbyNotificationPolicy.usesPortraitSingleStageDetails(
+                isPortrait = true,
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+            ),
+        )
+        assertFalse(
+            StandbyNotificationPolicy.usesPortraitSingleStageDetails(
+                isPortrait = true,
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_ICON_AND_APP,
+            ),
+        )
+        assertFalse(
+            StandbyNotificationPolicy.usesPortraitSingleStageDetails(
+                isPortrait = true,
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_OFF,
+            ),
+        )
+        assertFalse(
+            StandbyNotificationPolicy.usesPortraitSingleStageDetails(
+                isPortrait = false,
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+            ),
+        )
+
+        val landscapeTwoStage = StandbyNotificationPolicy.buildTimeline(supportsStageTwo = true)
+        val portraitWithDetails = StandbyNotificationPolicy.buildTimeline(
+            supportsStageTwo = true,
+            portraitSingleStageDetails = true,
+        )
+        assertFalse(portraitWithDetails.supportsStageTwo)
+        assertEquals(0L, portraitWithDetails.expandDurationMs)
+        assertEquals(0L, portraitWithDetails.stageTwoHoldDurationMs)
+        assertEquals(landscapeTwoStage.enterDurationMs, portraitWithDetails.enterDurationMs)
+        assertEquals(landscapeTwoStage.exitStartMs, portraitWithDetails.exitStartMs)
+        assertEquals(landscapeTwoStage.exitDurationMs, portraitWithDetails.exitDurationMs)
+        assertEquals(landscapeTwoStage.totalDurationMs, portraitWithDetails.totalDurationMs)
+
+        val portraitSingleOnly = StandbyNotificationPolicy.buildTimeline(
+            supportsStageTwo = false,
+            portraitSingleStageDetails = true,
+        )
+        val regularSingle = StandbyNotificationPolicy.buildTimeline(supportsStageTwo = false)
+        assertFalse(portraitSingleOnly.supportsStageTwo)
+        assertEquals(regularSingle.totalDurationMs, portraitSingleOnly.totalDurationMs)
+
+        val landscapeLayout = StandbyNotificationPolicy.resolveLayout(
+            canvasWidth = 852f,
+            canvasHeight = 393f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 1f,
+            hasSubtitle = true,
+        )
+        val portraitRegularLayout = StandbyNotificationPolicy.resolveLayout(
+            canvasWidth = 393f,
+            canvasHeight = 852f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 1f,
+            hasSubtitle = true,
+            cutoutTop = 40f,
+            cutoutBottom = 16f,
+            portraitSingleStageDetails = false,
+        )
+        val portraitSingleDetailsLayout = StandbyNotificationPolicy.resolveLayout(
+            canvasWidth = 393f,
+            canvasHeight = 852f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 1f,
+            hasSubtitle = true,
+            cutoutTop = 40f,
+            cutoutBottom = 16f,
+            portraitSingleStageDetails = true,
+        )
+
+        // 头像大小与居中不变；字号严格对齐横屏二阶段；非详情模式字号不变。
+        assertEquals(portraitRegularLayout.stageOneIconSide, portraitSingleDetailsLayout.stageOneIconSide, 0.01f)
+        assertEquals(393f / 2f, portraitSingleDetailsLayout.stageOneIconCenterX, 0.01f)
+        assertEquals(landscapeLayout.stageTwoHeadlineSizeSp, portraitSingleDetailsLayout.stageOneTitleSizeSp, 0.01f)
+        assertEquals(landscapeLayout.stageTwoBodySizeSp, portraitSingleDetailsLayout.stageOneSubtitleSizeSp, 0.01f)
+        assertEquals(StandbyNotificationPolicy.STAGE_ONE_TITLE_SIZE_SP, portraitRegularLayout.stageOneTitleSizeSp, 0.01f)
+        assertEquals(StandbyNotificationPolicy.STAGE_ONE_SUBTITLE_SIZE_SP, portraitRegularLayout.stageOneSubtitleSizeSp, 0.01f)
+
+        // 全时间轴采样：绝不进入 EXPANDING / STAGE_TWO_HOLD，且停留期标题正文全程满不透明。
+        var sampleMs = 0L
+        while (sampleMs < portraitWithDetails.totalDurationMs) {
+            val frame = StandbyNotificationPolicy.evaluateFrame(
+                elapsedMs = sampleMs.toFloat(),
+                timeline = portraitWithDetails,
+                layout = portraitSingleDetailsLayout,
+                density = 1f,
+            )
+            assertTrue(frame.phase != StandbyNotificationPhase.EXPANDING)
+            assertTrue(frame.phase != StandbyNotificationPhase.STAGE_TWO_HOLD)
+            assertEquals(0f, frame.stageTwoContentAlpha, 0.001f)
+            if (sampleMs in portraitWithDetails.enterDurationMs until portraitWithDetails.exitStartMs) {
+                assertEquals(StandbyNotificationPhase.STAGE_ONE_HOLD, frame.phase)
+                assertEquals(1f, frame.stageOneTextAlpha, 0.001f)
+                assertEquals(1f, frame.stageOneSubtitleAlpha, 0.001f)
+            }
+            sampleMs += 200L
+        }
+
+        // 真实测量多行高度后在短屏 + 挖孔安全区内正确上移，避免裁切。
+        val tallShift = StandbyNotificationPolicy.resolvePortraitSingleStageVerticalShift(
+            canvasHeight = 852f,
+            stageOneIconCenterY = portraitSingleDetailsLayout.stageOneIconCenterY,
+            stageOneIconSide = portraitSingleDetailsLayout.stageOneIconSide,
+            stageOneTextTop = portraitSingleDetailsLayout.stageOneTextTop,
+            measuredTextHeight = 140f,
+            cutoutTop = 40f,
+            cutoutBottom = 16f,
+            density = 1f,
+        )
+        assertTrue("多行文字比单行预估更高时应整体略微上移保持居中", tallShift < 0f)
+        val shiftedTop = (portraitSingleDetailsLayout.stageOneIconCenterY - portraitSingleDetailsLayout.stageOneIconSide / 2f) + tallShift
+        val shiftedBottom = (portraitSingleDetailsLayout.stageOneTextTop + 140f) + tallShift
+        assertTrue(shiftedTop >= 52f - 0.01f)
+        assertTrue(shiftedBottom <= 852f - 28f + 0.01f)
+
+        val shortLayout = StandbyNotificationPolicy.resolveLayout(
+            canvasWidth = 393f,
+            canvasHeight = 360f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 1f,
+            hasSubtitle = true,
+            cutoutTop = 40f,
+            cutoutBottom = 16f,
+            portraitSingleStageDetails = true,
+        )
+        val pinnedShift = StandbyNotificationPolicy.resolvePortraitSingleStageVerticalShift(
+            canvasHeight = 360f,
+            stageOneIconCenterY = shortLayout.stageOneIconCenterY,
+            stageOneIconSide = shortLayout.stageOneIconSide,
+            stageOneTextTop = shortLayout.stageOneTextTop,
+            measuredTextHeight = 160f,
+            cutoutTop = 40f,
+            cutoutBottom = 16f,
+            density = 1f,
+        )
+        val pinnedTop = (shortLayout.stageOneIconCenterY - shortLayout.stageOneIconSide / 2f) + pinnedShift
+        assertEquals(52f, pinnedTop, 0.01f)
+    }
 }

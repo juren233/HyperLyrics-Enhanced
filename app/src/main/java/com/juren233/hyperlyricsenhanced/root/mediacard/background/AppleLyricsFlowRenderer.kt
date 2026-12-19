@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Shader
@@ -14,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.graphics.createBitmap
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleThreads
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyAodPolicy
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -68,8 +70,22 @@ internal class AppleLyricsFlowRenderer(
     @Volatile
     var frozen: Boolean = false
 
+    /** 跨视图交接（如锁屏媒体卡片 -> Standby）要求下一帧强制同步重绘指定相位，避免复用陈旧 frontBuffer。 */
+    @Volatile
+    private var forceSyncRefresh: Boolean = false
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val downsample = if (context.resources.configuration.densityDpi >= 420) 24f else 16f
+    private val portraitRefSize: Pair<Int, Int> = resolvePortraitReferenceSize(
+        widthPx = context.resources.displayMetrics?.widthPixels ?: 0,
+        heightPx = context.resources.displayMetrics?.heightPixels ?: 0,
+    )
+    private val portraitBufW: Int = (portraitRefSize.first * 1.3f / downsample).roundToInt().coerceAtLeast(1)
+    private val portraitBufH: Int = (portraitRefSize.second * 1.3f / downsample).roundToInt()
+        .coerceAtLeast(portraitBufW + 1)
+
+    internal val portraitBufferSizeForTest: Pair<Int, Int>
+        get() = portraitBufW to portraitBufH
 
     private var previousArtwork: MediaFlowArtwork = artwork
     private var currentArtwork: MediaFlowArtwork = artwork
@@ -143,6 +159,18 @@ internal class AppleLyricsFlowRenderer(
     }
     private val syncBlendPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val outputPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var lastAppliedLightToneBlend: Float = 0f
+
+    internal val outputColorFilterForTest: ColorFilter? get() = outputPaint.colorFilter
+    internal val lastRenderedSecondsForTest: Float get() = renderedSeconds
+    internal val lastRenderedToneForTest: MediaFlowTone? get() = cachedTone
+    internal val currentArtworkForTest: MediaFlowArtwork get() = currentArtwork
+    internal val hasRenderedFrameForTest: Boolean get() = hasRenderedFrame
+
+    fun markFrameStale() {
+        forceSyncRefresh = true
+        renderedSeconds = Float.NaN
+    }
 
     internal val hasPendingSwap: Boolean
         get() = synchronized(readyLock) { readyBuffer != null }
@@ -170,10 +198,11 @@ internal class AppleLyricsFlowRenderer(
 
     fun hasReadyFrontFrame(width: Int, height: Int): Boolean {
         if (released || width <= 0 || height <= 0) return false
-        val w = (width * 1.3f / downsample).roundToInt().coerceAtLeast(1)
-        val h = (height * 1.3f / downsample).roundToInt().coerceAtLeast(1)
         val currentFront = frontBuffer ?: return false
-        return hasRenderedFrame && currentFront.w == w && currentFront.h == h && outputPaint.shader != null
+        return hasRenderedFrame &&
+            currentFront.w == portraitBufW &&
+            currentFront.h == portraitBufH &&
+            outputPaint.shader != null
     }
 
     fun requestAsyncFrame(
@@ -184,8 +213,8 @@ internal class AppleLyricsFlowRenderer(
         tone: MediaFlowTone,
     ): Boolean {
         if (released || width <= 0 || height <= 0) return false
-        val w = (width * 1.3f / downsample).roundToInt().coerceAtLeast(1)
-        val h = (height * 1.3f / downsample).roundToInt().coerceAtLeast(1)
+        val w = portraitBufW
+        val h = portraitBufH
         val currentFront = frontBuffer
         if (!hasRenderedFrame || currentFront == null || currentFront.w != w || currentFront.h != h) {
             return false
@@ -210,26 +239,29 @@ internal class AppleLyricsFlowRenderer(
 
     fun draw(
         canvas: Canvas, width: Int, height: Int, seconds: Float, fraction: Float,
-        tone: MediaFlowTone, drawHeight: Int = height
+        tone: MediaFlowTone, drawHeight: Int = height, lightToneBlend: Float = 0f
     ) {
         if (released) return
-        val w = (width * 1.3f / downsample).roundToInt().coerceAtLeast(1)
-        val h = (height * 1.3f / downsample).roundToInt().coerceAtLeast(1)
+        val w = portraitBufW
+        val h = portraitBufH
+        val effectiveLightBlend = if (tone == MediaFlowTone.DARK) lightToneBlend.coerceIn(0f, 1f) else 0f
 
         swapReadyBufferIfAvailable(w, h)
 
         val currentFront = frontBuffer
-        val needsGenerationRefresh = renderedGeneration != currentGeneration || cachedTone != tone
-        if (frozen && hasRenderedFrame && currentFront != null &&
+        val needsGenerationRefresh =
+            renderedGeneration != currentGeneration || cachedTone != tone || forceSyncRefresh
+        if (frozen && !forceSyncRefresh && hasRenderedFrame && currentFront != null &&
             currentFront.w == w && currentFront.h == h &&
             !needsGenerationRefresh && outputPaint.shader != null
         ) {
-            drawFrontTexture(canvas, width, drawHeight, currentFront)
+            drawFrontTexture(canvas, width, height, drawHeight, currentFront, effectiveLightBlend)
             return
         }
 
-        if (!hasRenderedFrame || currentFront == null || currentFront.w != w || currentFront.h != h) {
-            // 首次冷绘制（或尺寸刚变化尚无匹配缓冲）：同步生成第 0 帧确保无首帧黑屏。
+        if (forceSyncRefresh || !hasRenderedFrame || currentFront == null || currentFront.w != w || currentFront.h != h) {
+            forceSyncRefresh = false
+            // 首次冷绘制、尺寸变化或跨视图交接强制同步：立即产出精确帧，确保无黑屏、无陈旧 frontBuffer。
             val syncTarget = renderSyncFrame(
                 w = w,
                 h = h,
@@ -247,12 +279,12 @@ internal class AppleLyricsFlowRenderer(
             renderedGeneration = currentGeneration
             hasRenderedFrame = true
             outputPaint.shader = syncTarget.shader
-            drawFrontTexture(canvas, width, drawHeight, syncTarget)
+            drawFrontTexture(canvas, width, height, drawHeight, syncTarget, effectiveLightBlend)
             return
         }
 
         // 稳态及后续每一帧：主线程只执行轻量 GPU 纹理绘制，仅当帧参数与 frontBuffer 不同时才入队后台模糊。
-        drawFrontTexture(canvas, width, drawHeight, currentFront)
+        drawFrontTexture(canvas, width, height, drawHeight, currentFront, effectiveLightBlend)
         if (!matchesFrontFrame(w, h, seconds, fraction, tone) && (!frozen || needsGenerationRefresh)) {
             enqueueAsyncRender(
                 RenderRequest(
@@ -314,24 +346,55 @@ internal class AppleLyricsFlowRenderer(
     private fun drawFrontTexture(
         canvas: Canvas,
         width: Int,
+        height: Int,
         drawHeight: Int,
         buffer: BlurredBuffer,
+        lightToneBlend: Float = 0f,
     ) {
         if (outputPaint.shader !== buffer.shader) {
             outputPaint.shader = buffer.shader
         }
-        // Crop the same 1.3 overscan after the composite has been blurred.
-        val renderedWidth = buffer.w * downsample
-        val renderedHeight = buffer.h * downsample
-        outputMatrix.setScale(downsample, downsample)
-        outputMatrix.postTranslate(
-            -(renderedWidth - renderedWidth / 1.3f) / 2f,
-            -(renderedHeight - renderedHeight / 1.3f) / 2f
+        applyLightToneColorFilter(lightToneBlend)
+        // Always center-crop the portrait buffer's 1.3-overscan content region uniformly
+        // using target height (not drawHeight) so transition-layer mirror extension keeps its origin.
+        computeCenterCropMatrix(
+            bufferW = buffer.w,
+            bufferH = buffer.h,
+            targetWidth = width.toFloat(),
+            targetHeight = height.toFloat(),
+            outMatrix = outputMatrix,
         )
         outputPaint.shader?.setLocalMatrix(outputMatrix)
         // The transition layer may extend below its content viewport. Mirror the
         // blurred texture there, retaining the content's scale and origin.
         canvas.drawRect(0f, 0f, width.toFloat(), drawHeight.toFloat(), outputPaint)
+    }
+
+    private fun applyLightToneColorFilter(blend: Float) {
+        val clamped = blend.coerceIn(0f, 1f)
+        if (clamped <= 0.001f) {
+            if (outputPaint.colorFilter != null || lastAppliedLightToneBlend != 0f) {
+                outputPaint.colorFilter = null
+                lastAppliedLightToneBlend = 0f
+            }
+            return
+        }
+        if (kotlin.math.abs(clamped - lastAppliedLightToneBlend) <= 0.002f && outputPaint.colorFilter != null) {
+            return
+        }
+        val scale = 1f + (DARK_TO_LIGHT_SCALE - 1f) * clamped
+        val offset = DARK_TO_LIGHT_OFFSET * clamped
+        outputPaint.colorFilter = ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    scale, 0f, 0f, 0f, offset,
+                    0f, scale, 0f, 0f, offset,
+                    0f, 0f, scale, 0f, offset,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            ),
+        )
+        lastAppliedLightToneBlend = clamped
     }
 
     private fun renderSyncFrame(
@@ -696,8 +759,42 @@ internal class AppleLyricsFlowRenderer(
     }
 
     internal companion object {
+        // DARK: 0x80000000 (127/255) + 0x0dffffff (242/255, +13)
+        // LIGHT: 0x4d000000 (178/255) + 0x1affffff (229/255, +26)
+        internal const val DARK_TO_LIGHT_SCALE = (178f * 229f) / (127f * 242f)
+        internal const val DARK_TO_LIGHT_OFFSET = 26f - 13f * DARK_TO_LIGHT_SCALE
+
         @Volatile
         var onLifecycleForTest: ((AppleLyricsFlowRenderer, created: Boolean) -> Unit)? = null
+
+        internal fun resolvePortraitReferenceSize(widthPx: Int, heightPx: Int): Pair<Int, Int> {
+            val minDim = minOf(widthPx, heightPx)
+            val maxDim = maxOf(widthPx, heightPx)
+            if (minDim > 0 && maxDim > minDim) {
+                return minDim to maxDim
+            }
+            val fallbackRatio = StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP /
+                StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP
+            val baseH = if (maxDim > 1) maxDim else 2400
+            val baseW = (baseH * fallbackRatio).roundToInt().coerceIn(1, (baseH - 1).coerceAtLeast(1))
+            return baseW to baseH
+        }
+
+        internal fun computeCenterCropMatrix(
+            bufferW: Int,
+            bufferH: Int,
+            targetWidth: Float,
+            targetHeight: Float,
+            outMatrix: Matrix = Matrix(),
+        ): Matrix {
+            val contentW = (bufferW / 1.3f).coerceAtLeast(1e-3f)
+            val contentH = (bufferH / 1.3f).coerceAtLeast(1e-3f)
+            val scale = max(targetWidth / contentW, targetHeight / contentH)
+            outMatrix.setTranslate(-bufferW / 2f, -bufferH / 2f)
+            outMatrix.postScale(scale, scale)
+            outMatrix.postTranslate(targetWidth / 2f, targetHeight / 2f)
+            return outMatrix
+        }
     }
 }
 

@@ -84,6 +84,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
@@ -114,7 +115,9 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotif
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPayload
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPhase
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPolicy
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
@@ -258,34 +261,52 @@ internal fun AodPreview(
                 RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE -> false
                 else -> configOrientation == Configuration.ORIENTATION_PORTRAIT
             }
-            val targetWidth = when {
-                !isStandbyStyle -> ScreenWidth
-                isStandbyPortrait -> StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP.dp
-                else -> StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
+            val orientationFraction by animateFloatAsState(
+                targetValue = if (isStandbyPortrait) 1f else 0f,
+                animationSpec = tween(
+                    durationMillis = StandbyAodPolicy.ORIENTATION_TRANSITION_DURATION_MS.toInt(),
+                    easing = CubicBezierEasing(
+                        StandbyAodPolicy.FULL_HEIGHT_STYLE_EASE_X1,
+                        StandbyAodPolicy.FULL_HEIGHT_STYLE_EASE_Y1,
+                        StandbyAodPolicy.FULL_HEIGHT_STYLE_EASE_X2,
+                        StandbyAodPolicy.FULL_HEIGHT_STYLE_EASE_Y2,
+                    ),
+                ),
+                label = "standby_preview_orientation",
+            )
+            val landscapeW = StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP
+            val landscapeH = StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP
+            val portraitW = StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP
+            val portraitH = StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP
+            val landscapeCorner = AodScreenCorner.value * (landscapeW / ScreenWidth.value)
+            val maxPortraitPreviewHeight = maxWidth * (landscapeH / landscapeW) * 1.25f
+            val targetWidth = if (isStandbyStyle) {
+                StandbyAodPolicy.lerp(landscapeW, portraitW, orientationFraction).dp
+            } else {
+                ScreenWidth
             }
-            val targetHeight = if (isStandbyPortrait) {
-                StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
+            val targetHeight = if (isStandbyStyle) {
+                StandbyAodPolicy.lerp(landscapeH, portraitH, orientationFraction).dp
             } else {
                 null
             }
-            val screenCorner = if (isStandbyStyle && !isStandbyPortrait) {
-                AodScreenCorner * (StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP / ScreenWidth.value)
+            val screenCorner = if (isStandbyStyle) {
+                StandbyAodPolicy.lerp(landscapeCorner, AodScreenCorner.value, orientationFraction).dp
             } else {
                 AodScreenCorner
             }
-            val maxPortraitPreviewHeight = maxWidth * (
-                StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP / StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP
-                ) * 1.25f
-            val scale = if (isStandbyPortrait && targetHeight != null) {
-                minOf(
-                    constraints.maxWidth / (targetWidth.value * outer.density),
-                    maxPortraitPreviewHeight.value / targetHeight.value,
+            val scale = if (isStandbyStyle) {
+                val landscapeScale = constraints.maxWidth / (landscapeW * outer.density)
+                val portraitScale = minOf(
+                    constraints.maxWidth / (portraitW * outer.density),
+                    maxPortraitPreviewHeight.value / portraitH,
                 )
+                StandbyAodPolicy.lerp(landscapeScale, portraitScale, orientationFraction)
             } else {
-                constraints.maxWidth / (targetWidth.value * outer.density)
+                constraints.maxWidth / (ScreenWidth.value * outer.density)
             }
             Box(
-                modifier = if (isStandbyPortrait && targetHeight != null) {
+                modifier = if (isStandbyStyle && targetHeight != null) {
                     Modifier.fillMaxWidth().height(targetHeight * scale)
                 } else {
                     Modifier.fillMaxWidth()
@@ -302,7 +323,12 @@ internal fun AodPreview(
                     ) {
                         when {
                             state.spec.hasSongInfo -> ClassicAodScreen(state, song)
-                            state.isStandbyStyle -> LockScreenStandbyScreen(state, song, isPortrait = isStandbyPortrait)
+                            state.isStandbyStyle -> LockScreenStandbyScreen(
+                                state = state,
+                                song = song,
+                                isPortrait = isStandbyPortrait,
+                                portraitFraction = orientationFraction,
+                            )
                             else -> LockScreenAodScreen(state, song)
                         }
                     }
@@ -416,6 +442,7 @@ private fun LockScreenStandbyScreen(
     state: AodSettingsState,
     song: PreviewSong,
     isPortrait: Boolean = false,
+    portraitFraction: Float = if (isPortrait) 1f else 0f,
 ) {
     val context = LocalContext.current
     val coverBitmap = remember(song.cover) { song.cover ?: MediaCardPreviewArt.sampleCover() }
@@ -428,16 +455,11 @@ private fun LockScreenStandbyScreen(
         onDispose { flowRenderer?.release() }
     }
 
-    val canvasWidth = if (isPortrait) {
-        StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP.dp
-    } else {
-        StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
-    }
-    val canvasHeight = if (isPortrait) {
-        StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP.dp
-    } else {
-        StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP.dp
-    }
+    val p = portraitFraction.coerceIn(0f, 1f)
+    val landscapeW = StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP
+    val landscapeH = StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP
+    val canvasWidth = StandbyAodPolicy.lerp(landscapeW, landscapeH, p).dp
+    val canvasHeight = StandbyAodPolicy.lerp(landscapeH, landscapeW, p).dp
     val targetFullHeightCover = StandbyAodPolicy.shouldUseFullHeightFadeStyleInPreview(state.standbyAnimatedCoverMode)
     val fullHeightFraction by animateFloatAsState(
         targetValue = if (targetFullHeightCover) 1f else 0f,
@@ -452,26 +474,68 @@ private fun LockScreenStandbyScreen(
         ),
         label = "standby_preview_full_height",
     )
-    val metrics = StandbyAodPolicy.resolveLayoutMetrics(
-        canvasWidth = canvasWidth.value,
-        canvasHeight = canvasHeight.value,
+    val landscapeMetrics = StandbyAodPolicy.resolveLayoutMetrics(
+        canvasWidth = landscapeW,
+        canvasHeight = landscapeH,
         cutoutLeft = 0f,
         cutoutRight = 0f,
         density = 1f,
         fullHeightFraction = fullHeightFraction,
     )
+    val portraitMetrics = StandbyAodPolicy.resolveLayoutMetrics(
+        canvasWidth = landscapeH,
+        canvasHeight = landscapeW,
+        cutoutLeft = 0f,
+        cutoutRight = 0f,
+        density = 1f,
+        fullHeightFraction = fullHeightFraction,
+    )
+    val metrics = when {
+        p <= 0.0001f -> landscapeMetrics
+        p >= 0.9999f -> portraitMetrics
+        else -> com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyLayoutMetrics(
+            coverLeft = StandbyAodPolicy.lerp(landscapeMetrics.coverLeft, portraitMetrics.coverLeft, p),
+            coverTop = StandbyAodPolicy.lerp(landscapeMetrics.coverTop, portraitMetrics.coverTop, p),
+            coverSide = StandbyAodPolicy.lerp(landscapeMetrics.coverSide, portraitMetrics.coverSide, p),
+            rightPanelLeft = StandbyAodPolicy.lerp(landscapeMetrics.rightPanelLeft, portraitMetrics.rightPanelLeft, p),
+            rightPanelTop = StandbyAodPolicy.lerp(landscapeMetrics.rightPanelTop, portraitMetrics.rightPanelTop, p),
+            rightPanelRight = StandbyAodPolicy.lerp(landscapeMetrics.rightPanelRight, portraitMetrics.rightPanelRight, p),
+            rightPanelBottom = StandbyAodPolicy.lerp(landscapeMetrics.rightPanelBottom, portraitMetrics.rightPanelBottom, p),
+            coverWidth = StandbyAodPolicy.lerp(landscapeMetrics.coverWidth, portraitMetrics.coverWidth, p),
+            coverCoreWidth = StandbyAodPolicy.lerp(landscapeMetrics.coverCoreWidth, portraitMetrics.coverCoreWidth, p),
+            leftBlurWidth = StandbyAodPolicy.lerp(landscapeMetrics.leftBlurWidth, portraitMetrics.leftBlurWidth, p),
+            coverCoreLeftOffset = StandbyAodPolicy.lerp(landscapeMetrics.coverCoreLeftOffset, portraitMetrics.coverCoreLeftOffset, p),
+            coverCoreHeight = StandbyAodPolicy.lerp(landscapeMetrics.coverCoreHeight, portraitMetrics.coverCoreHeight, p),
+            bottomBlurHeight = StandbyAodPolicy.lerp(landscapeMetrics.bottomBlurHeight, portraitMetrics.bottomBlurHeight, p),
+            isPortraitLayout = p >= 0.5f,
+        )
+    }
     val coverSide = metrics.coverSide.dp
     val coverCoreHeight = metrics.coverCoreHeight.coerceIn(1f, metrics.coverSide).dp
-    val coverCorner = StandbyAodPolicy.resolveCoverCornerRadiusPx(
-        coverSidePx = minOf(metrics.coverCoreWidth, metrics.coverCoreHeight),
+    val landscapeCornerPx = StandbyAodPolicy.resolveCoverCornerRadiusPx(
+        coverSidePx = minOf(landscapeMetrics.coverCoreWidth, landscapeMetrics.coverCoreHeight),
         fullHeightFraction = fullHeightFraction,
-        isPortraitLayout = metrics.isPortraitLayout,
-    ).dp
+        isPortraitLayout = false,
+    )
+    val portraitCornerPx = StandbyAodPolicy.resolveCoverCornerRadiusPx(
+        coverSidePx = minOf(portraitMetrics.coverCoreWidth, portraitMetrics.coverCoreHeight),
+        fullHeightFraction = fullHeightFraction,
+        isPortraitLayout = true,
+    )
+    val coverCorner = StandbyAodPolicy.lerp(landscapeCornerPx, portraitCornerPx, p).dp
     val coverElevation = (
         StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP *
             StandbyAodPolicy.resolveCoverElevationFraction(fullHeightFraction)
     ).dp
-    val fadeFraction = StandbyAodPolicy.resolveCoverFadeFraction(fullHeightFraction)
+    val orientationFadeEnvelope = when {
+        p <= 0.001f || p >= 0.999f -> 1f
+        p < 0.5f -> (1f - p / 0.5f).coerceIn(0f, 1f)
+        else -> ((p - 0.5f) / 0.5f).coerceIn(0f, 1f)
+    }
+    val fadeFraction = StandbyAodPolicy.resolveCoverFadeFraction(fullHeightFraction) * orientationFadeEnvelope
+    val orientationContentPulse = sin(p * PI).toFloat().coerceIn(0f, 1f)
+    val orientationContentAlpha = 1f - 0.65f * orientationContentPulse
+    val orientationContentScale = 1f - 0.04f * orientationContentPulse
     val density = LocalDensity.current
     val coverWidthPx = with(density) { metrics.coverWidth.dp.toPx() }
     val coverHeightPx = with(density) { metrics.coverSide.dp.toPx() }
@@ -608,8 +672,15 @@ private fun LockScreenStandbyScreen(
             locale = activeLocale,
         )
     }
-    val previewTimeline = remember(previewPayload.supportsStageTwo) {
-        StandbyNotificationPolicy.buildTimeline(previewPayload.supportsStageTwo)
+    val portraitSingleStageDetails = StandbyNotificationPolicy.usesPortraitSingleStageDetails(
+        isPortrait = canvasHeight.value > canvasWidth.value,
+        mode = previewPayload.mode,
+    )
+    val previewTimeline = remember(previewPayload.supportsStageTwo, portraitSingleStageDetails) {
+        StandbyNotificationPolicy.buildTimeline(
+            supportsStageTwo = previewPayload.supportsStageTwo,
+            portraitSingleStageDetails = portraitSingleStageDetails,
+        )
     }
     var previewNotificationElapsedMs by remember { mutableFloatStateOf(0f) }
     val notificationElapsedOverride = LocalStandbyNotificationPreviewElapsedMs.current
@@ -647,6 +718,7 @@ private fun LockScreenStandbyScreen(
         canvasWidth.value,
         canvasHeight.value,
         previewPayload.shortSubtitle.isNotEmpty(),
+        portraitSingleStageDetails,
     ) {
         StandbyNotificationPolicy.resolveLayout(
             canvasWidth = canvasWidth.value,
@@ -655,6 +727,7 @@ private fun LockScreenStandbyScreen(
             cutoutRight = 0f,
             density = 1f,
             hasSubtitle = previewPayload.shortSubtitle.isNotEmpty(),
+            portraitSingleStageDetails = portraitSingleStageDetails,
         )
     }
     val notificationFrame = if (previewNotificationPlaying) {
@@ -875,7 +948,18 @@ private fun LockScreenStandbyScreen(
             Column(
                 modifier = Modifier
                     .offset(x = metrics.rightPanelLeft.dp, y = metrics.rightPanelTop.dp)
-                    .size(metrics.rightPanelWidth.dp, metrics.rightPanelHeight.dp),
+                    .size(metrics.rightPanelWidth.dp, metrics.rightPanelHeight.dp)
+                    .then(
+                        if (orientationContentPulse > 0.001f) {
+                            Modifier.graphicsLayer {
+                                alpha = orientationContentAlpha
+                                scaleX = orientationContentScale
+                                scaleY = orientationContentScale
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
             Row(modifier = Modifier.fillMaxWidth()) {
                 Text(
@@ -1042,6 +1126,7 @@ private fun LockScreenStandbyScreen(
                 payload = previewPayload,
                 layout = notificationLayout,
                 frame = notificationFrame,
+                portraitSingleStageDetails = portraitSingleStageDetails,
             )
         }
     }
@@ -1053,6 +1138,7 @@ private fun StandbyNotificationPreviewOverlay(
     payload: StandbyNotificationPayload,
     layout: StandbyNotificationLayout,
     frame: StandbyNotificationFrame,
+    portraitSingleStageDetails: Boolean = false,
 ) {
     val densityPx = LocalDensity.current.density
     val iconSideDp = layout.stageOneIconSide.dp
@@ -1071,6 +1157,139 @@ private fun StandbyNotificationPreviewOverlay(
         Modifier.blur(frame.stageTwoContentBlurRadiusDp.dp, BlurredEdgeTreatment.Unbounded)
     } else {
         Modifier
+    }
+    if (portraitSingleStageDetails) {
+        val iconSidePx = (layout.stageOneIconSide * densityPx).roundToInt().coerceAtLeast(1)
+        val stageOneWidthPx = (layout.stageOneTextWidth * densityPx).roundToInt().coerceAtLeast(1)
+        val iconToTextGapPx = (
+            (layout.stageOneTextTop - (layout.stageOneIconCenterY + layout.stageOneIconSide / 2f))
+                .coerceAtLeast(0f) * densityPx
+            )
+        val verticalMarginPx = StandbyNotificationPolicy.SAFE_VERTICAL_MARGIN_DP * densityPx
+        Layout(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = frame.scrimAlpha))
+                .testTag(AOD_STANDBY_NOTIFICATION_PREVIEW_TEST_TAG),
+            content = {
+                Box(
+                    modifier = Modifier
+                        .size(iconSideDp)
+                        .graphicsLayer {
+                            translationX = frame.iconCenterX * densityPx - iconHalfPx
+                            translationY = frame.iconCenterY * densityPx - iconHalfPx
+                            scaleX = frame.iconScale
+                            scaleY = frame.iconScale
+                            alpha = frame.iconAlpha
+                        }
+                        .then(iconBlurModifier),
+                ) {
+                    if (payload.useCircularAvatar) {
+                        StandbyPreviewContactAvatar(
+                            shadowElevation = StandbyNotificationPolicy.ICON_ELEVATION_DP.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (payload.hasAppBadge) {
+                            val badgeSide = (layout.stageOneIconSide * StandbyNotificationPolicy.APP_BADGE_SIZE_FRACTION).dp
+                            StandbyPreviewMessagesBadge(
+                                cornerRadius = badgeSide * StandbyNotificationPolicy.ICON_CORNER_FRACTION,
+                                shadowElevation = StandbyNotificationPolicy.APP_BADGE_ELEVATION_DP.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(badgeSide)
+                                    .graphicsLayer {
+                                        scaleX = frame.appBadgeScale
+                                        scaleY = frame.appBadgeScale
+                                        alpha = frame.appBadgeAlpha
+                                    },
+                            )
+                        }
+                    } else {
+                        StandbyPreviewMessagesBadge(
+                            cornerRadius = iconSideDp * StandbyNotificationPolicy.ICON_CORNER_FRACTION,
+                            shadowElevation = StandbyNotificationPolicy.ICON_ELEVATION_DP.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .width(layout.stageOneTextWidth.dp)
+                        .then(stageOneBlurModifier),
+                ) {
+                    Text(
+                        text = payload.primaryTitle,
+                        color = Color(StandbyNotificationPolicy.COLOR_TITLE_PRIMARY_ARGB),
+                        fontSize = layout.stageOneTitleSizeSp.sp,
+                        fontFamily = TitleFont,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = frame.stageOneTextAlpha
+                            translationY = frame.stageOneTextTranslationY * densityPx
+                            scaleX = frame.stageOneTextScale
+                            scaleY = frame.stageOneTextScale
+                        },
+                    )
+                    if (payload.shortSubtitle.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(StandbyNotificationPolicy.STAGE_TWO_BODY_TOP_GAP_DP.dp))
+                        Text(
+                            text = payload.shortSubtitle,
+                            color = Color(StandbyNotificationPolicy.COLOR_BODY_SOFT_ARGB),
+                            fontSize = layout.stageOneSubtitleSizeSp.sp,
+                            fontFamily = ArtistFont,
+                            lineHeight = (layout.stageOneSubtitleSizeSp * StandbyNotificationPolicy.STAGE_TWO_BODY_LINE_MULTIPLIER).sp,
+                            textAlign = TextAlign.Center,
+                            maxLines = StandbyNotificationPolicy.STAGE_TWO_BODY_MAX_LINES,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.graphicsLayer {
+                                alpha = frame.stageOneSubtitleAlpha
+                                translationY = frame.stageOneSubtitleTranslationY * densityPx
+                                scaleX = frame.stageOneSubtitleScale
+                                scaleY = frame.stageOneSubtitleScale
+                            },
+                        )
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val maxW = constraints.maxWidth.coerceAtLeast(1)
+            val maxH = constraints.maxHeight.coerceAtLeast(1)
+            val iconPlaceable = measurables[0].measure(
+                Constraints.fixed(iconSidePx, iconSidePx),
+            )
+            val maxTextH = (maxH - verticalMarginPx * 2f - iconSidePx - iconToTextGapPx)
+                .roundToInt()
+                .coerceAtLeast(1)
+            val textPlaceable = measurables[1].measure(
+                Constraints(
+                    minWidth = stageOneWidthPx,
+                    maxWidth = stageOneWidthPx,
+                    minHeight = 0,
+                    maxHeight = maxTextH,
+                ),
+            )
+            val verticalShiftPx = StandbyNotificationPolicy.resolvePortraitSingleStageVerticalShift(
+                canvasHeight = maxH.toFloat(),
+                stageOneIconCenterY = layout.stageOneIconCenterY * densityPx,
+                stageOneIconSide = layout.stageOneIconSide * densityPx,
+                stageOneTextTop = layout.stageOneTextTop * densityPx,
+                measuredTextHeight = textPlaceable.height.toFloat(),
+                cutoutTop = 0f,
+                cutoutBottom = 0f,
+                density = densityPx,
+            )
+            val textLeft = ((maxW - textPlaceable.width) / 2f).roundToInt()
+            val textTop = (layout.stageOneTextTop * densityPx + verticalShiftPx).roundToInt()
+            layout(maxW, maxH) {
+                iconPlaceable.placeRelative(0, verticalShiftPx.roundToInt())
+                textPlaceable.placeRelative(textLeft, textTop)
+            }
+        }
+        return
     }
     Box(
         modifier = Modifier

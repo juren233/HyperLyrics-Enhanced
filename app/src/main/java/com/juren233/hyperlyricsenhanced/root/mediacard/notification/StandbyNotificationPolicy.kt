@@ -326,11 +326,14 @@ internal object StandbyNotificationPolicy {
     // ---- 排版字号与颜色 ----
     const val STAGE_ONE_TITLE_SIZE_SP = 26f
     const val STAGE_ONE_SUBTITLE_SIZE_SP = 16f
+    const val STAGE_ONE_SUBTITLE_TOP_GAP_DP = 6f
     const val STAGE_TWO_META_SIZE_SP = 14f
     const val STAGE_TWO_HEADLINE_SIZE_SP = 24f
     const val STAGE_TWO_BODY_SIZE_SP = 24f
+    const val STAGE_TWO_BODY_TOP_GAP_DP = 8f
     const val STAGE_TWO_BODY_MAX_LINES = 3
     const val STAGE_TWO_BODY_LINE_MULTIPLIER = 1.2f
+    const val SAFE_VERTICAL_MARGIN_DP = 12f
 
     const val COLOR_TITLE_PRIMARY_ARGB = 0xFAFFFFFF.toInt()
     const val COLOR_BODY_SOFT_ARGB = 0xB8FFFFFF.toInt()
@@ -477,7 +480,38 @@ internal object StandbyNotificationPolicy {
         )
     }
 
-    fun buildTimeline(supportsStageTwo: Boolean): StandbyNotificationTimeline {
+    /**
+     * 仅在实际 Standby 画布为竖屏且通知模式为 `CONTENT` 时启用单阶段详情展示：
+     * 独立于 `payload.supportsStageTwo`，避免短正文或纯标题通知漏掉统一的字号与排版规则。
+     */
+    fun usesPortraitSingleStageDetails(isPortrait: Boolean, mode: Int): Boolean =
+        isPortrait && sanitizeMode(mode) == RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT
+
+    fun buildTimeline(
+        supportsStageTwo: Boolean,
+        portraitSingleStageDetails: Boolean = false,
+    ): StandbyNotificationTimeline {
+        if (portraitSingleStageDetails) {
+            // 竖屏详情态不做二阶段缩移/切换，仅用一阶段停留；原有二阶段的通知保留其总阅读时长。
+            val holdDurationMs = if (supportsStageTwo) {
+                TWO_STAGE_SHORT_HOLD_DURATION_MS + EXPAND_DURATION_MS + STAGE_TWO_HOLD_DURATION_MS
+            } else {
+                SINGLE_STAGE_HOLD_DURATION_MS
+            }
+            val exitStart = ENTER_DURATION_MS + holdDurationMs
+            return StandbyNotificationTimeline(
+                supportsStageTwo = false,
+                enterDurationMs = ENTER_DURATION_MS,
+                stageOneHoldDurationMs = holdDurationMs,
+                expandStartMs = exitStart,
+                expandDurationMs = 0L,
+                stageTwoHoldStartMs = exitStart,
+                stageTwoHoldDurationMs = 0L,
+                exitStartMs = exitStart,
+                exitDurationMs = EXIT_DURATION_MS,
+                totalDurationMs = exitStart + EXIT_DURATION_MS,
+            )
+        }
         return if (supportsStageTwo) {
             val expandStart = ENTER_DURATION_MS + TWO_STAGE_SHORT_HOLD_DURATION_MS
             val stageTwoStart = expandStart + EXPAND_DURATION_MS
@@ -511,6 +545,39 @@ internal object StandbyNotificationPolicy {
         }
     }
 
+    /**
+     * 按真实测量后的文字高度将竖屏单阶段详情整体居中，并约束在上下挖孔安全区内，
+     * 返回需同步叠加到头像与文字组的纵向偏移（单位与输入坐标一致）。
+     */
+    fun resolvePortraitSingleStageVerticalShift(
+        canvasHeight: Float,
+        stageOneIconCenterY: Float,
+        stageOneIconSide: Float,
+        stageOneTextTop: Float,
+        measuredTextHeight: Float,
+        cutoutTop: Float,
+        cutoutBottom: Float,
+        density: Float,
+    ): Float {
+        val safeH = canvasHeight.coerceAtLeast(1f)
+        val safeDensity = density.coerceAtLeast(0.01f)
+        val topClearance = max(
+            SAFE_VERTICAL_MARGIN_DP * safeDensity,
+            cutoutTop.coerceAtLeast(0f) + SAFE_VERTICAL_MARGIN_DP * safeDensity,
+        )
+        val bottomClearance = max(
+            SAFE_VERTICAL_MARGIN_DP * safeDensity,
+            cutoutBottom.coerceAtLeast(0f) + SAFE_VERTICAL_MARGIN_DP * safeDensity,
+        )
+        val safeTextH = measuredTextHeight.coerceAtLeast(0f)
+        val stackTop = stageOneIconCenterY - stageOneIconSide / 2f
+        val stackBottom = stageOneTextTop + safeTextH
+        val stackHeight = (stackBottom - stackTop).coerceAtLeast(0f)
+        val maxStackTop = (safeH - bottomClearance - stackHeight).coerceAtLeast(topClearance)
+        val desiredTop = ((safeH - stackHeight) / 2f).coerceIn(topClearance, maxStackTop)
+        return desiredTop - stackTop
+    }
+
     private const val PORTRAIT_STAGE_TWO_ICON_WIDTH_FRACTION = 0.20f
     private const val PORTRAIT_STAGE_TWO_ICON_TEXT_GAP_DP = 16f
 
@@ -523,11 +590,13 @@ internal object StandbyNotificationPolicy {
         hasSubtitle: Boolean,
         cutoutTop: Float = 0f,
         cutoutBottom: Float = 0f,
+        portraitSingleStageDetails: Boolean = false,
     ): StandbyNotificationLayout {
         val safeW = canvasWidth.coerceAtLeast(1f)
         val safeH = canvasHeight.coerceAtLeast(1f)
         val safeDensity = density.coerceAtLeast(0.01f)
         val isPortrait = safeH > safeW
+        val useSingleStageDetails = isPortrait && portraitSingleStageDetails
         val shortSidePx = minOf(safeW, safeH)
         val shortSideDp = shortSidePx / safeDensity
         val heightScale = (shortSideDp / StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP).coerceIn(0.85f, 1.35f)
@@ -550,15 +619,43 @@ internal object StandbyNotificationPolicy {
             (safeH * STAGE_TWO_ICON_HEIGHT_FRACTION).coerceAtLeast(1f)
         }
         val iconToTextGap = 16f * heightScale * safeDensity
-        val estimatedTitleHeight = 34f * heightScale * safeDensity
-        val estimatedSubtitleHeight = if (hasSubtitle) 34f * heightScale * safeDensity else 0f
+        val estimatedTitleHeight = if (useSingleStageDetails) {
+            STAGE_TWO_HEADLINE_SIZE_SP * 1.25f * heightScale * safeDensity
+        } else {
+            34f * heightScale * safeDensity
+        }
+        val estimatedSubtitleHeight = if (hasSubtitle) {
+            if (useSingleStageDetails) {
+                (STAGE_TWO_BODY_TOP_GAP_DP + STAGE_TWO_BODY_SIZE_SP * STAGE_TWO_BODY_LINE_MULTIPLIER * heightScale) * safeDensity
+            } else {
+                34f * heightScale * safeDensity
+            }
+        } else {
+            0f
+        }
         val stackHeight = stageOneIconSide + iconToTextGap + estimatedTitleHeight + estimatedSubtitleHeight
         val minTopClearance = if (isPortrait) {
-            max(12f * safeDensity, cutoutTop.coerceAtLeast(0f) + 12f * safeDensity)
+            max(
+                SAFE_VERTICAL_MARGIN_DP * safeDensity,
+                cutoutTop.coerceAtLeast(0f) + SAFE_VERTICAL_MARGIN_DP * safeDensity,
+            )
         } else {
-            12f * safeDensity
+            SAFE_VERTICAL_MARGIN_DP * safeDensity
         }
-        val stackTop = ((safeH - stackHeight) / 2f).coerceAtLeast(minTopClearance)
+        val minBottomClearance = if (isPortrait) {
+            max(
+                SAFE_VERTICAL_MARGIN_DP * safeDensity,
+                cutoutBottom.coerceAtLeast(0f) + SAFE_VERTICAL_MARGIN_DP * safeDensity,
+            )
+        } else {
+            SAFE_VERTICAL_MARGIN_DP * safeDensity
+        }
+        val stackTop = if (useSingleStageDetails) {
+            val maxStackTop = (safeH - minBottomClearance - stackHeight).coerceAtLeast(minTopClearance)
+            ((safeH - stackHeight) / 2f).coerceIn(minTopClearance, maxStackTop)
+        } else {
+            ((safeH - stackHeight) / 2f).coerceAtLeast(minTopClearance)
+        }
 
         val stageOneIconCenterX = safeW / 2f
         val stageOneIconCenterY = stackTop + stageOneIconSide / 2f
@@ -596,6 +693,17 @@ internal object StandbyNotificationPolicy {
                 .coerceAtLeast(safeW * 0.25f)
         }
 
+        val resolvedStageOneTitleSizeSp = if (useSingleStageDetails) {
+            STAGE_TWO_HEADLINE_SIZE_SP * heightScale
+        } else {
+            STAGE_ONE_TITLE_SIZE_SP * heightScale
+        }
+        val resolvedStageOneSubtitleSizeSp = if (useSingleStageDetails) {
+            STAGE_TWO_BODY_SIZE_SP * heightScale
+        } else {
+            STAGE_ONE_SUBTITLE_SIZE_SP * heightScale
+        }
+
         return StandbyNotificationLayout(
             stageOneIconSide = stageOneIconSide,
             stageTwoIconSide = stageTwoIconSide,
@@ -607,8 +715,8 @@ internal object StandbyNotificationPolicy {
             stageTwoIconCenterY = stageTwoIconCenterY,
             stageTwoTextLeft = stageTwoTextLeft,
             stageTwoTextWidth = stageTwoTextWidth,
-            stageOneTitleSizeSp = STAGE_ONE_TITLE_SIZE_SP * heightScale,
-            stageOneSubtitleSizeSp = STAGE_ONE_SUBTITLE_SIZE_SP * heightScale,
+            stageOneTitleSizeSp = resolvedStageOneTitleSizeSp,
+            stageOneSubtitleSizeSp = resolvedStageOneSubtitleSizeSp,
             stageTwoMetaSizeSp = STAGE_TWO_META_SIZE_SP * heightScale,
             stageTwoHeadlineSizeSp = STAGE_TWO_HEADLINE_SIZE_SP * heightScale,
             stageTwoBodySizeSp = STAGE_TWO_BODY_SIZE_SP * heightScale,

@@ -29,6 +29,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.text.TextUtils
 import android.view.Display
 import android.view.DisplayCutout
 import android.view.Gravity
@@ -60,6 +61,7 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.background.AppleLyricsFlo
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowBackgroundView
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTimeline
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.SharedAmbientFlowClock
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -109,6 +111,7 @@ class NotificationMediaAodStandbyTest {
     fun setUp() {
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
+        SharedAmbientFlowClock.resetForTest()
         activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         shadowOf(activity.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
         prefs = activity.getSharedPreferences("standby_test_prefs", Context.MODE_PRIVATE)
@@ -153,9 +156,17 @@ class NotificationMediaAodStandbyTest {
 
             assertEquals(1080, standby.root.width)
             assertEquals(2400, standby.root.height)
-            assertEquals(2400, standby.root.landscapeCanvas.width)
-            assertEquals(1080, standby.root.landscapeCanvas.height)
-            assertEquals(90f, standby.root.landscapeCanvas.rotation, 0.001f)
+            // 背景流光层（morphFrame.landscapeCanvas）锁定正立竖屏画布 1080x2400 / 0°，
+            // 前景封面与内容层仍按横屏策略互换宽高并旋转 +90°。
+            assertEquals(1080, standby.root.landscapeCanvas.width)
+            assertEquals(2400, standby.root.landscapeCanvas.height)
+            assertEquals(0f, standby.root.landscapeCanvas.rotation, 0.001f)
+            assertEquals(2400, standby.root.heroCoverLayer.heroCanvas.width)
+            assertEquals(1080, standby.root.heroCoverLayer.heroCanvas.height)
+            assertEquals(90f, standby.root.heroCoverLayer.heroCanvas.rotation, 0.001f)
+            assertEquals(2400, standby.root.contentMorphFrame.landscapeCanvas.width)
+            assertEquals(1080, standby.root.contentMorphFrame.landscapeCanvas.height)
+            assertEquals(90f, standby.root.contentMorphFrame.landscapeCanvas.rotation, 0.001f)
             assertFalse(standby.root.isClickable)
             assertFalse(standby.root.isFocusable)
         } finally {
@@ -1826,8 +1837,9 @@ class NotificationMediaAodStandbyTest {
                 standby.coverCard.translationY,
                 0.01f,
             )
+            // 默认竖屏宿主下无卡片兜底不再施加 -12° 误转。
             assertEquals(
-                StandbyAodPolicy.ENTER_COVER_FALLBACK_ROTATION_DEG,
+                0f,
                 standby.coverCard.rotation,
                 0.01f,
             )
@@ -3111,10 +3123,21 @@ class NotificationMediaAodStandbyTest {
                 secondaryTypeface = null,
             )
             standbyExitProbe.animateEnter(anchor = lockAnchor, nativeAlbumView = nativeAlbum)
-            assertTrue(
-                "p=0 时 flowBackground 必须按卡片比例收缩进 lockAnchor.cardRect",
-                standbyExitProbe.flowBackground.scaleX < 0.5f && standbyExitProbe.flowBackground.scaleY < 0.99f,
+            assertEquals(
+                "p=0 时 flowBackground 必须等比缩放（scaleX == scaleY），严禁压扁竖屏流光",
+                standbyExitProbe.flowBackground.scaleX,
+                standbyExitProbe.flowBackground.scaleY,
+                0.001f,
             )
+            val bgGeometry = standbyExitProbe.root.resolveBackgroundCanvasGeometryForContainer(
+                rootContainer.width,
+                rootContainer.height,
+            )
+            val expectedMorphScale = maxOf(
+                lockAnchor.cardRect.width / bgGeometry.canvasWidth.toFloat(),
+                lockAnchor.cardRect.height / bgGeometry.canvasHeight.toFloat(),
+            )
+            assertEquals(expectedMorphScale, standbyExitProbe.flowBackground.scaleX, 0.001f)
             idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
             assertEquals(1f, standbyExitProbe.flowBackground.scaleX, 0.001f)
             assertEquals(1f, standbyExitProbe.flowBackground.scaleY, 0.001f)
@@ -3640,7 +3663,10 @@ class NotificationMediaAodStandbyTest {
         try {
             // 验证首帧布局完成前（flowBackground.width == 0）pivot 兜底对齐画布中心，不偏向 (0,0)
             assertEquals(0, unlaidStandby.flowBackground.width)
-            val geometry = StandbyAodPolicy.resolveCanvasGeometry(rootContainer.width, rootContainer.height)
+            val bgGeometry = unlaidStandby.root.resolveBackgroundCanvasGeometryForContainer(
+                rootContainer.width,
+                rootContainer.height,
+            )
             val enterAnchor = StandbyTransitionAnchor(
                 cardRect = StandbyRect(74f, 1188f, 1126f, 1734f), // 1053x546 (0.95x Full AOD)
                 albumRect = StandbyRect(121f, 1231f, 276f, 1386f), // 155x155
@@ -3648,8 +3674,8 @@ class NotificationMediaAodStandbyTest {
                 albumCornerRadiusPx = 28f,
             )
             unlaidStandby.animateEnter(anchor = enterAnchor, fromDesktop = false)
-            assertEquals(geometry.canvasWidth / 2f, unlaidStandby.flowBackground.pivotX, 0.5f)
-            assertEquals(geometry.canvasHeight / 2f, unlaidStandby.flowBackground.pivotY, 0.5f)
+            assertEquals(bgGeometry.canvasWidth / 2f, unlaidStandby.flowBackground.pivotX, 0.5f)
+            assertEquals(bgGeometry.canvasHeight / 2f, unlaidStandby.flowBackground.pivotY, 0.5f)
         } finally {
             unlaidStandby.release()
         }
@@ -3727,32 +3753,32 @@ class NotificationMediaAodStandbyTest {
             assertEquals(expandedLockCard.cardRect.right, finalClip.right, 1f)
             assertEquals(expandedLockCard.cardRect.bottom, finalClip.bottom, 1f)
 
-            val geometry = StandbyAodPolicy.resolveCanvasGeometry(1200, 2670)
+            val bgGeometry = StandbyAodPolicy.resolveCanvasGeometry(
+                containerWidth = 1200,
+                containerHeight = 2670,
+                orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            )
             val expectedLocalCenter = StandbyAodPolicy.mapContainerPointToCanvas(
-                geometry = geometry,
+                geometry = bgGeometry,
                 containerX = expandedLockCard.cardRect.centerX,
                 containerY = expandedLockCard.cardRect.centerY,
             )
             assertEquals(
-                expectedLocalCenter.x - geometry.canvasWidth / 2f,
+                expectedLocalCenter.x - bgGeometry.canvasWidth / 2f,
                 standby.flowBackground.translationX,
                 1f,
             )
             assertEquals(
-                expectedLocalCenter.y - geometry.canvasHeight / 2f,
+                expectedLocalCenter.y - bgGeometry.canvasHeight / 2f,
                 standby.flowBackground.translationY,
                 1f,
             )
-            assertEquals(
-                expandedLockCard.cardRect.height,
-                standby.flowBackground.scaleX * geometry.canvasWidth,
-                1f,
+            val expectedUniformScale = maxOf(
+                expandedLockCard.cardRect.width / bgGeometry.canvasWidth.toFloat(),
+                expandedLockCard.cardRect.height / bgGeometry.canvasHeight.toFloat(),
             )
-            assertEquals(
-                expandedLockCard.cardRect.width,
-                standby.flowBackground.scaleY * geometry.canvasHeight,
-                1f,
-            )
+            assertEquals(expectedUniformScale, standby.flowBackground.scaleX, 0.001f)
+            assertEquals(expectedUniformScale, standby.flowBackground.scaleY, 0.001f)
             assertEquals(expandedLockCard.albumRect!!.top, requireNotNull(standby.transitionAnchorSnapshot?.albumRect).top, 0.5f)
             assertEquals(1f, nativeAlbum.alpha, 0.001f)
             assertNull(state.standbyOverlay)
@@ -5295,12 +5321,12 @@ class NotificationMediaAodStandbyTest {
         )
         assertTrue(standby.root.heroCoverLayer.scaleX < 1f)
         assertEquals(
-            standby.root.landscapeCanvas.width / 2f,
+            standby.root.contentMorphFrame.landscapeCanvas.width / 2f,
             standby.contentUnderlayLayer.pivotX,
             0.5f,
         )
         assertEquals(
-            standby.root.landscapeCanvas.height / 2f,
+            standby.root.contentMorphFrame.landscapeCanvas.height / 2f,
             standby.contentUnderlayLayer.pivotY,
             0.5f,
         )
@@ -7891,7 +7917,8 @@ class NotificationMediaAodStandbyTest {
             assertEquals(2400, standby.root.landscapeCanvas.height)
             assertEquals(1, createdRenderers.size)
 
-            // 锁屏旋转被系统锁在 ROTATION_0 竖屏窗口，此时设备横持左抬 (270°) -> 五层同源切为 +90° 横屏，不重建媒体/流光。
+            // 锁屏旋转被系统锁在 ROTATION_0 竖屏窗口，此时设备横持左抬 (270°) ->
+            // 背景流光层（morphFrame.landscapeCanvas）锁定正立竖屏 0°/1080x2400，其余四层同源切为 +90° 横屏，不重建媒体/流光。
             standby.root.notificationLayer.visibility = View.VISIBLE
             standby.root.chargingLayer.visibility = View.VISIBLE
             standby.root.notifySensorOrientationForTest(270)
@@ -7901,19 +7928,22 @@ class NotificationMediaAodStandbyTest {
             )
             rootContainer.layout(0, 0, 1080, 2400)
 
-            assertEquals(90f, standby.root.landscapeCanvas.rotation, 0.001f)
+            assertEquals(0f, standby.root.landscapeCanvas.rotation, 0.001f)
+            assertEquals(1080, standby.root.landscapeCanvas.width)
+            assertEquals(2400, standby.root.landscapeCanvas.height)
             assertEquals(90f, standby.root.heroCoverLayer.heroCanvas.rotation, 0.001f)
             assertEquals(90f, standby.root.contentMorphFrame.landscapeCanvas.rotation, 0.001f)
             assertEquals(90f, standby.root.notificationLayer.notificationCanvas.rotation, 0.001f)
             assertEquals(90f, standby.root.chargingLayer.chargingCanvas.rotation, 0.001f)
-            assertEquals(2400, standby.root.landscapeCanvas.width)
-            assertEquals(1080, standby.root.landscapeCanvas.height)
+            assertEquals(2400, standby.root.heroCoverLayer.heroCanvas.width)
+            assertEquals(1080, standby.root.heroCoverLayer.heroCanvas.height)
             assertEquals(1, createdRenderers.size)
             assertEquals(0, releasedRenderers.size)
 
             // 未知 (-1) 必须保持最近有效方向（90°）。
             standby.root.notifySensorOrientationForTest(-1)
-            assertEquals(90f, standby.root.landscapeCanvas.rotation, 0.001f)
+            assertEquals(90f, standby.root.heroCoverLayer.heroCanvas.rotation, 0.001f)
+            assertEquals(0f, standby.root.landscapeCanvas.rotation, 0.001f)
 
             // 切至固定竖屏时立刻注销监听并切回 0° 竖屏。
             standby.bind(
@@ -8074,7 +8104,11 @@ class NotificationMediaAodStandbyTest {
             assertEquals(0f, standby.coverCard.elevation, 0.01f)
             val fadeLayout = standby.coverCard as StandbyCoverFadeFrameLayout
             assertFalse("竖屏动态全出血稳态不留卡片圆角硬裁剪", fadeLayout.clipToOutline)
-            assertTrue(standby.rightPanel.top >= 1380)
+            assertEquals(
+                (1440f * StandbyAodPolicy.PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION),
+                standby.rightPanel.top.toFloat(),
+                1.5f,
+            )
 
             // 3. 验证竖屏锚定进场 morph 在 p=0..1 始终为 0° 且稳态无圆角。
             val anchor = StandbyTransitionAnchor(
@@ -8136,6 +8170,817 @@ class NotificationMediaAodStandbyTest {
             assertEquals(0f, standby.root.notificationLayer.notificationCanvas.rotation, 0.001f)
         } finally {
             standby.release()
+        }
+    }
+
+    @Test
+    fun `apple lyrics flow locks portrait buffer across targets and center crops uniformly`() {
+        val artworkBitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val artwork = requireNotNull(MediaFlowArtwork.prepare(artworkBitmap, blur = false))
+        val renderer = AppleLyricsFlowRenderer(activity, artwork)
+        val wideTarget = Bitmap.createBitmap(400, 120, Bitmap.Config.ARGB_8888)
+        val tallTarget = Bitmap.createBitmap(120, 400, Bitmap.Config.ARGB_8888)
+        try {
+            val (bufW, bufH) = renderer.portraitBufferSizeForTest
+            assertTrue("竖屏基准缓冲必须满足 bufW < bufH: ${bufW}x${bufH}", bufW < bufH)
+
+            // 无论目标为宽扁卡片还是竖屏全屏，同一渲染器均复用竖屏基准缓冲。
+            renderer.draw(Canvas(wideTarget), 400, 120, seconds = 1f, fraction = 1f, tone = MediaFlowTone.DARK)
+            assertTrue(renderer.hasReadyFrontFrame(400, 120))
+            assertTrue(renderer.hasReadyFrontFrame(120, 400))
+            assertEquals(bufW to bufH, renderer.portraitBufferSizeForTest)
+
+            // 正方形或无效分辨率回退到 StandbyAodPolicy 参考竖屏比例且 bufW < bufH。
+            val expectedFallbackRatio =
+                StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP /
+                    StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP
+            val (sqW, sqH) = AppleLyricsFlowRenderer.resolvePortraitReferenceSize(1000, 1000)
+            assertTrue(sqW < sqH)
+            assertEquals(expectedFallbackRatio, sqW.toFloat() / sqH.toFloat(), 0.01f)
+            val (badW, badH) = AppleLyricsFlowRenderer.resolvePortraitReferenceSize(0, -10)
+            assertTrue(badW < badH)
+            assertEquals(expectedFallbackRatio, badW.toFloat() / badH.toFloat(), 0.01f)
+
+            // Center-Crop 矩阵必须等比缩放（scaleX == scaleY），无旋转，居中映射。
+            val values = FloatArray(9)
+            val wideMatrix = AppleLyricsFlowRenderer.computeCenterCropMatrix(
+                bufferW = 50,
+                bufferH = 100,
+                targetWidth = 400f,
+                targetHeight = 120f,
+            )
+            wideMatrix.getValues(values)
+            assertEquals(values[android.graphics.Matrix.MSCALE_X], values[android.graphics.Matrix.MSCALE_Y], 0.0001f)
+            assertEquals(0f, values[android.graphics.Matrix.MSKEW_X], 0.0001f)
+            assertEquals(0f, values[android.graphics.Matrix.MSKEW_Y], 0.0001f)
+            val center = floatArrayOf(25f, 50f)
+            wideMatrix.mapPoints(center)
+            assertEquals(200f, center[0], 0.01f)
+            assertEquals(60f, center[1], 0.01f)
+        } finally {
+            renderer.release()
+            wideTarget.recycle()
+            tallTarget.recycle()
+            artworkBitmap.recycle()
+        }
+    }
+
+    @Test
+    fun `shared phase flow timelines stay synchronized while freezing independently and rotationFrozen isolates`() {
+        val timelineA = MediaFlowTimeline.sharedPhase()
+        val timelineB = MediaFlowTimeline.sharedPhase()
+        timelineA.setPlaying(true)
+        timelineB.setPlaying(true)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+        assertEquals(timelineA.currentTimeSeconds(), timelineB.currentTimeSeconds(), 0.001f)
+
+        // 冻结 A 不得影响 B 推进。
+        timelineA.setFrozen(true)
+        val frozenA = timelineA.currentTimeSeconds()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(200))
+        assertEquals(frozenA, timelineA.currentTimeSeconds(), 0.0001f)
+        assertTrue(timelineB.currentTimeSeconds() > frozenA + 0.1f)
+        timelineA.setFrozen(false)
+        val immediatelyResumedA = timelineA.currentTimeSeconds()
+        assertTrue(
+            "解冻瞬间不得单帧跳回共享时钟: frozenA=$frozenA resumed=$immediatelyResumedA",
+            kotlin.math.abs(immediatelyResumedA - frozenA) < 0.005f,
+        )
+        // 解冻后逐段严格以 1x 匀速推进（无指数追赶加速），且保持与未冻结兄弟视图的固定相位差。
+        val expectedGap = timelineB.currentTimeSeconds() - immediatelyResumedA
+        var prevA = immediatelyResumedA
+        var prevB = timelineB.currentTimeSeconds()
+        for (dtMs in listOf(16L, 100L, 500L, 1_500L, 4_000L)) {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(dtMs))
+            val curA = timelineA.currentTimeSeconds()
+            val curB = timelineB.currentTimeSeconds()
+            val expectedDelta = dtMs / 1_000f
+            assertEquals("解冻后 A 必须严格 1x 推进 (+${dtMs}ms)", expectedDelta, curA - prevA, 0.005f)
+            assertEquals("未冻结兄弟 B 必须严格 1x 推进 (+${dtMs}ms)", expectedDelta, curB - prevB, 0.005f)
+            assertEquals("A/B 相位差必须保持恒定", expectedGap, curB - curA, 0.005f)
+            prevA = curA
+            prevB = curB
+        }
+
+        // MediaFlowBackgroundView.rotationFrozen 与其余冻结标志严格独立。
+        val flowView = MediaFlowBackgroundView(activity, timeline = timelineA, appleMusicStyle = true)
+        try {
+            flowView.setRotationFrozen(true)
+            flowView.setMorphFrozen(true)
+            assertTrue(flowView.isRotationFrozenForTest)
+            assertTrue(flowView.isFrozenForTest)
+            flowView.setMorphFrozen(false)
+            assertTrue("rotationFrozen 仍开启时总冻结态必须保持", flowView.isFrozenForTest)
+            flowView.setRotationFrozen(false)
+            assertFalse(flowView.isFrozenForTest)
+        } finally {
+            flowView.release()
+        }
+    }
+
+    @Test
+    fun `standby orientation transition animates cover snapshot below hero, reverses mid-flight, and cleans up`() {
+        val styleAuto = lockScreenAodTextStyle(prefs).copy(
+            lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+            standbyOrientationMode = RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+        )
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "rot-anim-song",
+                name = "Rotation Anim",
+                artist = "Tester",
+                lyrics = listOf(RichLyricLine(begin = 0, end = 5_000, text = "Rotating line")),
+            ),
+        )
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val timeline = LyriconDataBridge.timelineSnapshot()
+            val (prepared, activeIndex) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = timeline,
+                style = styleAuto,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+            standby.bind(
+                title = "Rotation Anim",
+                artist = "Tester",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.CYAN),
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = activeIndex,
+                style = styleAuto,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+
+            // 首次布局不得播旋转动画。
+            assertFalse(standby.isOrientationAnimatingForTest)
+            assertFalse(standby.flowBackground.isRotationFrozenForTest)
+
+            // 竖屏 -> 横屏 (270° -> +90°)：触发动画、冻结旋转流光、幽灵快照位于 heroCoverLayer 下方。
+            standby.root.notifySensorOrientationForTest(270)
+            assertTrue("旋转后应启动旋转动画", standby.isOrientationAnimatingForTest)
+            assertTrue("旋转期间应冻结流光 rotationFrozen", standby.flowBackground.isRotationFrozenForTest)
+            assertTrue("旋转期间应持有内容幽灵快照", standby.hasOrientationSnapshotForTest)
+            val firstSnapshot = requireNotNull(standby.orientationSnapshotBitmapForTest)
+            val heroIdx = standby.root.indexOfChild(standby.root.heroCoverLayer)
+            assertTrue("幽灵快照应插入在 heroCoverLayer 下方: heroIdx=$heroIdx", heroIdx >= 3)
+            val snapIdx = (0 until heroIdx).firstOrNull { standby.root.getChildAt(it) is ImageView } ?: -1
+            assertTrue("必须在 heroCoverLayer 下方找到幽灵快照 ImageView: snapIdx=$snapIdx heroIdx=$heroIdx", snapIdx in 2 until heroIdx)
+
+            // 背景层仍锁竖屏 0°/1080x2400。
+            assertEquals(0f, standby.root.landscapeCanvas.rotation, 0.001f)
+            assertEquals(1080, standby.root.landscapeCanvas.width)
+            assertEquals(2400, standby.root.landscapeCanvas.height)
+
+            // 中途折返（横屏 -> 竖屏 0°）：旧快照必须立刻回收，新动画接管且无泄漏。
+            idle(120)
+            standby.root.notifySensorOrientationForTest(0)
+            assertTrue("旧快照中途折返时应立即回收", firstSnapshot.isRecycled)
+            assertTrue(standby.isOrientationAnimatingForTest)
+            val secondSnapshot = requireNotNull(standby.orientationSnapshotBitmapForTest)
+            assertFalse(secondSnapshot.isRecycled)
+
+            // 动画结束后清理快照并解冻流光。
+            idle(StandbyAodPolicy.ORIENTATION_TRANSITION_DURATION_MS + 120L)
+            assertFalse(standby.isOrientationAnimatingForTest)
+            assertFalse(standby.flowBackground.isRotationFrozenForTest)
+            assertFalse(standby.hasOrientationSnapshotForTest)
+            assertTrue(secondSnapshot.isRecycled)
+            assertEquals(0f, standby.coverCard.rotation, 0.001f)
+            assertEquals(1f, standby.root.contentMorphFrame.alpha, 0.001f)
+
+            // 不可见状态下切方向不播动画。
+            standby.root.visibility = View.INVISIBLE
+            standby.root.notifySensorOrientationForTest(270)
+            assertFalse(standby.isOrientationAnimatingForTest)
+            assertFalse(standby.hasOrientationSnapshotForTest)
+            standby.root.visibility = View.VISIBLE
+
+            // Morph 期间（transitionProgress < 0.999f）切方向不播动画。
+            standby.applyMorphFrame(0.5f, entering = true)
+            standby.root.notifySensorOrientationForTest(0)
+            assertFalse(standby.isOrientationAnimatingForTest)
+            standby.applyMorphFrame(1f, entering = true)
+
+            // 释放期间即使动画运行中也必须立即回收快照并解冻。
+            standby.root.notifySensorOrientationForTest(270)
+            assertTrue(standby.isOrientationAnimatingForTest)
+            val thirdSnapshot = standby.orientationSnapshotBitmapForTest
+            standby.release()
+            assertFalse(standby.isOrientationAnimatingForTest)
+            assertFalse(standby.hasOrientationSnapshotForTest)
+            assertFalse(standby.flowBackground.isRotationFrozenForTest)
+            if (thirdSnapshot != null) assertTrue(thirdSnapshot.isRecycled)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `shared phase flow view cold draws at current shared clock after immediate morph freeze and paused freeze preserves snapshot`() {
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(12))
+        val expectedPhase = com.juren233.hyperlyricsenhanced.root.mediacard.background.SharedAmbientFlowClock.currentSeconds()
+        assertTrue("共享时钟应已推进: $expectedPhase", expectedPhase >= 11.9f)
+
+        val artworkBitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.YELLOW) }
+        val artwork = requireNotNull(MediaFlowArtwork.prepare(artworkBitmap, blur = false))
+        val flowView = MediaFlowBackgroundView(
+            activity,
+            timeline = MediaFlowTimeline.sharedPhase(),
+            appleMusicStyle = true,
+        )
+        val target = Bitmap.createBitmap(120, 240, Bitmap.Config.ARGB_8888)
+        try {
+            rootContainer.addView(flowView, FrameLayout.LayoutParams(120, 240))
+            flowView.measure(
+                View.MeasureSpec.makeMeasureSpec(120, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(240, View.MeasureSpec.EXACTLY),
+            )
+            flowView.layout(0, 0, 120, 240)
+
+            // 复现真机 Standby 入场：update(playing=true) 后立刻 setMorphFrozen(true) 再冷绘制首帧。
+            flowView.update(artwork = artwork, tone = MediaFlowTone.DARK, playing = true)
+            flowView.setMorphFrozen(true)
+            flowView.draw(Canvas(target))
+
+            val firstSeconds = requireNotNull(flowView.appleRendererForTest).lastRenderedSecondsForTest
+            assertTrue(
+                "冷首帧 seconds 必须紧跟共享时钟（严禁锁死 0f）: actual=$firstSeconds expected=$expectedPhase",
+                kotlin.math.abs(firstSeconds - expectedPhase) < 0.25f,
+            )
+
+            // 解冻后相位紧接当前共享时钟，不得从 0f 跳变。
+            ShadowSystemClock.advanceBy(Duration.ofMillis(40))
+            flowView.setMorphFrozen(false)
+            val afterUnfreeze = com.juren233.hyperlyricsenhanced.root.mediacard.background.SharedAmbientFlowClock.currentSeconds()
+            assertTrue(
+                "解冻前后不得大幅跳变: delta=${afterUnfreeze - firstSeconds}",
+                kotlin.math.abs(afterUnfreeze - firstSeconds) < 0.25f,
+            )
+
+            // 暂停态触发冻结不得覆盖暂停瞬间的 frozenSeconds。
+            val pausedTimeline = MediaFlowTimeline.sharedPhase()
+            pausedTimeline.setPlaying(true)
+            val pausedAt = pausedTimeline.currentTimeSeconds()
+            pausedTimeline.setPlaying(false)
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+            pausedTimeline.setFrozen(true)
+            assertEquals(
+                "暂停态冻结不得覆盖暂停快照",
+                pausedAt,
+                pausedTimeline.currentTimeSeconds(),
+                0.01f,
+            )
+            pausedTimeline.setFrozen(false)
+            assertEquals(pausedAt, pausedTimeline.currentTimeSeconds(), 0.01f)
+        } finally {
+            flowView.release()
+            rootContainer.removeView(flowView)
+            target.recycle()
+            artworkBitmap.recycle()
+        }
+    }
+
+    @Test
+    fun `apple lyrics flow dark to light blend matches light tone and standby morphs light blend only for anchored light card`() {
+        val artworkBitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(180, 120, 40))
+        }
+        val artwork = requireNotNull(MediaFlowArtwork.prepare(artworkBitmap, blur = false))
+        val darkRenderer = AppleLyricsFlowRenderer(activity, artwork)
+        val lightRenderer = AppleLyricsFlowRenderer(activity, artwork)
+        val blendedTarget = Bitmap.createBitmap(120, 240, Bitmap.Config.ARGB_8888)
+        val lightTarget = Bitmap.createBitmap(120, 240, Bitmap.Config.ARGB_8888)
+        try {
+            // lightToneBlend = 0f 时必须保持 colorFilter == null（稳态零开销）。
+            darkRenderer.draw(
+                Canvas(blendedTarget), 120, 240, seconds = 2f, fraction = 1f,
+                tone = MediaFlowTone.DARK, lightToneBlend = 0f,
+            )
+            assertNull("lightToneBlend=0 时 colorFilter 必须为 null", darkRenderer.outputColorFilterForTest)
+
+            // DARK + lightToneBlend = 1f 与真实 LIGHT 渲染像素误差 <= 2。
+            darkRenderer.draw(
+                Canvas(blendedTarget), 120, 240, seconds = 2f, fraction = 1f,
+                tone = MediaFlowTone.DARK, lightToneBlend = 1f,
+            )
+            assertNotNull("lightToneBlend=1 时应挂接仿射 ColorMatrixColorFilter", darkRenderer.outputColorFilterForTest)
+            lightRenderer.draw(
+                Canvas(lightTarget), 120, 240, seconds = 2f, fraction = 1f,
+                tone = MediaFlowTone.LIGHT, lightToneBlend = 0f,
+            )
+            val blendedPx = blendedTarget.getPixel(60, 120)
+            val lightPx = lightTarget.getPixel(60, 120)
+            val dr = kotlin.math.abs(Color.red(blendedPx) - Color.red(lightPx))
+            val dg = kotlin.math.abs(Color.green(blendedPx) - Color.green(lightPx))
+            val db = kotlin.math.abs(Color.blue(blendedPx) - Color.blue(lightPx))
+            assertTrue(
+                "DARK+blend=1 与 LIGHT 像素误差必须 <= 2: dr=$dr dg=$dg db=$db blended=$blendedPx light=$lightPx",
+                dr <= 2 && dg <= 2 && db <= 2,
+            )
+        } finally {
+            darkRenderer.release()
+            lightRenderer.release()
+            blendedTarget.recycle()
+            lightTarget.recycle()
+            artworkBitmap.recycle()
+        }
+
+        // 验证 StandbyOverlay 浅色卡片锚点进退场时 morphLightToneBlend 从 1f 平滑落回 0f；暗色与桌面入场恒 0f。
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            val anchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(46f, 920f, 1034f, 1480f),
+                albumRect = StandbyRect(96f, 960f, 260f, 1124f),
+                cardCornerRadiusPx = 72f,
+                albumCornerRadiusPx = 24f,
+            )
+
+            // 浅色自定义流光卡片锚点：p=0 -> 1f，p=0.5 -> 0.5f，p=1 -> 0f。
+            standby.lightCardCustomFlowProviderForTest = { true }
+            standby.animateEnter(anchor = anchor, fromDesktop = false)
+            assertEquals(1f, standby.flowBackground.morphLightToneBlendForTest, 0.001f)
+            standby.applyMorphFrame(0.5f, entering = true)
+            assertEquals(0.5f, standby.flowBackground.morphLightToneBlendForTest, 0.01f)
+            standby.applyMorphFrame(1f, entering = true)
+            assertEquals(0f, standby.flowBackground.morphLightToneBlendForTest, 0.001f)
+
+            // 暗色卡片：全程恒 0f。
+            standby.lightCardCustomFlowProviderForTest = { false }
+            standby.applyMorphFrame(0f, entering = false)
+            assertEquals(0f, standby.flowBackground.morphLightToneBlendForTest, 0.001f)
+
+            // 桌面入场（无卡片锚点）：即使浅色卡片激活也恒 0f。
+            standby.lightCardCustomFlowProviderForTest = { true }
+            standby.animateEnter(anchor = anchor, fromDesktop = true)
+            assertEquals(0f, standby.flowBackground.morphLightToneBlendForTest, 0.001f)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `standby orientation transition preserves non-square cover local axes without swapping scaleX and scaleY`() {
+        val styleFullPortrait = lockScreenAodTextStyle(prefs).copy(
+            lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+            standbyOrientationMode = RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+            standbyAnimatedCoverMode = RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
+        )
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "non-square-rot-song",
+                name = "Non Square",
+                artist = "Tester",
+                lyrics = listOf(RichLyricLine(begin = 0, end = 5_000, text = "Full bleed line")),
+            ),
+        )
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val timeline = LyriconDataBridge.timelineSnapshot()
+            val (prepared, activeIndex) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = timeline,
+                style = styleFullPortrait,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+            standby.bind(
+                title = "Non Square",
+                artist = "Tester",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = activeIndex,
+                style = styleFullPortrait,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            standby.setCoverAspectRatioForTest(0.75f)
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+
+            val fadeLayout = standby.coverCard as StandbyCoverFadeFrameLayout
+            val oldCoreW = fadeLayout.resolvedCoreWidthPx(standby.coverCard.width).toFloat()
+            val oldCoreH = fadeLayout.resolvedCoreHeightPx(standby.coverCard.height).toFloat()
+            assertTrue("前置断言：竖屏全出血动态封面必须非方形 (${oldCoreW}x${oldCoreH})", oldCoreW != oldCoreH)
+
+            // 竖屏 -> 横屏 (270° -> +90°)：第 0 帧 scaleX/scaleY 必须严格为 oldCoreW/newCoreW 与 oldCoreH/newCoreH。
+            standby.root.notifySensorOrientationForTest(270)
+            val newCoreW = fadeLayout.resolvedCoreWidthPx(standby.coverCard.width).toFloat()
+            val newCoreH = fadeLayout.resolvedCoreHeightPx(standby.coverCard.height).toFloat()
+            val expectedScaleX = (oldCoreW / newCoreW).coerceIn(0.05f, 4f)
+            val expectedScaleY = (oldCoreH / newCoreH).coerceIn(0.05f, 4f)
+            assertEquals(expectedScaleX, standby.coverCard.scaleX, 0.01f)
+            assertEquals(expectedScaleY, standby.coverCard.scaleY, 0.01f)
+            assertEquals(0.0f, (standby.coverCard.scaleX - expectedScaleX), 0.01f)
+            // 同时验证第 0 帧已立即按目标方向重算裁切矩阵/高度，不再滞留竖屏尺寸。
+            assertEquals(1080, standby.coverCard.height)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `standby morph handoff renders exact paused card frame, tone, and artwork without reusing stale frozen frontBuffer`() {
+        // 构造含蓝灰天空 + 绿色草地的高对比封面（复现 Hallucinating）。
+        val artworkBitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 32) {
+            for (x in 0 until 32) {
+                val color = if (y < 16) Color.rgb(120, 180, 235) else Color.rgb(55, 110, 45)
+                artworkBitmap.setPixel(x, y, color)
+            }
+        }
+        val artwork = requireNotNull(MediaFlowArtwork.prepare(artworkBitmap, blur = false))
+
+        // 1. 模拟锁屏卡片：浅色模式 + 暂停冻结在 t = 18.0s。
+        val cardW = 862
+        val cardH = 400
+        val cardFlow = MediaFlowBackgroundView(activity, timeline = MediaFlowTimeline.sharedPhase(), appleMusicStyle = true)
+        val cardBmp = Bitmap.createBitmap(cardW, cardH, Bitmap.Config.ARGB_8888)
+        val standbyBmp = Bitmap.createBitmap(cardW, cardH, Bitmap.Config.ARGB_8888)
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            cardFlow.syncToHandoffFrame(seconds = 18.0f, tone = MediaFlowTone.LIGHT, artwork = artwork)
+            cardFlow.update(artwork = artwork, tone = MediaFlowTone.LIGHT, playing = false)
+            cardFlow.measure(
+                View.MeasureSpec.makeMeasureSpec(cardW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(cardH, View.MeasureSpec.EXACTLY),
+            )
+            cardFlow.layout(0, 0, cardW, cardH)
+            cardFlow.draw(Canvas(cardBmp))
+
+            // 时钟前进 30 秒，模拟用户暂停很久后再熄屏进 Standby。
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(30))
+
+            // 2. 先给 Standby 渲染一张陈旧相位（t = 48.0s DARK）的 frontBuffer 并冻结，模拟陈旧缓存陷阱。
+            val bgW = 862
+            val bgH = 1920
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(bgW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(bgH, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, bgW, bgH)
+            standby.flowBackground.syncToHandoffFrame(seconds = 48.0f, tone = MediaFlowTone.DARK, artwork = artwork)
+            standby.flowBackground.draw(Canvas(Bitmap.createBitmap(bgW, bgH, Bitmap.Config.ARGB_8888)))
+            assertEquals(48.0f, requireNotNull(standby.flowBackground.appleRendererForTest).lastRenderedSecondsForTest, 0.01f)
+
+            // 3. 携真实卡片快照进场：即便 morphFrozen=true，markFrameStale() 也必须强制刷新为 18.0f + lightToneBlend=1f。
+            val anchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(0f, 760f, cardW.toFloat(), 760f + cardH),
+                albumRect = StandbyRect(40f, 800f, 160f, 920f),
+                cardCornerRadiusPx = 48f,
+            )
+            standby.cardFlowSnapshotProviderForTest = {
+                NotificationMediaAmbientFlowHooker.ActiveCustomFlowSnapshot(
+                    seconds = cardFlow.displayedSeconds,
+                    tone = cardFlow.displayedTone,
+                    playing = false,
+                    artwork = artwork,
+                )
+            }
+            standby.animateEnter(anchor = anchor, fromDesktop = false)
+            assertEquals(1f, standby.flowBackground.morphLightToneBlendForTest, 0.001f)
+            assertTrue(standby.flowBackground.isMorphFrozenForTest)
+
+            // 将 Standby 的 flowBackground 渲染到与卡片同尺寸的目标位图比对（p=0 时等比居中 1:1）。
+            val fullOut = Bitmap.createBitmap(bgW, bgH, Bitmap.Config.ARGB_8888)
+            standby.flowBackground.draw(Canvas(fullOut))
+            val actualSeconds = requireNotNull(standby.flowBackground.appleRendererForTest).lastRenderedSecondsForTest
+            assertEquals("冻结态交接首帧严禁复用陈旧 48s frontBuffer", 18.0f, actualSeconds, 0.01f)
+
+            // 同时直接校验渲染器输出像素：同封面 + 同 18s + DARK(blend=1) vs LIGHT 误差 <= 2。
+            val directStandbyRenderer = AppleLyricsFlowRenderer(activity, artwork)
+            val directCardRenderer = AppleLyricsFlowRenderer(activity, artwork)
+            try {
+                directCardRenderer.draw(
+                    Canvas(cardBmp), cardW, cardH, seconds = 18.0f, fraction = 1f,
+                    tone = MediaFlowTone.LIGHT, lightToneBlend = 0f,
+                )
+                directStandbyRenderer.draw(
+                    Canvas(standbyBmp), cardW, cardH, seconds = 18.0f, fraction = 1f,
+                    tone = MediaFlowTone.DARK, lightToneBlend = 1f,
+                )
+                var maxDiff = 0
+                for (y in listOf(40, 200, 360)) {
+                    for (x in listOf(40, 240, 430, 640, 820)) {
+                        val p1 = cardBmp.getPixel(x, y)
+                        val p2 = standbyBmp.getPixel(x, y)
+                        maxDiff = maxOf(
+                            maxDiff,
+                            kotlin.math.abs(Color.red(p1) - Color.red(p2)),
+                            kotlin.math.abs(Color.green(p1) - Color.green(p2)),
+                            kotlin.math.abs(Color.blue(p1) - Color.blue(p2)),
+                        )
+                    }
+                }
+                assertTrue("卡片交接边界多点 RGB 最大误差必须 <= 2，实际 maxDiff=$maxDiff", maxDiff <= 2)
+            } finally {
+                directStandbyRenderer.release()
+                directCardRenderer.release()
+                fullOut.recycle()
+            }
+        } finally {
+            cardFlow.release()
+            standby.release()
+            cardBmp.recycle()
+            standbyBmp.recycle()
+            artworkBitmap.recycle()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w1080dp-h2400dp-mdpi")
+    fun `portrait standby notification content mode uses single stage with landscape stage two typography and restores on rotation or reuse`() {
+        val (standby, _) = bindShownStandbyForNotificationTest(
+            notificationMode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+        )
+        try {
+            val density = activity.resources.displayMetrics.density
+            // 切换为竖屏画布（1080×2400，且带顶部/底部挖孔）；同步更新父容器尺寸，避免下一帧 Choreographer 回退到默认 320px。
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT)
+            standby.root.notificationLayer.updateCutoutInsets(StandbyLandscapeCutoutInsets(0, 120, 0, 48))
+            standby.root.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            standby.root.layout(0, 0, 1080, 2400)
+
+            val longBody = "今晚一起去听音乐会吗？演出八点半开始，别忘了提前带好耳机和雨伞，顺便帮我带一杯冰美式过来，我们在地铁口见面！"
+            val longPayload = StandbyNotificationPolicy.buildPayload(
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+                candidate = StandbyNotificationCandidate(
+                    key = "portrait-long",
+                    packageName = "com.tencent.mm",
+                    appName = "微信",
+                    title = "林间微风",
+                    text = longBody,
+                    isMessagingStyle = true,
+                    hasAvatarIcon = true,
+                ),
+                locale = java.util.Locale.SIMPLIFIED_CHINESE,
+            )
+            standby.showNotification(
+                payload = longPayload,
+                mainIcon = ColorDrawable(Color.BLUE),
+                badgeIcon = ColorDrawable(Color.GREEN),
+            )
+            standby.root.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            standby.root.layout(0, 0, 1080, 2400)
+
+            val canvas = standby.root.notificationLayer.notificationCanvas
+            assertTrue(canvas.usesPortraitSingleStageDetailsForTest)
+            assertEquals(View.GONE, canvas.stageTwoContentGroup.visibility)
+            assertEquals(View.VISIBLE, canvas.stageOneSubtitleView.visibility)
+            assertEquals(View.VISIBLE, canvas.appBadgeView.visibility)
+            assertEquals(1, canvas.stageOneTitleView.maxLines)
+            assertEquals(TextUtils.TruncateAt.END, canvas.stageOneTitleView.ellipsize)
+            assertEquals(Gravity.CENTER_HORIZONTAL, canvas.stageOneTitleView.gravity and Gravity.HORIZONTAL_GRAVITY_MASK)
+            assertEquals(StandbyNotificationPolicy.STAGE_TWO_BODY_MAX_LINES, canvas.stageOneSubtitleView.maxLines)
+            assertEquals(TextUtils.TruncateAt.END, canvas.stageOneSubtitleView.ellipsize)
+            assertEquals(Gravity.CENTER_HORIZONTAL, canvas.stageOneSubtitleView.gravity and Gravity.HORIZONTAL_GRAVITY_MASK)
+            assertEquals(
+                StandbyNotificationPolicy.STAGE_TWO_BODY_LINE_MULTIPLIER,
+                canvas.stageOneSubtitleView.lineSpacingMultiplier,
+                0.001f,
+            )
+            val landscapeRef = StandbyNotificationPolicy.resolveLayout(
+                canvasWidth = 2400f,
+                canvasHeight = 1080f,
+                cutoutLeft = 0f,
+                cutoutRight = 0f,
+                density = density,
+                hasSubtitle = true,
+            )
+            assertEquals(
+                landscapeRef.stageTwoHeadlineSizeSp,
+                canvas.stageOneTitleView.textSize / activity.resources.displayMetrics.scaledDensity,
+                0.05f,
+            )
+            assertEquals(
+                landscapeRef.stageTwoBodySizeSp,
+                canvas.stageOneSubtitleView.textSize / activity.resources.displayMetrics.scaledDensity,
+                0.05f,
+            )
+
+            // 推进到横屏本应进入 STAGE_TWO_HOLD 的时间点（3000ms），竖屏仍保持单阶段停留且正文满不透明。
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(3000L))
+            assertEquals(StandbyNotificationPhase.STAGE_ONE_HOLD, standby.currentNotificationFrameForTest.phase)
+            assertEquals(1f, canvas.stageOneTitleView.alpha, 0.001f)
+            assertEquals(1f, canvas.stageOneSubtitleView.alpha, 0.001f)
+            assertEquals(View.GONE, canvas.stageTwoContentGroup.visibility)
+
+            // 通知活跃期间旋转切换至横屏：立即恢复二阶段布局与单行副标题样式。
+            standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
+            standby.root.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            standby.root.layout(0, 0, 1080, 2400)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16L))
+            assertFalse(canvas.usesPortraitSingleStageDetailsForTest)
+            assertEquals(View.VISIBLE, canvas.stageTwoContentGroup.visibility)
+            assertEquals(1, canvas.stageOneSubtitleView.maxLines)
+            assertEquals(1f, canvas.stageOneSubtitleView.lineSpacingMultiplier, 0.001f)
+            assertEquals(StandbyNotificationPhase.STAGE_TWO_HOLD, standby.currentNotificationFrameForTest.phase)
+            assertEquals(
+                landscapeRef.stageOneTitleSizeSp,
+                canvas.stageOneTitleView.textSize / activity.resources.displayMetrics.scaledDensity,
+                0.05f,
+            )
+
+            // 切回竖屏并复用为短正文 / 空正文 / ICON_AND_APP 隐私模式。
+            standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT)
+            val shortPayload = StandbyNotificationPolicy.buildPayload(
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+                candidate = StandbyNotificationCandidate(
+                    key = "portrait-short",
+                    packageName = "com.tencent.mm",
+                    appName = "微信",
+                    title = "微信",
+                    text = "好",
+                ),
+                locale = java.util.Locale.SIMPLIFIED_CHINESE,
+            )
+            standby.showNotification(shortPayload, mainIcon = ColorDrawable(Color.GREEN), badgeIcon = null)
+            standby.root.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            standby.root.layout(0, 0, 1080, 2400)
+            assertTrue(canvas.usesPortraitSingleStageDetailsForTest)
+            assertEquals(View.GONE, canvas.stageTwoContentGroup.visibility)
+            assertEquals(View.VISIBLE, canvas.stageOneSubtitleView.visibility)
+            assertEquals(StandbyNotificationPolicy.STAGE_TWO_BODY_MAX_LINES, canvas.stageOneSubtitleView.maxLines)
+
+            val emptyBodyPayload = StandbyNotificationPolicy.buildPayload(
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_CONTENT,
+                candidate = StandbyNotificationCandidate(
+                    key = "portrait-empty",
+                    packageName = "com.tencent.mm",
+                    appName = "微信",
+                    title = "张三",
+                    text = "",
+                ),
+                locale = java.util.Locale.SIMPLIFIED_CHINESE,
+            )
+            standby.showNotification(emptyBodyPayload, mainIcon = ColorDrawable(Color.CYAN), badgeIcon = null)
+            standby.root.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            standby.root.layout(0, 0, 1080, 2400)
+            assertTrue(canvas.usesPortraitSingleStageDetailsForTest)
+            assertEquals(View.GONE, canvas.stageOneSubtitleView.visibility)
+            assertEquals(
+                landscapeRef.stageTwoHeadlineSizeSp,
+                canvas.stageOneTitleView.textSize / activity.resources.displayMetrics.scaledDensity,
+                0.05f,
+            )
+
+            // 复用为 ICON_AND_APP 隐私模式：完全恢复原有阶段一样式且不展示正文。
+            val iconOnlyPayload = StandbyNotificationPolicy.buildPayload(
+                mode = RootConstants.STANDBY_NOTIFICATION_MODE_ICON_AND_APP,
+                candidate = StandbyNotificationCandidate(
+                    key = "portrait-privacy",
+                    packageName = "com.tencent.mm",
+                    appName = "微信",
+                    title = "秘密标题",
+                    text = "秘密正文",
+                    hasAvatarIcon = true,
+                ),
+                locale = java.util.Locale.SIMPLIFIED_CHINESE,
+            )
+            standby.showNotification(iconOnlyPayload, mainIcon = ColorDrawable(Color.MAGENTA), badgeIcon = null)
+            standby.root.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            standby.root.layout(0, 0, 1080, 2400)
+            assertFalse(canvas.usesPortraitSingleStageDetailsForTest)
+            assertEquals(View.GONE, canvas.stageOneSubtitleView.visibility)
+            assertEquals(View.GONE, canvas.stageTwoContentGroup.visibility)
+            assertEquals(1, canvas.stageOneSubtitleView.maxLines)
+            assertEquals(1f, canvas.stageOneSubtitleView.lineSpacingMultiplier, 0.001f)
+            assertEquals(
+                landscapeRef.stageOneTitleSizeSp,
+                canvas.stageOneTitleView.textSize / activity.resources.displayMetrics.scaledDensity,
+                0.05f,
+            )
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `bidirectional card and standby flow handoff syncs visible phase without speed burst`() {
+        val (standby, _) = bindShownStandbyForNotificationTest()
+        val artworkBitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(60, 120, 210))
+        }
+        val artwork = requireNotNull(MediaFlowArtwork.prepare(artworkBitmap))
+        try {
+            val cardRect = StandbyRect(100f, 300f, 980f, 700f)
+            val anchor = StandbyTransitionAnchor(
+                cardRect = cardRect,
+                albumRect = StandbyRect(130f, 330f, 290f, 490f),
+                cardCornerRadiusPx = 48f,
+            )
+            standby.cardFlowSnapshotProviderForTest = {
+                NotificationMediaAmbientFlowHooker.ActiveCustomFlowSnapshot(
+                    seconds = 18.0f,
+                    tone = MediaFlowTone.LIGHT,
+                    playing = true,
+                    artwork = artwork,
+                )
+            }
+            var syncedBackSeconds: Float? = null
+            var syncedBackArtwork: MediaFlowArtwork? = null
+            standby.cardFlowSyncForTest = { sec, art ->
+                syncedBackSeconds = sec
+                syncedBackArtwork = art
+            }
+
+            // 1. 卡片 -> Standby 进场：精确对齐 18.0s。
+            standby.animateEnter(anchor = anchor, fromDesktop = false)
+            assertEquals(18.0f, standby.flowBackground.displayedSeconds, 0.01f)
+            val out = Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888)
+            standby.flowBackground.layout(0, 0, 1080, 2400)
+            standby.flowBackground.draw(Canvas(out))
+            assertEquals(
+                18.0f,
+                requireNotNull(standby.flowBackground.appleRendererForTest).lastRenderedSecondsForTest,
+                0.01f,
+            )
+
+            // 解冻并开始播放后推进 1.5s，验证 Standby 从 18.0s 以 1x 匀速推进至约 19.5s，
+            // 并在退场归还给卡片时显式同步回传当前可见秒数。
+            standby.flowBackground.setMorphFrozen(false)
+            standby.flowBackground.update(artwork, MediaFlowTone.DARK, playing = true)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(1_500L))
+            standby.flowBackground.update(artwork, MediaFlowTone.DARK, playing = true)
+            standby.flowBackground.draw(Canvas(out))
+            val renderer = requireNotNull(standby.flowBackground.appleRendererForTest)
+            val deadlineMs = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadlineMs) {
+                shadowOf(Looper.getMainLooper()).idle()
+                standby.flowBackground.draw(Canvas(out))
+                if (kotlin.math.abs(renderer.lastRenderedSecondsForTest - 19.5f) < 0.05f) break
+                Thread.sleep(15L)
+            }
+            val standbyExitSeconds = standby.flowBackground.displayedSeconds
+            assertTrue(
+                "进场交接后应以 1x 匀速推进至约 19.5s (实际=$standbyExitSeconds)",
+                kotlin.math.abs(standbyExitSeconds - 19.5f) < 0.05f,
+            )
+
+            // 立即退场（startProgress <= 0.001f 路径）同样必须回传同步。
+            var finished = false
+            standby.animateExit(anchor = anchor, onFinished = { finished = true })
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyAodPolicy.EXIT_MORPH_DURATION_MS + 200L))
+            assertTrue(finished)
+            assertEquals(standbyExitSeconds, requireNotNull(syncedBackSeconds), 0.01f)
+            assertEquals(artwork, syncedBackArtwork)
+            out.recycle()
+        } finally {
+            standby.cardFlowSnapshotProviderForTest = null
+            standby.cardFlowSyncForTest = null
+            standby.release()
+            artworkBitmap.recycle()
         }
     }
 }

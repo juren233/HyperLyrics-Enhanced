@@ -83,6 +83,7 @@ import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.island.IslandRuntimePreferenceReader
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowBackgroundView
+import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTimeline
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import java.lang.ref.WeakReference
@@ -213,6 +214,11 @@ internal class StandbyOverlay(
 
     private var enterAnimator: ValueAnimator? = null
     private var exitAnimator: ValueAnimator? = null
+    private var orientationAnimator: ValueAnimator? = null
+    private var pendingOrientationFrom: OrientationSnapshotState? = null
+    private var pendingOrientationTo: StandbyCanvasGeometry? = null
+    private var orientationSnapshotView: ImageView? = null
+    private var orientationSnapshotBitmap: Bitmap? = null
     private var pendingEnterPreDraw: ViewTreeObserver.OnPreDrawListener? = null
     private var pendingEnterObserver: ViewTreeObserver? = null
     private var pendingEnterFallback: Runnable? = null
@@ -244,6 +250,7 @@ internal class StandbyOverlay(
     private var notificationAnimator: ValueAnimator? = null
     private var activeNotificationTimeline: StandbyNotificationTimeline? = null
     private var activeNotificationPayload: StandbyNotificationPayload? = null
+    private var activeNotificationPortraitSingleStage: Boolean = false
     private var currentNotificationFrame: StandbyNotificationFrame = StandbyNotificationFrame.INACTIVE
     private var lastAppliedNotificationBlurPx: Float = 0f
     private var lastAppliedNotificationHeroClamp: Boolean = false
@@ -279,6 +286,31 @@ internal class StandbyOverlay(
     internal val currentChargingPayloadForTest: StandbyChargingPayload? get() = activeChargingPayload
     internal val isBatteryReceiverRegisteredForTest: Boolean get() = batteryReceiverRegistered
     internal var chargingMillisProviderForTest: (() -> Long)? = null
+    internal var lightCardCustomFlowProviderForTest: (() -> Boolean)? = null
+    internal var cardFlowSnapshotProviderForTest: (() -> NotificationMediaAmbientFlowHooker.ActiveCustomFlowSnapshot?)? = null
+    internal var cardFlowSyncForTest: ((Float, MediaFlowArtwork?) -> Unit)? = null
+    private var handoffCardTone: MediaFlowTone? = null
+    private fun resolveCardFlowSnapshot(): NotificationMediaAmbientFlowHooker.ActiveCustomFlowSnapshot? =
+        cardFlowSnapshotProviderForTest?.invoke()
+            ?: NotificationMediaAmbientFlowHooker.activeCustomFlowSnapshot()
+    private fun syncCardFlowFromStandby() {
+        if (enteredFromDesktop || transitionAnchor?.cardRect?.isValid != true) return
+        val seconds = flowBackground.displayedSeconds
+        val artwork = flowBackground.displayedArtwork
+        cardFlowSyncForTest?.let {
+            it.invoke(seconds, artwork)
+            return
+        }
+        NotificationMediaAmbientFlowHooker.syncActiveCustomFlowPhase(
+            seconds = seconds,
+            artwork = artwork,
+        )
+    }
+    private fun isLightCardCustomFlowActive(): Boolean {
+        lightCardCustomFlowProviderForTest?.let { return it.invoke() }
+        handoffCardTone?.let { return it == MediaFlowTone.LIGHT }
+        return NotificationMediaAmbientFlowHooker.isLightCustomFlowActive(root.context)
+    }
     internal fun setCoverAspectRatioForTest(aspectRatio: Float) {
         currentCoverAspectRatio = aspectRatio
         root.heroCoverLayer.setCoverAspectRatio(aspectRatio)
@@ -302,6 +334,12 @@ internal class StandbyOverlay(
     var isExiting: Boolean = false
         private set
 
+    internal val isOrientationAnimatingForTest: Boolean
+        get() = orientationAnimator?.isRunning == true
+    internal val hasOrientationSnapshotForTest: Boolean
+        get() = orientationSnapshotView != null || orientationSnapshotBitmap != null
+    internal val orientationSnapshotBitmapForTest: Bitmap?
+        get() = orientationSnapshotBitmap
     internal val isEnterPendingLayoutForTest: Boolean get() = pendingEnterPreDraw != null
     internal val isFullHeightCoverActiveForTest: Boolean get() = fullHeightCoverActive
     internal val fullHeightCoverFractionForTest: Float get() = fullHeightCoverFraction
@@ -375,10 +413,14 @@ internal class StandbyOverlay(
             root.refreshDisplayRotationAndState()
             syncOrientationListener()
         }
+        root.onBeforeOrientationStateChanged = { oldGeometry, newGeometry ->
+            handleBeforeOrientationChange(oldGeometry, newGeometry)
+        }
         root.onOrientationStateChanged = {
             handleRootOrientationStateChanged()
         }
         root.onDetachedFromWindowCallback = {
+            cancelOrientationTransition(resetTransforms = true)
             syncOrientationListener()
             setPreventScreenOffEnabled(false)
             stopChargingUpdates()
@@ -458,8 +500,389 @@ internal class StandbyOverlay(
         }
     }
 
+    private data class OrientationSnapshotState(
+        val oldGeometry: StandbyCanvasGeometry,
+        val screenCenterX: Float,
+        val screenCenterY: Float,
+        val screenRotationDegrees: Float,
+        val visualWidth: Float,
+        val visualHeight: Float,
+        val cornerRadiusPx: Float,
+        val fadeFraction: Float,
+        val contentScreenRotationDegrees: Float,
+        val notificationScreenRotationDegrees: Float,
+        val chargingScreenRotationDegrees: Float,
+    )
+
+    private fun handleBeforeOrientationChange(
+        oldGeometry: StandbyCanvasGeometry,
+        newGeometry: StandbyCanvasGeometry,
+    ) {
+        val shouldAnimate = !released &&
+            !isExiting &&
+            lifetime.allowsUpdates &&
+            root.isAttachedToWindow &&
+            root.isShown &&
+            root.windowVisibility == View.VISIBLE &&
+            transitionProgress >= 0.999f &&
+            enterAnimator == null &&
+            exitAnimator == null &&
+            coverCard.width > 0 &&
+            coverCard.height > 0 &&
+            (oldGeometry.rotationDegrees != newGeometry.rotationDegrees ||
+                oldGeometry.displayOrientation != newGeometry.displayOrientation)
+        if (!shouldAnimate) {
+            cancelOrientationTransition(resetTransforms = true)
+            pendingOrientationFrom = null
+            pendingOrientationTo = null
+            return
+        }
+
+        val fadeLayout = coverCard as? StandbyCoverFadeFrameLayout
+        val coreLeft = (fadeLayout?.resolvedCoreLeftPx(coverCard.width) ?: 0).toFloat()
+        val coreW = (fadeLayout?.resolvedCoreWidthPx(coverCard.width) ?: coverCard.width).toFloat()
+            .coerceAtLeast(1f)
+        val coreH = (fadeLayout?.resolvedCoreHeightPx(coverCard.height) ?: coverCard.height).toFloat()
+            .coerceAtLeast(1f)
+        val localCenterX = coverCard.left + coreLeft + coreW / 2f + coverCard.translationX
+        val localCenterY = coverCard.top + coreH / 2f + coverCard.translationY
+        val screenCenter = StandbyAodPolicy.mapCanvasPointToContainer(oldGeometry, localCenterX, localCenterY)
+        val oldCornerPx = (coverCard.outlineProvider as? StandbyCoverOutlineProvider)?.cornerRadiusPx
+            ?: StandbyAodPolicy.resolveCoverCornerRadiusPx(
+                coverSidePx = minOf(coreW, coreH),
+                fullHeightFraction = fullHeightCoverFraction,
+                isPortraitLayout = oldGeometry.displayOrientation == StandbyDisplayOrientation.PORTRAIT,
+            )
+        val oldFadeFraction = fadeLayout?.horizontalFadeFraction
+            ?: StandbyAodPolicy.resolveCoverFadeFraction(fullHeightCoverFraction)
+
+        val snapshotState = OrientationSnapshotState(
+            oldGeometry = oldGeometry,
+            screenCenterX = screenCenter.x,
+            screenCenterY = screenCenter.y,
+            screenRotationDegrees = oldGeometry.rotationDegrees + coverCard.rotation,
+            visualWidth = coreW * coverCard.scaleX.coerceAtLeast(0.05f),
+            visualHeight = coreH * coverCard.scaleY.coerceAtLeast(0.05f),
+            cornerRadiusPx = oldCornerPx,
+            fadeFraction = oldFadeFraction,
+            contentScreenRotationDegrees = oldGeometry.rotationDegrees + root.contentMorphFrame.rotation,
+            notificationScreenRotationDegrees = oldGeometry.rotationDegrees + root.notificationLayer.rotation,
+            chargingScreenRotationDegrees = oldGeometry.rotationDegrees + root.chargingLayer.rotation,
+        )
+
+        // 先截取当前视觉态内容快照（若中途折返则先回收上一张幽灵快照再截取最新帧）。
+        val snapshotBitmap = captureContentSnapshot()
+        cancelOrientationTransition(resetTransforms = false)
+        if (snapshotBitmap != null) {
+            orientationSnapshotBitmap = snapshotBitmap
+            val snapView = ImageView(root.context).apply {
+                scaleType = ImageView.ScaleType.FIT_XY
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                setImageBitmap(snapshotBitmap)
+                pivotX = root.width / 2f
+                pivotY = root.height / 2f
+                alpha = 1f
+            }
+            orientationSnapshotView = snapView
+            val insertIndex = root.indexOfChild(root.heroCoverLayer).coerceAtLeast(0)
+            root.addView(
+                snapView,
+                insertIndex,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        flowBackground.setRotationFrozen(true)
+        pendingOrientationFrom = snapshotState
+        pendingOrientationTo = newGeometry
+    }
+
+    private fun captureContentSnapshot(): Bitmap? {
+        val target = root.contentMorphFrame
+        val w = target.width
+        val h = target.height
+        if (w <= 0 || h <= 0) return null
+        val maxDim = 720f
+        val scale = (maxDim / maxOf(w, h).toFloat()).coerceAtMost(1f)
+        val snapW = (w * scale).roundToInt().coerceAtLeast(1)
+        val snapH = (h * scale).roundToInt().coerceAtLeast(1)
+        return runCatching {
+            val bitmap = Bitmap.createBitmap(snapW, snapH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.scale(scale, scale)
+            target.draw(canvas)
+            bitmap
+        }.getOrNull()
+    }
+
+    private fun startOrientationTransition(
+        from: OrientationSnapshotState,
+        toGeometry: StandbyCanvasGeometry,
+    ) {
+        val containerW = root.width.coerceAtLeast(1)
+        val containerH = root.height.coerceAtLeast(1)
+        val wSpec = View.MeasureSpec.makeMeasureSpec(containerW, View.MeasureSpec.EXACTLY)
+        val hSpec = View.MeasureSpec.makeMeasureSpec(containerH, View.MeasureSpec.EXACTLY)
+        // 一次性完成目标方向布局，旋转动画期间不再每帧触发 requestLayout。
+        root.heroCoverLayer.measure(wSpec, hSpec)
+        root.heroCoverLayer.layout(
+            root.heroCoverLayer.left,
+            root.heroCoverLayer.top,
+            root.heroCoverLayer.left + containerW,
+            root.heroCoverLayer.top + containerH,
+        )
+        root.contentMorphFrame.measure(wSpec, hSpec)
+        root.contentMorphFrame.layout(
+            root.contentMorphFrame.left,
+            root.contentMorphFrame.top,
+            root.contentMorphFrame.left + containerW,
+            root.contentMorphFrame.top + containerH,
+        )
+        if (currentNotificationFrame.active) {
+            syncActiveNotificationTimelineForOrientation(containerW, containerH)
+            root.notificationLayer.measure(wSpec, hSpec)
+            root.notificationLayer.layout(
+                root.notificationLayer.left,
+                root.notificationLayer.top,
+                root.notificationLayer.left + containerW,
+                root.notificationLayer.top + containerH,
+            )
+            root.notificationLayer.applyFrame(currentNotificationFrame)
+        }
+        if (currentChargingFrame.active) {
+            root.chargingLayer.measure(wSpec, hSpec)
+            root.chargingLayer.layout(
+                root.chargingLayer.left,
+                root.chargingLayer.top,
+                root.chargingLayer.left + containerW,
+                root.chargingLayer.top + containerH,
+            )
+            root.chargingLayer.applyFrame(currentChargingFrame)
+        }
+        animatedCoverPlayer?.refreshTransform()
+        applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = false)
+
+        val fadeLayout = coverCard as? StandbyCoverFadeFrameLayout
+        val newCoreLeft = (fadeLayout?.resolvedCoreLeftPx(coverCard.width) ?: 0).toFloat()
+        val newCoreW = (fadeLayout?.resolvedCoreWidthPx(coverCard.width) ?: coverCard.width).toFloat()
+            .coerceAtLeast(1f)
+        val newCoreH = (fadeLayout?.resolvedCoreHeightPx(coverCard.height) ?: coverCard.height).toFloat()
+            .coerceAtLeast(1f)
+        val newPivotX = newCoreLeft + newCoreW / 2f
+        val newPivotY = newCoreH / 2f
+        coverCard.pivotX = newPivotX
+        coverCard.pivotY = newPivotY
+
+        val newLocalCenterX = coverCard.left + newPivotX
+        val newLocalCenterY = coverCard.top + newPivotY
+        val fromLocalInNew = StandbyAodPolicy.mapContainerPointToCanvas(
+            toGeometry,
+            from.screenCenterX,
+            from.screenCenterY,
+        )
+        val startTx = fromLocalInNew.x - newLocalCenterX
+        val startTy = fromLocalInNew.y - newLocalCenterY
+        val startRelRotation = StandbyAodPolicy.resolveShortestRotationDelta(
+            fromDegrees = toGeometry.rotationDegrees,
+            toDegrees = from.screenRotationDegrees,
+        )
+        // Android scaleX/scaleY 在 rotation 之前作用于本地坐标系，叠加 startRelRotation 后新本地轴直接对齐旧本地轴，不得互换宽高。
+        val startScaleX = (from.visualWidth / newCoreW).coerceIn(0.05f, 4f)
+        val startScaleY = (from.visualHeight / newCoreH).coerceIn(0.05f, 4f)
+
+        val deltaDir = StandbyAodPolicy.resolveShortestRotationDelta(
+            fromDegrees = from.oldGeometry.rotationDegrees,
+            toDegrees = toGeometry.rotationDegrees,
+        ).let { if (it == 0f) -startRelRotation else it }
+        val notifStartRel = if (currentNotificationFrame.active) {
+            StandbyAodPolicy.resolveShortestRotationDelta(
+                fromDegrees = toGeometry.rotationDegrees,
+                toDegrees = from.notificationScreenRotationDegrees,
+            )
+        } else {
+            0f
+        }
+        val chargeStartRel = if (currentChargingFrame.active) {
+            StandbyAodPolicy.resolveShortestRotationDelta(
+                fromDegrees = toGeometry.rotationDegrees,
+                toDegrees = from.chargingScreenRotationDegrees,
+            )
+        } else {
+            0f
+        }
+
+        val targetFade = StandbyAodPolicy.resolveCoverFadeFraction(fullHeightCoverFraction)
+        val targetCornerPx = StandbyAodPolicy.resolveCoverCornerRadiusPx(
+            coverSidePx = minOf(newCoreW, newCoreH),
+            fullHeightFraction = fullHeightCoverFraction,
+            isPortraitLayout = toGeometry.displayOrientation == StandbyDisplayOrientation.PORTRAIT,
+        )
+        val crossDirectionFade = fullHeightCoverFraction > 0.001f &&
+            from.oldGeometry.displayOrientation != toGeometry.displayOrientation
+        val coverOutlineProvider = coverCard.outlineProvider as? StandbyCoverOutlineProvider
+        val snapView = orientationSnapshotView
+        root.contentMorphFrame.pivotX = containerW / 2f
+        root.contentMorphFrame.pivotY = containerH / 2f
+        root.notificationLayer.pivotX = containerW / 2f
+        root.notificationLayer.pivotY = containerH / 2f
+        root.chargingLayer.pivotX = containerW / 2f
+        root.chargingLayer.pivotY = containerH / 2f
+
+        fun applyOrientationFrame(rawP: Float) {
+            val p = rawP.coerceIn(0f, 1f)
+            val eased = StandbyAodPolicy.easeOut(p)
+            val inv = 1f - eased
+
+            // 封面 FLIP 连续旋转飞跃变形。
+            coverCard.translationX = startTx * inv
+            coverCard.translationY = startTy * inv
+            coverCard.scaleX = StandbyAodPolicy.lerp(startScaleX, 1f, eased)
+            coverCard.scaleY = StandbyAodPolicy.lerp(startScaleY, 1f, eased)
+            coverCard.rotation = startRelRotation * inv
+
+            val frameCorner = StandbyAodPolicy.lerp(from.cornerRadiusPx, targetCornerPx, eased)
+            if (coverOutlineProvider != null && nullableFloatChanged(coverOutlineProvider.cornerRadiusPx, frameCorner)) {
+                coverOutlineProvider.cornerRadiusPx = frameCorner
+                coverCard.invalidateOutline()
+            }
+            if (crossDirectionFade) {
+                val frameFade = if (p < 0.35f) {
+                    StandbyAodPolicy.lerp(from.fadeFraction, 0f, (p / 0.35f).coerceIn(0f, 1f))
+                } else {
+                    StandbyAodPolicy.lerp(0f, targetFade, ((p - 0.35f) / 0.65f).coerceIn(0f, 1f))
+                }
+                fadeLayout?.setFullHeightAppearance(
+                    fullHeightFraction = fullHeightCoverFraction,
+                    fadeFraction = frameFade,
+                    morphCornerRadiusPx = frameCorner,
+                )
+            }
+
+            // 文字内容层双相旋转交叉过渡：幽灵快照 0..0.35 淡出，新内容 0.25..1.0 转正淡入。
+            if (snapView != null) {
+                if (p >= 0.35f) {
+                    snapView.alpha = 0f
+                    snapView.visibility = View.GONE
+                } else {
+                    val outEase = StandbyAodPolicy.easeOut((p / 0.35f).coerceIn(0f, 1f))
+                    snapView.visibility = View.VISIBLE
+                    snapView.alpha = 1f - outEase
+                    snapView.rotation = deltaDir * 0.20f * outEase
+                    val snapScale = StandbyAodPolicy.lerp(1f, 0.94f, outEase)
+                    snapView.scaleX = snapScale
+                    snapView.scaleY = snapScale
+                }
+            }
+            val inP = ((p - 0.25f) / 0.75f).coerceIn(0f, 1f)
+            val inEase = StandbyAodPolicy.easeOut(inP)
+            root.contentMorphFrame.alpha = inEase
+            root.contentMorphFrame.rotation = -deltaDir * 0.28f * (1f - inEase)
+            val inScale = StandbyAodPolicy.lerp(0.95f, 1f, inEase)
+            root.contentMorphFrame.scaleX = inScale
+            root.contentMorphFrame.scaleY = inScale
+
+            if (currentNotificationFrame.active) {
+                root.notificationLayer.rotation = notifStartRel * inv
+            }
+            if (currentChargingFrame.active) {
+                root.chargingLayer.rotation = chargeStartRel * inv
+            }
+        }
+
+        // 先落位第 0 帧避免出现目标位置单帧闪跳。
+        applyOrientationFrame(0f)
+
+        val animator = ValueAnimator.ofFloat(0f, 1f)
+        animator.duration = StandbyAodPolicy.ORIENTATION_TRANSITION_DURATION_MS
+        animator.interpolator = android.view.animation.LinearInterpolator()
+        animator.addUpdateListener { animation ->
+            if (released || orientationAnimator !== animation) return@addUpdateListener
+            applyOrientationFrame(animation.animatedValue as Float)
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var cancelled = false
+
+            override fun onAnimationCancel(animation: Animator) {
+                cancelled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                if (orientationAnimator !== animation) return
+                orientationAnimator = null
+                clearOrientationSnapshot()
+                flowBackground.setRotationFrozen(false)
+                if (!cancelled && !released) {
+                    resetOrientationTransforms()
+                    applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = false)
+                    if (currentNotificationFrame.active || currentChargingFrame.active) {
+                        applyStandbyOverlayUnderlayEffects()
+                    }
+                }
+            }
+        })
+        orientationAnimator = animator
+        acquireDrawWakeLock()
+        animator.start()
+    }
+
+    private fun clearOrientationSnapshot() {
+        orientationSnapshotView?.let { view ->
+            view.setImageDrawable(null)
+            (view.parent as? ViewGroup)?.removeView(view)
+        }
+        orientationSnapshotView = null
+        orientationSnapshotBitmap?.let { bitmap ->
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+        orientationSnapshotBitmap = null
+    }
+
+    private fun resetOrientationTransforms() {
+        coverCard.translationX = 0f
+        coverCard.translationY = 0f
+        coverCard.scaleX = 1f
+        coverCard.scaleY = 1f
+        coverCard.rotation = 0f
+        root.contentMorphFrame.alpha = 1f
+        root.contentMorphFrame.rotation = 0f
+        root.contentMorphFrame.scaleX = 1f
+        root.contentMorphFrame.scaleY = 1f
+        root.notificationLayer.rotation = 0f
+        root.chargingLayer.rotation = 0f
+    }
+
+    internal fun cancelOrientationTransition(resetTransforms: Boolean = true) {
+        pendingOrientationFrom = null
+        pendingOrientationTo = null
+        val running = orientationAnimator
+        orientationAnimator = null
+        running?.cancel()
+        clearOrientationSnapshot()
+        flowBackground.setRotationFrozen(false)
+        if (resetTransforms && transitionProgress >= 0.999f) {
+            resetOrientationTransforms()
+        }
+    }
+
     private fun handleRootOrientationStateChanged() {
         if (released) return
+        val pendingFrom = pendingOrientationFrom
+        val pendingTo = pendingOrientationTo
+        pendingOrientationFrom = null
+        pendingOrientationTo = null
+        if (pendingFrom != null && pendingTo != null &&
+            !isExiting &&
+            transitionProgress >= 0.999f &&
+            enterAnimator == null &&
+            exitAnimator == null
+        ) {
+            startOrientationTransition(pendingFrom, pendingTo)
+            return
+        }
         if (transitionProgress < 0.999f) {
             applyMorphFrame(transitionProgress, entering = !isExiting)
         } else {
@@ -467,6 +890,8 @@ internal class StandbyOverlay(
         }
         animatedCoverPlayer?.refreshTransform()
         if (currentNotificationFrame.active) {
+            val (containerW, containerH) = resolveContainerDimensions()
+            syncActiveNotificationTimelineForOrientation(containerW, containerH)
             root.notificationLayer.requestLayout()
             root.notificationLayer.applyFrame(currentNotificationFrame)
         }
@@ -871,6 +1296,19 @@ internal class StandbyOverlay(
         if (currentChargingFrame.active) cancelCharging()
         enteredFromDesktop = fromDesktop
         transitionAnchor = if (fromDesktop) null else anchor
+        if (!fromDesktop && anchor?.cardRect?.isValid == true) {
+            val cardSnapshot = resolveCardFlowSnapshot()
+            handoffCardTone = cardSnapshot?.tone
+            if (cardSnapshot != null) {
+                flowBackground.syncToHandoffFrame(
+                    seconds = cardSnapshot.seconds,
+                    tone = MediaFlowTone.DARK,
+                    artwork = cardSnapshot.artwork,
+                )
+            }
+        } else {
+            handoffCardTone = null
+        }
         setNativeAlbumView(nativeAlbumView)
         if (liveAnchorProvider != null) {
             this.liveAnchorProvider = liveAnchorProvider
@@ -1000,6 +1438,7 @@ internal class StandbyOverlay(
         fromProgress: Float,
         requestFrameRefresh: () -> Unit,
     ) {
+        cancelOrientationTransition(resetTransforms = true)
         clearPendingEnterStart()
         animatedCoverPlayer?.cancelExitStaticFade()
         exitAnimator?.cancel()
@@ -1192,6 +1631,7 @@ internal class StandbyOverlay(
         unregisterAnimatedArtworkListener()
         fullHeightStyleAnimator?.cancel()
         fullHeightStyleAnimator = null
+        cancelOrientationTransition(resetTransforms = true)
         cancelNotification()
         stopChargingUpdates()
         clearPendingEnterStart()
@@ -1218,6 +1658,11 @@ internal class StandbyOverlay(
         if (!enteredFromDesktop && transitionAnchor == null && anchor != null) {
             transitionAnchor = anchor
         }
+        if (!enteredFromDesktop && transitionAnchor?.cardRect?.isValid == true) {
+            resolveCardFlowSnapshot()?.let { cardSnapshot ->
+                handoffCardTone = cardSnapshot.tone
+            }
+        }
         val startProgress = transitionProgress.coerceIn(0f, 1f)
         if (startProgress <= 0.001f) {
             transitionAnchor?.let { currentAnchor ->
@@ -1231,6 +1676,7 @@ internal class StandbyOverlay(
                 transitionAnchor = snapped
             }
             applyMorphFrame(0f, entering = false)
+            syncCardFlowFromStandby()
             animatedCoverPlayer?.stopAndResetSurfaceState()
             restoreNativeAlbumAlpha()
             setMorphHardwareLayers(false)
@@ -1323,6 +1769,7 @@ internal class StandbyOverlay(
                             }
                         }
                         applyMorphFrame(0f, entering = false)
+                        syncCardFlowFromStandby()
                         animatedCoverPlayer?.stopAndResetSurfaceState()
                         restoreNativeAlbumAlpha()
                         setMorphHardwareLayers(false)
@@ -1416,6 +1863,7 @@ internal class StandbyOverlay(
         transitionProgress = clamped
         val (containerW, containerH) = resolveContainerDimensions()
         val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
+        val backgroundGeometry = root.resolveBackgroundCanvasGeometryForContainer(containerW, containerH)
         val coverRect = resolveCoverRectInCanvas(containerW, containerH)
         val fadeLayout = coverCard as? StandbyCoverFadeFrameLayout
         val metrics = resolveCoverMetrics(containerW, containerH)
@@ -1453,6 +1901,7 @@ internal class StandbyOverlay(
             geometry = geometry,
             coverCoreHeightPx = resolvedCoreH,
             isPortraitLayout = metrics.isPortraitLayout,
+            backgroundGeometry = backgroundGeometry,
         )
         root.alpha = 1f
         root.backdropScrim.alpha = frame.backdropAlpha
@@ -1469,13 +1918,23 @@ internal class StandbyOverlay(
             flowBackground.pivotX = flowBackground.width / 2f
             flowBackground.pivotY = flowBackground.height / 2f
         } else {
-            flowBackground.pivotX = geometry.canvasWidth / 2f
-            flowBackground.pivotY = geometry.canvasHeight / 2f
+            flowBackground.pivotX = backgroundGeometry.canvasWidth / 2f
+            flowBackground.pivotY = backgroundGeometry.canvasHeight / 2f
         }
         flowBackground.translationX = frame.backgroundTransform.translationX
         flowBackground.translationY = frame.backgroundTransform.translationY
         flowBackground.scaleX = frame.backgroundTransform.scaleX
         flowBackground.scaleY = frame.backgroundTransform.scaleY
+        val lightToneBlend = if (!enteredFromDesktop &&
+            transitionAnchor?.cardRect?.isValid == true &&
+            clamped < 0.999f &&
+            isLightCardCustomFlowActive()
+        ) {
+            1f - StandbyAodPolicy.smootherStep(clamped)
+        } else {
+            0f
+        }
+        flowBackground.setMorphLightToneBlend(lightToneBlend)
 
         coverCard.alpha = frame.coverAlpha
         coverCard.translationX = frame.coverTransform.translationX
@@ -1638,8 +2097,18 @@ internal class StandbyOverlay(
         notificationAnimator?.cancel()
         notificationAnimator = null
 
+        val (containerW, containerH) = resolveContainerDimensions()
+        val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
+        val portraitSingleStageDetails = StandbyNotificationPolicy.usesPortraitSingleStageDetails(
+            isPortrait = geometry.displayOrientation == StandbyDisplayOrientation.PORTRAIT,
+            mode = payload.mode,
+        )
         activeNotificationPayload = payload
-        val timeline = StandbyNotificationPolicy.buildTimeline(payload.supportsStageTwo)
+        activeNotificationPortraitSingleStage = portraitSingleStageDetails
+        val timeline = StandbyNotificationPolicy.buildTimeline(
+            supportsStageTwo = payload.supportsStageTwo,
+            portraitSingleStageDetails = portraitSingleStageDetails,
+        )
         activeNotificationTimeline = timeline
         if (requestFrameRefresh != null) {
             notificationFrameRefresh = requestFrameRefresh
@@ -1667,9 +2136,10 @@ internal class StandbyOverlay(
         animator.addUpdateListener { anim ->
             if (released || isExiting) return@addUpdateListener
             val elapsed = anim.animatedValue as Float
+            val currentTimeline = activeNotificationTimeline ?: timeline
             val frame = evaluateAndApplyNotificationFrame(
                 elapsedMs = elapsed,
-                timeline = timeline,
+                timeline = currentTimeline,
                 initialBlurFraction = initialBlurFraction,
                 initialScrimAlpha = initialScrimAlpha,
                 initialUnderlayScale = initialUnderlayScale,
@@ -2042,6 +2512,24 @@ internal class StandbyOverlay(
         ?: root.resources.configuration.locales.takeIf { !it.isEmpty }?.get(0)
         ?: Locale.getDefault()
 
+    private fun syncActiveNotificationTimelineForOrientation(containerW: Int, containerH: Int) {
+        val payload = activeNotificationPayload ?: return
+        val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
+        val isPortrait = geometry.displayOrientation == StandbyDisplayOrientation.PORTRAIT
+        root.notificationLayer.notificationCanvas.setPortraitHint(isPortrait)
+        val usePortraitSingleStage = StandbyNotificationPolicy.usesPortraitSingleStageDetails(
+            isPortrait = isPortrait,
+            mode = payload.mode,
+        )
+        if (usePortraitSingleStage != activeNotificationPortraitSingleStage) {
+            activeNotificationPortraitSingleStage = usePortraitSingleStage
+            activeNotificationTimeline = StandbyNotificationPolicy.buildTimeline(
+                supportsStageTwo = payload.supportsStageTwo,
+                portraitSingleStageDetails = usePortraitSingleStage,
+            )
+        }
+    }
+
     private fun evaluateAndApplyNotificationFrame(
         elapsedMs: Float,
         timeline: StandbyNotificationTimeline,
@@ -2050,10 +2538,11 @@ internal class StandbyOverlay(
         initialUnderlayScale: Float,
     ): StandbyNotificationFrame {
         val (containerW, containerH) = resolveContainerDimensions()
+        val effectiveTimeline = activeNotificationTimeline ?: timeline
         val layout = root.notificationLayer.resolveLayoutMetrics(containerW, containerH)
         val frame = StandbyNotificationPolicy.evaluateFrame(
             elapsedMs = elapsedMs,
-            timeline = timeline,
+            timeline = effectiveTimeline,
             layout = layout,
             density = density,
             initialBlurFraction = initialBlurFraction,
@@ -2210,6 +2699,7 @@ internal class StandbyOverlay(
         currentNotificationFrame = StandbyNotificationFrame.INACTIVE
         activeNotificationTimeline = null
         activeNotificationPayload = null
+        activeNotificationPortraitSingleStage = false
         if (!preserveUnderlay) {
             applyStandbyOverlayUnderlayEffects()
             if (!currentChargingFrame.active) {
@@ -2290,7 +2780,9 @@ internal class StandbyOverlay(
         released = true
         syncOrientationListener()
         root.onAttachedToWindowCallback = null
+        root.onBeforeOrientationStateChanged = null
         root.onOrientationStateChanged = null
+        cancelOrientationTransition(resetTransforms = true)
         root.configureManualTouchExit(
             enabled = false,
             exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
@@ -2342,6 +2834,8 @@ internal class StandbyOverlay(
         }
         itemViews.clear()
         releaseWakeLockIfHeld()
+        handoffCardTone = null
+        flowBackground.setMorphLightToneBlend(0f)
         flowBackground.release()
         coverImageView.setImageDrawable(null)
         coverUnderlayView.setImageDrawable(null)
@@ -2451,7 +2945,7 @@ internal class StandbyOverlay(
             coverCard.width.coerceAtLeast(1),
         )?.takeIf { coverCard.width > 0 && coverCard.height > 0 }
             ?: coverCard.height.takeIf { it > 0 }
-            ?: root.landscapeCanvas.height.takeIf { it > 0 }
+            ?: root.contentMorphFrame.landscapeCanvas.height.takeIf { it > 0 }
             ?: minOf(
                 root.resources.displayMetrics.widthPixels,
                 root.resources.displayMetrics.heightPixels,
@@ -4542,6 +5036,7 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
     var coverHitTargetProvider: (() -> View?)? = null
     var onAttachedToWindowCallback: (() -> Unit)? = null
     var onDetachedFromWindowCallback: (() -> Unit)? = null
+    var onBeforeOrientationStateChanged: ((StandbyCanvasGeometry, StandbyCanvasGeometry) -> Unit)? = null
     var onOrientationStateChanged: (() -> Unit)? = null
     internal var displayRotationProviderForTest: (() -> Int)? = null
     internal var orientationMode: Int = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_ORIENTATION
@@ -4596,7 +5091,7 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         isClickable = false
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        morphFrame.resolveCanvasGeometry = ::resolveCanvasGeometryForContainer
+        morphFrame.resolveCanvasGeometry = ::resolveBackgroundCanvasGeometryForContainer
         heroCoverLayer.resolveCanvasGeometry = ::resolveCanvasGeometryForContainer
         contentMorphFrame.resolveCanvasGeometry = ::resolveCanvasGeometryForContainer
         notificationLayer.resolveCanvasGeometry = ::resolveCanvasGeometryForContainer
@@ -4618,6 +5113,21 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         orientationMode = orientationMode,
         displayRotation = displayRotation,
         sensorQuadrant = lastValidSensorQuadrant,
+    )
+
+    /**
+     * 背景流光层（`morphFrame`）始终锁定为正立物理竖屏画布：
+     * 竖屏宿主恒为 `0°` / `containerW × containerH`；横屏宿主按 `Display.rotation` 逆旋回 `PORTRAIT`。
+     */
+    internal fun resolveBackgroundCanvasGeometryForContainer(
+        containerW: Int,
+        containerH: Int,
+    ): StandbyCanvasGeometry = StandbyAodPolicy.resolveCanvasGeometry(
+        containerWidth = containerW,
+        containerHeight = containerH,
+        orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+        displayRotation = displayRotation,
+        sensorQuadrant = null,
     )
 
     internal fun resolveCurrentCanvasGeometry(): StandbyCanvasGeometry {
@@ -4684,9 +5194,13 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
             insetRight = rawInsetRight,
             insetBottom = rawInsetBottom,
         )
-        val geometryChanged = lastResolvedGeometry != geometry
+        val previousGeometry = lastResolvedGeometry
+        val geometryChanged = previousGeometry != geometry
         val cutoutsChanged = landscapeCutoutInsets != cutouts
         if (!geometryChanged && !cutoutsChanged) return
+        if (geometryChanged && previousGeometry != null) {
+            onBeforeOrientationStateChanged?.invoke(previousGeometry, geometry)
+        }
         lastResolvedGeometry = geometry
         if (cutoutsChanged) {
             landscapeCutoutInsets = cutouts
@@ -5753,7 +6267,12 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         id = View.generateViewId()
         tag = STANDBY_OVERLAY_TAG
     }
-    val flowBackground = MediaFlowBackgroundView(context, appleMusicStyle = true, targetFps = 60)
+    val flowBackground = MediaFlowBackgroundView(
+        context,
+        timeline = MediaFlowTimeline.sharedPhase(),
+        appleMusicStyle = true,
+        targetFps = 60,
+    )
     root.landscapeCanvas.addView(
         flowBackground,
         FrameLayout.LayoutParams(

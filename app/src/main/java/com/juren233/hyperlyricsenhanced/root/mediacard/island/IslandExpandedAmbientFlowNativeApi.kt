@@ -47,7 +47,7 @@ internal data class BinderState(
     var palette: MediaAmbientFlowPalette? = null,
     var customColorToken: String? = null,
     var customArtwork: MediaFlowArtwork? = null,
-    val customTimeline: MediaFlowTimeline = MediaFlowTimeline(),
+    val customTimeline: MediaFlowTimeline = MediaFlowTimeline.sharedPhase(),
     val customViews: MutableMap<View, MediaFlowBackgroundView> = mutableMapOf(),
     val request: AtomicInteger = AtomicInteger()
 )

@@ -176,6 +176,11 @@ internal object StandbyAodPolicy {
     const val PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION = 0.70f
     const val PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION = 0.74f
     const val PORTRAIT_BOTTOM_BLUR_MAX_SIGMA_FRACTION = 0.056f
+    /** 竖屏动态封面内容区顶边在纵向渐进模糊区（0.70..1.0）内的推进比例，真机与预览共用。 */
+    const val PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS = 0.55f
+    const val PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION =
+        PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION +
+            (1f - PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION) * PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS
 
     /** 无 displayCutout 与状态栏高度可用时（如设置页预览），横屏左侧摄像头区域的默认参考宽度（dp）。 */
     const val DEFAULT_CAMERA_ZONE_DP = 42f
@@ -221,6 +226,8 @@ internal object StandbyAodPolicy {
 
     /** 非动态封面与全高动态封面样式之间平滑过渡的时长与三阶缓动参数（真机与设置页预览共用）。 */
     const val FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS = 420L
+    /** 全屏 Standby 横竖屏旋转动画时长（ms），真机与设置页预览共用，复用三阶缓动曲线。 */
+    const val ORIENTATION_TRANSITION_DURATION_MS = 450L
     const val FULL_HEIGHT_STYLE_EASE_X1 = 0.22f
     const val FULL_HEIGHT_STYLE_EASE_Y1 = 1.0f
     const val FULL_HEIGHT_STYLE_EASE_X2 = 0.36f
@@ -833,6 +840,14 @@ internal object StandbyAodPolicy {
         }
     }
 
+    /** 将角度差归约到 `(-180f, 180f]` 的最短弧有符号旋转增量（避免 270° 绕远）。 */
+    fun resolveShortestRotationDelta(fromDegrees: Float, toDegrees: Float): Float {
+        var delta = (toDegrees - fromDegrees) % 360f
+        if (delta > 180f) delta -= 360f
+        if (delta <= -180f) delta += 360f
+        return delta
+    }
+
     fun resolveCanvasGeometry(containerWidth: Int, containerHeight: Int): StandbyCanvasGeometry =
         resolveCanvasGeometry(
             containerWidth = containerWidth,
@@ -1239,12 +1254,12 @@ internal object StandbyAodPolicy {
         ).coerceAtLeast(1f)
         val standardCoverLeft = ((safeW - standardCoverSide) / 2f).coerceAtLeast(0f)
         val standardCoverTop = coverMargin.coerceAtLeast(0f)
-        val standardSidePadding = max(
+        val portraitSidePadding = max(
             max(cutoutLeft.coerceAtLeast(0f), cutoutRight.coerceAtLeast(0f)),
-            min(standardCoverLeft, coverMargin),
+            PORTRAIT_EDGE_PADDING_DP * safeDensity,
         )
-        val standardPanelLeft = standardSidePadding.coerceAtMost(safeW - 1f)
-        val standardPanelRight = (safeW - standardSidePadding).coerceAtLeast(standardPanelLeft + 1f)
+        val standardPanelLeft = portraitSidePadding.coerceAtMost(safeW - 1f)
+        val standardPanelRight = (safeW - portraitSidePadding).coerceAtLeast(standardPanelLeft + 1f)
         val standardPanelTop = (standardCoverTop + standardCoverSide + panelGap).coerceAtMost(safeH - 1f)
         val standardPanelBottom = (
             safeH - max(
@@ -1257,10 +1272,6 @@ internal object StandbyAodPolicy {
         val fullCoverTop = 0f
         val fullCoverWidth = safeW
         val idealFullHeight = (safeW * PORTRAIT_FULL_BLEED_ASPECT_HEIGHT_OVER_WIDTH).coerceAtLeast(1f)
-        val fullSidePadding = max(
-            max(cutoutLeft.coerceAtLeast(0f), cutoutRight.coerceAtLeast(0f)),
-            PORTRAIT_EDGE_PADDING_DP * safeDensity,
-        )
         val fullBottomPadding = max(
             cutoutBottom.coerceAtLeast(0f) + RIGHT_BOTTOM_PADDING_DP * safeDensity,
             RIGHT_BOTTOM_PADDING_DP * safeDensity,
@@ -1268,21 +1279,14 @@ internal object StandbyAodPolicy {
         val minReadablePanelH = (PORTRAIT_MIN_LYRICS_PANEL_HEIGHT_DP * safeDensity)
             .coerceAtMost((safeH - fullBottomPadding) * 0.45f)
             .coerceAtLeast(1f)
-        val desiredOverlap = min(
-            idealFullHeight * FULL_HEIGHT_PANEL_FADE_OVERLAP_FRACTION,
-            MAX_FULL_HEIGHT_PANEL_OVERLAP_DP * safeDensity,
-        )
-        val maxCoverHeight = (safeH - fullBottomPadding - minReadablePanelH + desiredOverlap)
+        val panelTopFraction = PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION
+        val maxCoverHeight = ((safeH - fullBottomPadding - minReadablePanelH) / panelTopFraction)
             .coerceAtLeast(safeH * 0.40f)
             .coerceAtMost(safeH)
         val fullCoverHeight = min(idealFullHeight, maxCoverHeight).coerceAtLeast(1f)
-        val actualOverlap = min(
-            fullCoverHeight * FULL_HEIGHT_PANEL_FADE_OVERLAP_FRACTION,
-            MAX_FULL_HEIGHT_PANEL_OVERLAP_DP * safeDensity,
-        )
-        val fullPanelLeft = fullSidePadding.coerceAtMost(safeW - 1f)
-        val fullPanelRight = (safeW - fullSidePadding).coerceAtLeast(fullPanelLeft + 1f)
-        val fullPanelTop = (fullCoverHeight - actualOverlap)
+        val fullPanelLeft = portraitSidePadding.coerceAtMost(safeW - 1f)
+        val fullPanelRight = (safeW - portraitSidePadding).coerceAtLeast(fullPanelLeft + 1f)
+        val fullPanelTop = (fullCoverHeight * panelTopFraction)
             .coerceIn(1f, (safeH - fullBottomPadding - 1f).coerceAtLeast(1f))
         val fullPanelBottom = (safeH - fullBottomPadding).coerceAtLeast(fullPanelTop + 1f)
 
@@ -1892,6 +1896,13 @@ internal object StandbyAodPolicy {
         geometry: StandbyCanvasGeometry = resolveCanvasGeometry(containerWidth, containerHeight),
         coverCoreHeightPx: Float? = null,
         isPortraitLayout: Boolean = geometry.displayOrientation == StandbyDisplayOrientation.PORTRAIT,
+        backgroundGeometry: StandbyCanvasGeometry = resolveCanvasGeometry(
+            containerWidth = containerWidth,
+            containerHeight = containerHeight,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            displayRotation = DISPLAY_ROTATION_0,
+            sensorQuadrant = null,
+        ),
     ): StandbyMorphFrameState = evaluateMorphState(
         progress = progress,
         entering = entering,
@@ -1906,6 +1917,7 @@ internal object StandbyAodPolicy {
         geometry = geometry,
         coverCoreHeightPx = coverCoreHeightPx,
         isPortraitLayout = isPortraitLayout,
+        backgroundGeometry = backgroundGeometry,
     )
 
     fun evaluateMorphState(
@@ -1922,6 +1934,13 @@ internal object StandbyAodPolicy {
         geometry: StandbyCanvasGeometry = resolveCanvasGeometry(containerWidth, containerHeight),
         coverCoreHeightPx: Float? = null,
         isPortraitLayout: Boolean = geometry.displayOrientation == StandbyDisplayOrientation.PORTRAIT,
+        backgroundGeometry: StandbyCanvasGeometry = resolveCanvasGeometry(
+            containerWidth = containerWidth,
+            containerHeight = containerHeight,
+            orientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            displayRotation = DISPLAY_ROTATION_0,
+            sensorQuadrant = null,
+        ),
     ): StandbyMorphFrameState {
         val fullT = fullHeightFraction.coerceIn(0f, 1f)
         val p = progress.coerceIn(0f, 1f)
@@ -1933,6 +1952,7 @@ internal object StandbyAodPolicy {
         val validAnchor = anchor?.takeIf { it.cardRect.isValid }
         val resolvedScreenCorner = screenCornerRadiusPx?.takeIf { it > 0f }
             ?: (DEFAULT_SCREEN_CORNER_RADIUS_DP * safeDensity)
+        val fallbackCoverRotationDegrees = if (isPortraitLayout) 0f else ENTER_COVER_FALLBACK_ROTATION_DEG
 
         if (validAnchor != null) {
             // 1:1 与 progress 联动裁剪扩张/收缩，并让背景随卡片同步缩放铺满/缩回。
@@ -1953,22 +1973,25 @@ internal object StandbyAodPolicy {
             val backgroundTransform = if (p >= 0.999f) {
                 StandbyBackgroundMorphTransform.IDENTITY
             } else {
-                val localCenter = mapContainerPointToCanvas(geometry, currentRect.centerX, currentRect.centerY)
-                val bgTx = localCenter.x - geometry.canvasWidth / 2f
-                val bgTy = localCenter.y - geometry.canvasHeight / 2f
-                val swapsAxes = (geometry.rotationDegrees.roundToInt() % 180) != 0
-                val (bgScaleX, bgScaleY) = if (swapsAxes) {
-                    (currentRect.height / geometry.canvasWidth.toFloat()).coerceAtLeast(0.01f) to
-                        (currentRect.width / geometry.canvasHeight.toFloat()).coerceAtLeast(0.01f)
-                } else {
-                    (currentRect.width / geometry.canvasWidth.toFloat()).coerceAtLeast(0.01f) to
-                        (currentRect.height / geometry.canvasHeight.toFloat()).coerceAtLeast(0.01f)
-                }
+                val localCenter = mapContainerPointToCanvas(
+                    backgroundGeometry,
+                    currentRect.centerX,
+                    currentRect.centerY,
+                )
+                val bgTx = localCenter.x - backgroundGeometry.canvasWidth / 2f
+                val bgTy = localCenter.y - backgroundGeometry.canvasHeight / 2f
+                val swapsAxes = (backgroundGeometry.rotationDegrees.roundToInt() % 180) != 0
+                val targetWInBgLocal = if (swapsAxes) currentRect.height else currentRect.width
+                val targetHInBgLocal = if (swapsAxes) currentRect.width else currentRect.height
+                val uniformScale = max(
+                    targetWInBgLocal / backgroundGeometry.canvasWidth.toFloat(),
+                    targetHInBgLocal / backgroundGeometry.canvasHeight.toFloat(),
+                ).coerceAtLeast(0.01f)
                 StandbyBackgroundMorphTransform(
                     translationX = bgTx,
                     translationY = bgTy,
-                    scaleX = bgScaleX,
-                    scaleY = bgScaleY,
+                    scaleX = uniformScale,
+                    scaleY = uniformScale,
                 )
             }
             val effectiveAlbum = resolveAnchoredAlbumRect(validAnchor)
@@ -1992,7 +2015,7 @@ internal object StandbyAodPolicy {
                     translationY = ENTER_COVER_TRANSLATION_DP * safeDensity,
                     scaleX = ENTER_COVER_START_SCALE,
                     scaleY = ENTER_COVER_START_SCALE,
-                    rotationDegrees = ENTER_COVER_FALLBACK_ROTATION_DEG,
+                    rotationDegrees = fallbackCoverRotationDegrees,
                 )
             }
             val coverTransform = StandbyCoverMorphTransform(
@@ -2115,7 +2138,7 @@ internal object StandbyAodPolicy {
             translationY = lerp(ENTER_COVER_TRANSLATION_DP * safeDensity, 0f, p),
             scaleX = lerp(ENTER_COVER_START_SCALE, 1f, p),
             scaleY = lerp(ENTER_COVER_START_SCALE, 1f, p),
-            rotationDegrees = lerp(ENTER_COVER_FALLBACK_ROTATION_DEG, 0f, p),
+            rotationDegrees = lerp(fallbackCoverRotationDegrees, 0f, p),
         )
         val coverAlpha = smootherStep((p / 0.55f).coerceIn(0f, 1f))
         val coverCornerRadiusPx = if (p >= 0.999f && fullT >= 0.999f) {

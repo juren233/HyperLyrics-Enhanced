@@ -18,6 +18,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.juren233.hyperlyricsenhanced.common.RootConstants
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -47,6 +49,11 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
     private val density = context.resources.displayMetrics.density
     private var cutoutInsets = StandbyLandscapeCutoutInsets(0, 0, 0, 0)
     private var hasSubtitle: Boolean = false
+    private var boundPayloadMode: Int = RootConstants.STANDBY_NOTIFICATION_MODE_OFF
+    private var boundSupportsStageTwo: Boolean = false
+    private var portraitHint: Boolean? = null
+    private var portraitSingleStageDetails: Boolean = false
+    private var portraitSingleStageVerticalShiftPx: Float = 0f
     private var lastLayout: StandbyNotificationLayout? = null
     private var lastFrame: StandbyNotificationFrame? = null
     private var lastIconBlurPx: Float = 0f
@@ -59,6 +66,10 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
         private set
     internal var isStageTwoContentBlurAppliedForTest: Boolean = false
         private set
+    internal val usesPortraitSingleStageDetailsForTest: Boolean
+        get() = portraitSingleStageDetails
+    internal val portraitSingleStageVerticalShiftPxForTest: Float
+        get() = portraitSingleStageVerticalShiftPx
 
     private val mainIconOutline = StandbyNotificationIconOutlineProvider()
     private val badgeOutline = StandbyNotificationIconOutlineProvider(circular = false)
@@ -117,7 +128,7 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
         addView(
             stageOneSubtitleView,
             LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = (6f * density).roundToInt()
+                topMargin = (StandbyNotificationPolicy.STAGE_ONE_SUBTITLE_TOP_GAP_DP * density).roundToInt()
             },
         )
     }
@@ -185,12 +196,73 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
         requestLayout()
     }
 
+    fun setPortraitHint(isPortrait: Boolean?) {
+        if (portraitHint == isPortrait) return
+        portraitHint = isPortrait
+        lastLayout = null
+    }
+
+    private fun resolveIsPortrait(canvasWidth: Int, canvasHeight: Int): Boolean =
+        if (canvasWidth > 0 && canvasHeight > 0 && canvasWidth != canvasHeight) {
+            canvasHeight > canvasWidth
+        } else {
+            portraitHint ?: false
+        }
+
+    private fun applyTextPresentation(usePortraitSingleStage: Boolean) {
+        portraitSingleStageDetails = usePortraitSingleStage
+        if (usePortraitSingleStage) {
+            stageOneTitleView.maxLines = 1
+            stageOneTitleView.ellipsize = TextUtils.TruncateAt.END
+            stageOneTitleView.gravity = Gravity.CENTER_HORIZONTAL
+            stageOneTitleView.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            stageOneTitleView.setTextColor(StandbyNotificationPolicy.COLOR_TITLE_PRIMARY_ARGB)
+
+            stageOneSubtitleView.maxLines = StandbyNotificationPolicy.STAGE_TWO_BODY_MAX_LINES
+            stageOneSubtitleView.ellipsize = TextUtils.TruncateAt.END
+            stageOneSubtitleView.gravity = Gravity.CENTER_HORIZONTAL
+            stageOneSubtitleView.setLineSpacing(0f, StandbyNotificationPolicy.STAGE_TWO_BODY_LINE_MULTIPLIER)
+            stageOneSubtitleView.setTextColor(StandbyNotificationPolicy.COLOR_BODY_SOFT_ARGB)
+            val targetTopMargin = (StandbyNotificationPolicy.STAGE_TWO_BODY_TOP_GAP_DP * density).roundToInt()
+            (stageOneSubtitleView.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (lp.topMargin != targetTopMargin) {
+                    lp.topMargin = targetTopMargin
+                    stageOneSubtitleView.layoutParams = lp
+                }
+            }
+            stageTwoContentGroup.visibility = View.GONE
+        } else {
+            stageOneTitleView.maxLines = 1
+            stageOneTitleView.ellipsize = TextUtils.TruncateAt.END
+            stageOneTitleView.gravity = Gravity.CENTER_HORIZONTAL
+            stageOneTitleView.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            stageOneTitleView.setTextColor(StandbyNotificationPolicy.COLOR_TITLE_PRIMARY_ARGB)
+
+            stageOneSubtitleView.maxLines = 1
+            stageOneSubtitleView.ellipsize = TextUtils.TruncateAt.END
+            stageOneSubtitleView.gravity = Gravity.CENTER_HORIZONTAL
+            stageOneSubtitleView.setLineSpacing(0f, 1f)
+            stageOneSubtitleView.setTextColor(StandbyNotificationPolicy.COLOR_BODY_SOFT_ARGB)
+            val targetTopMargin = (StandbyNotificationPolicy.STAGE_ONE_SUBTITLE_TOP_GAP_DP * density).roundToInt()
+            (stageOneSubtitleView.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                if (lp.topMargin != targetTopMargin) {
+                    lp.topMargin = targetTopMargin
+                    stageOneSubtitleView.layoutParams = lp
+                }
+            }
+            stageTwoContentGroup.visibility = if (boundSupportsStageTwo) View.VISIBLE else View.GONE
+        }
+    }
+
     fun bindPayload(
         payload: StandbyNotificationPayload,
         mainIcon: Drawable?,
         badgeIcon: Drawable?,
     ) {
         hasSubtitle = payload.shortSubtitle.isNotEmpty()
+        boundPayloadMode = StandbyNotificationPolicy.sanitizeMode(payload.mode)
+        boundSupportsStageTwo = payload.supportsStageTwo
+        portraitSingleStageVerticalShiftPx = 0f
         mainIconOutline.circular = payload.useCircularAvatar
         mainIconView.setImageDrawable(mainIcon)
         mainIconView.invalidateOutline()
@@ -223,13 +295,17 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
                 stageTwoBodyView.text = ""
                 stageTwoBodyView.visibility = View.GONE
             }
-            stageTwoContentGroup.visibility = View.VISIBLE
         } else {
             stageTwoMetaView.text = ""
             stageTwoHeadlineView.text = ""
             stageTwoBodyView.text = ""
-            stageTwoContentGroup.visibility = View.GONE
         }
+
+        val usePortraitSingleStage = StandbyNotificationPolicy.usesPortraitSingleStageDetails(
+            isPortrait = resolveIsPortrait(width, height),
+            mode = boundPayloadMode,
+        )
+        applyTextPresentation(usePortraitSingleStage)
 
         lastLayout = null
         requestLayout()
@@ -242,6 +318,10 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
         if (existing != null && measuredWidth == safeW && measuredHeight == safeH) {
             return existing
         }
+        val usePortraitSingleStage = StandbyNotificationPolicy.usesPortraitSingleStageDetails(
+            isPortrait = safeH > safeW,
+            mode = boundPayloadMode,
+        )
         return StandbyNotificationPolicy.resolveLayout(
             canvasWidth = safeW.toFloat(),
             canvasHeight = safeH.toFloat(),
@@ -251,6 +331,7 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
             hasSubtitle = hasSubtitle,
             cutoutTop = cutoutInsets.top.toFloat(),
             cutoutBottom = cutoutInsets.bottom.toFloat(),
+            portraitSingleStageDetails = usePortraitSingleStage,
         )
     }
 
@@ -285,7 +366,7 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
         iconContainer.pivotX = iconSide / 2f
         iconContainer.pivotY = iconSide / 2f
         iconContainer.translationX = frame.iconCenterX - iconSide / 2f
-        iconContainer.translationY = frame.iconCenterY - iconSide / 2f
+        iconContainer.translationY = frame.iconCenterY - iconSide / 2f + portraitSingleStageVerticalShiftPx
         iconContainer.scaleX = frame.iconScale
         iconContainer.scaleY = frame.iconScale
         iconContainer.alpha = frame.iconAlpha
@@ -376,6 +457,12 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
 
     fun clearContent() {
         lastFrame = null
+        hasSubtitle = false
+        boundPayloadMode = RootConstants.STANDBY_NOTIFICATION_MODE_OFF
+        boundSupportsStageTwo = false
+        portraitSingleStageDetails = false
+        portraitSingleStageVerticalShiftPx = 0f
+        lastLayout = null
         lastIconBlurPx = 0f
         lastStageOneTextBlurPx = 0f
         lastStageTwoContentBlurPx = 0f
@@ -411,11 +498,19 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
         stageTwoMetaView.text = ""
         stageTwoHeadlineView.text = ""
         stageTwoBodyView.text = ""
+        applyTextPresentation(false)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         val h = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
+        val isPortrait = h > w
+        portraitHint = isPortrait
+        val usePortraitSingleStage = StandbyNotificationPolicy.usesPortraitSingleStageDetails(
+            isPortrait = isPortrait,
+            mode = boundPayloadMode,
+        )
+        applyTextPresentation(usePortraitSingleStage)
         val layout = StandbyNotificationPolicy.resolveLayout(
             canvasWidth = w.toFloat(),
             canvasHeight = h.toFloat(),
@@ -423,6 +518,9 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
             cutoutRight = cutoutInsets.right.toFloat(),
             density = density,
             hasSubtitle = hasSubtitle,
+            cutoutTop = cutoutInsets.top.toFloat(),
+            cutoutBottom = cutoutInsets.bottom.toFloat(),
+            portraitSingleStageDetails = usePortraitSingleStage,
         )
         lastLayout = layout
 
@@ -449,9 +547,28 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
         )
 
         val stageOneW = layout.stageOneTextWidth.roundToInt().coerceAtLeast(1)
+        val maxStageOneH = if (usePortraitSingleStage) {
+            val topClearance = max(
+                StandbyNotificationPolicy.SAFE_VERTICAL_MARGIN_DP * density,
+                cutoutInsets.top.coerceAtLeast(0).toFloat() +
+                    StandbyNotificationPolicy.SAFE_VERTICAL_MARGIN_DP * density,
+            )
+            val bottomClearance = max(
+                StandbyNotificationPolicy.SAFE_VERTICAL_MARGIN_DP * density,
+                cutoutInsets.bottom.coerceAtLeast(0).toFloat() +
+                    StandbyNotificationPolicy.SAFE_VERTICAL_MARGIN_DP * density,
+            )
+            val iconToTextGap = (layout.stageOneTextTop - (layout.stageOneIconCenterY + layout.stageOneIconSide / 2f))
+                .coerceAtLeast(0f)
+            (h - topClearance - bottomClearance - layout.stageOneIconSide - iconToTextGap)
+                .roundToInt()
+                .coerceAtLeast(1)
+        } else {
+            h
+        }
         stageOneTextGroup.measure(
             MeasureSpec.makeMeasureSpec(stageOneW, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(maxStageOneH, MeasureSpec.AT_MOST),
         )
 
         val stageTwoW = layout.stageTwoTextWidth.roundToInt().coerceAtLeast(1)
@@ -475,8 +592,22 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
 
         val stageOneW = stageOneTextGroup.measuredWidth.coerceAtLeast(1)
         val stageOneH = stageOneTextGroup.measuredHeight.coerceAtLeast(0)
+        portraitSingleStageVerticalShiftPx = if (portraitSingleStageDetails) {
+            StandbyNotificationPolicy.resolvePortraitSingleStageVerticalShift(
+                canvasHeight = h.toFloat(),
+                stageOneIconCenterY = layout.stageOneIconCenterY,
+                stageOneIconSide = layout.stageOneIconSide,
+                stageOneTextTop = layout.stageOneTextTop,
+                measuredTextHeight = stageOneH.toFloat(),
+                cutoutTop = cutoutInsets.top.toFloat(),
+                cutoutBottom = cutoutInsets.bottom.toFloat(),
+                density = density,
+            )
+        } else {
+            0f
+        }
         val stageOneLeft = ((w - stageOneW) / 2f).roundToInt()
-        val stageOneTop = layout.stageOneTextTop.roundToInt()
+        val stageOneTop = (layout.stageOneTextTop + portraitSingleStageVerticalShiftPx).roundToInt()
         stageOneTextGroup.layout(stageOneLeft, stageOneTop, stageOneLeft + stageOneW, stageOneTop + stageOneH)
 
         val stageTwoW = stageTwoContentGroup.measuredWidth.coerceAtLeast(1)
@@ -523,6 +654,11 @@ internal class StandbyNotificationLayer(context: Context) : FrameLayout(context)
         mainIcon: Drawable?,
         badgeIcon: Drawable?,
     ) {
+        val containerW = width.takeIf { it > 0 } ?: measuredWidth.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val containerH = height.takeIf { it > 0 } ?: measuredHeight.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        val geometry = resolveCanvasGeometry?.invoke(containerW, containerH)
+            ?: StandbyAodPolicy.resolveCanvasGeometry(containerW, containerH)
+        notificationCanvas.setPortraitHint(geometry.displayOrientation == StandbyDisplayOrientation.PORTRAIT)
         notificationCanvas.bindPayload(payload, mainIcon, badgeIcon)
     }
 
