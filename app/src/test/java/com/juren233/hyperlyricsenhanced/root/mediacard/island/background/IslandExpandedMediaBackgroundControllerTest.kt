@@ -37,7 +37,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowLooper
+import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -66,6 +68,10 @@ class IslandExpandedMediaBackgroundControllerTest {
 
     @Before
     fun setUp() {
+        // 暂停 Choreographer，避免非暂停态下每次 scheduleVsync() 在 ShadowLooper.idleMainLooper()
+        // 内同步推进系统时钟，把 TransitionDrawable 333ms 帧序列跑完并提前触发 350ms 落稳任务。
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         IslandExpandedMediaBackgroundController.releaseAll()
         IslandExpandedMediaBackgroundController.resetTestOverridesForTesting()
         IslandExpandedMediaBackgroundController.ensureExecutorForTesting()
@@ -94,7 +100,8 @@ class IslandExpandedMediaBackgroundControllerTest {
         miniBar = View(activity)
         container.addView(realPlayer, FrameLayout.LayoutParams(400, 200))
         activity.setContentView(container)
-        ShadowLooper.idleMainLooper()
+        // ShadowChoreographer 暂停态下需推进一帧完成 ViewRootImpl 首次 traversal 与窗口挂载。
+        ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
 
         layoutPlayer(realPlayer, 400, 200)
 
@@ -154,9 +161,14 @@ class IslandExpandedMediaBackgroundControllerTest {
         player.layout(0, 0, width, height)
     }
 
-    private fun applyInitialAndAwaitRender(expectedNewRenders: Int = 1) {
+    private fun applyInitialAndAwaitRender(
+        expectedNewRenders: Int = 1,
+        targetAnchor: View = realAnchor,
+        trigger: () -> Unit = { IslandExpandedMediaBackgroundController.apply(binder, api) }
+    ) {
         val previousCount = renderCount.get()
         val previousPrepare = api.prepareCount
+        val previousDrawable = IslandExpandedMediaBackgroundSlotHost.findSlot(targetAnchor)?.drawable
         val latch = CountDownLatch(expectedNewRenders)
         val baseRenderer = IslandExpandedMediaBackgroundController.testRenderBackgroundOverride!!
         IslandExpandedMediaBackgroundController.testRenderBackgroundOverride =
@@ -168,16 +180,38 @@ class IslandExpandedMediaBackgroundControllerTest {
                 }
             }
         try {
-            IslandExpandedMediaBackgroundController.apply(binder, api)
+            trigger()
             assertTrue("后台渲染应在超时前完成", latch.await(3, TimeUnit.SECONDS))
             val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-            while (api.prepareCount == previousPrepare && System.nanoTime() < deadlineNanos) {
+            while (
+                (api.prepareCount == previousPrepare ||
+                    IslandExpandedMediaBackgroundSlotHost.findSlot(targetAnchor)?.drawable === previousDrawable) &&
+                System.nanoTime() < deadlineNanos
+            ) {
                 ShadowLooper.idleMainLooper()
-                if (api.prepareCount == previousPrepare) Thread.sleep(2)
+                if (
+                    api.prepareCount == previousPrepare ||
+                    IslandExpandedMediaBackgroundSlotHost.findSlot(targetAnchor)?.drawable === previousDrawable
+                ) {
+                    // 推进一帧清掉 addView/requestLayout 留下的 Choreographer sync barrier，
+                    // 暂停态下不会连续跑完 TransitionDrawable 帧序列而提前触发 350ms 落稳任务。
+                    ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
+                }
+                if (
+                    api.prepareCount == previousPrepare ||
+                    IslandExpandedMediaBackgroundSlotHost.findSlot(targetAnchor)?.drawable === previousDrawable
+                ) {
+                    Thread.sleep(2)
+                }
             }
             ShadowLooper.idleMainLooper()
             assertEquals(previousCount + expectedNewRenders, renderCount.get())
             assertTrue("主线程落地应调用 prepareCustomBackground", api.prepareCount > previousPrepare)
+            assertNotSame(
+                "主线程落地应提交新渲染背景",
+                previousDrawable,
+                IslandExpandedMediaBackgroundSlotHost.findSlot(targetAnchor)?.drawable
+            )
         } finally {
             IslandExpandedMediaBackgroundController.testRenderBackgroundOverride = baseRenderer
         }
@@ -239,29 +273,9 @@ class IslandExpandedMediaBackgroundControllerTest {
 
         // dummy 挂载后以不同尺寸布局，应仅重渲染 dummy 且绘图不透底、不失真。
         container.addView(dummyPlayer, FrameLayout.LayoutParams(400, 260))
-        val previousPrepare = api.prepareCount
-        val latch = CountDownLatch(1)
-        val baseRenderer = IslandExpandedMediaBackgroundController.testRenderBackgroundOverride!!
-        IslandExpandedMediaBackgroundController.testRenderBackgroundOverride =
-            { ctx, art, pkg, style, blur, invert, tone, w, h ->
-                try {
-                    baseRenderer(ctx, art, pkg, style, blur, invert, tone, w, h)
-                } finally {
-                    latch.countDown()
-                }
-            }
-        try {
+        applyInitialAndAwaitRender(expectedNewRenders = 1, targetAnchor = dummyAnchor) {
             layoutPlayer(dummyPlayer, 400, 260)
-            ShadowLooper.idleMainLooper()
-            assertTrue(latch.await(3, TimeUnit.SECONDS))
-            val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-            while (api.prepareCount == previousPrepare && System.nanoTime() < deadlineNanos) {
-                ShadowLooper.idleMainLooper()
-                if (api.prepareCount == previousPrepare) Thread.sleep(2)
-            }
-            ShadowLooper.idleMainLooper()
-        } finally {
-            IslandExpandedMediaBackgroundController.testRenderBackgroundOverride = baseRenderer
+            ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
         }
 
         assertEquals(2, renderCount.get())
@@ -319,6 +333,8 @@ class IslandExpandedMediaBackgroundControllerTest {
         assertSame(firstDrawable, transition.getDrawable(0))
 
         ShadowLooper.idleMainLooper(350, TimeUnit.MILLISECONDS)
+        // 清掉 TransitionDrawable 末帧留下的 sync barrier，使已到期的 350ms 落稳任务执行。
+        ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
         assertNotSame(firstDrawable, realSlot.drawable)
         assertFalse(realSlot.drawable is TransitionDrawable)
     }
@@ -344,6 +360,7 @@ class IslandExpandedMediaBackgroundControllerTest {
         assertSame("连切应以第二首稳定背景作为过渡底层", secondStable, secondTransition.getDrawable(0))
 
         ShadowLooper.idleMainLooper(350, TimeUnit.MILLISECONDS)
+        ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
         assertSame(secondTransition.getDrawable(1), realSlot.drawable)
     }
 
