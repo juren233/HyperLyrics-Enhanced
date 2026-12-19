@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewParent
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.HookEntry
@@ -977,20 +978,91 @@ object NotificationMediaAmbientFlowHooker {
     )
 
     /**
-     * 返回当前锁屏媒体卡片真实正在显示的 `MediaFlowBackgroundView` 只读快照
-     * （实际秒数、实际明暗色调、播放状态与封面），供 Standby 进退场精确无缝交接。
+     * 定位与真实锚点对应的锁屏媒体卡片 `MediaFlowBackgroundView`：
+     * 1) 优先按 `anchorView` 的最近共同父容器匹配（多张媒体卡片共存时精准锁定被接管卡片）；
+     * 2) 其次按 `targetCardRect` 屏幕中心距离匹配可见/已挂载卡片；
+     * 3) 仅在未提供任何锚点信息时回退到可见性优先的首个候选。
      */
-    internal fun activeCustomFlowSnapshot(): ActiveCustomFlowSnapshot? {
+    internal fun findCustomFlowView(
+        anchorView: View? = null,
+        targetCardRect: StandbyRect? = null,
+    ): MediaFlowBackgroundView? {
         val snapshot = synchronized(states) { states.values.toList() }
         val candidates = snapshot.mapNotNull { state ->
             val view = state.view as? MediaFlowBackgroundView ?: return@mapNotNull null
             if (!state.hasColors) return@mapNotNull null
             view
         }
-        val chosen = candidates.firstOrNull { it.isShown }
-            ?: candidates.firstOrNull { it.isAttachedToWindow }
-            ?: candidates.firstOrNull()
-            ?: return null
+        if (candidates.isEmpty()) return null
+
+        if (anchorView != null) {
+            var bestView: MediaFlowBackgroundView? = null
+            var bestDepth = Int.MAX_VALUE
+            for (candidate in candidates) {
+                val cardParent = candidate.parent as? ViewGroup ?: continue
+                val depth = ancestorDepth(anchorView, cardParent)
+                if (depth in 0 until bestDepth) {
+                    bestDepth = depth
+                    bestView = candidate
+                }
+            }
+            if (bestView != null) return bestView
+        }
+
+        if (targetCardRect != null && targetCardRect.isValid) {
+            val loc = IntArray(2)
+            var bestView: MediaFlowBackgroundView? = null
+            var bestDist = Float.MAX_VALUE
+            val pool = candidates.filter { it.isShown }.ifEmpty {
+                candidates.filter { it.isAttachedToWindow }
+            }.ifEmpty { candidates }
+            for (candidate in pool) {
+                val w = candidate.width
+                val h = candidate.height
+                if (w <= 0 || h <= 0) continue
+                candidate.getLocationOnScreen(loc)
+                val cx = loc[0] + w / 2f
+                val cy = loc[1] + h / 2f
+                val dx = cx - targetCardRect.centerX
+                val dy = cy - targetCardRect.centerY
+                val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                val maxTolerance = maxOf(targetCardRect.width, targetCardRect.height).coerceAtLeast(1f)
+                if (dist <= maxTolerance && dist < bestDist) {
+                    bestDist = dist
+                    bestView = candidate
+                }
+            }
+            if (bestView != null) return bestView
+        }
+
+        if (anchorView == null && targetCardRect?.isValid != true) {
+            return candidates.firstOrNull { it.isShown }
+                ?: candidates.firstOrNull { it.isAttachedToWindow }
+                ?: candidates.firstOrNull()
+        }
+        return null
+    }
+
+    private fun ancestorDepth(child: View, targetAncestor: ViewGroup): Int {
+        var depth = 0
+        var parent: ViewParent? = child.parent
+        while (parent != null) {
+            if (parent === targetAncestor) return depth
+            depth++
+            parent = parent.parent
+        }
+        return -1
+    }
+
+    /**
+     * 返回当前锁屏媒体卡片真实正在显示的 `MediaFlowBackgroundView` 只读快照
+     * （实际秒数、实际明暗色调、播放状态与封面），供 Standby 进退场精确无缝交接。
+     */
+    internal fun activeCustomFlowSnapshot(
+        anchorView: View? = null,
+        targetCardRect: StandbyRect? = null,
+    ): ActiveCustomFlowSnapshot? {
+        val chosen = findCustomFlowView(anchorView, targetCardRect) ?: return null
         return ActiveCustomFlowSnapshot(
             seconds = chosen.displayedSeconds,
             tone = chosen.displayedTone,
@@ -1000,23 +1072,30 @@ object NotificationMediaAmbientFlowHooker {
     }
 
     /**
-     * Standby 退场归还锁屏媒体卡片时，显式同步可见卡片视图到 Standby 末帧相位，
-     * 保留卡片自身明暗色调与播放状态，消除因各自独立暂停/冻结造成的交接断层。
+     * 仅同步与锚点匹配的单个目标媒体卡片至 Standby 当前实际相位（不误改其他卡片），
+     * 保留卡片自身明暗色调与播放状态，返回被匹配的卡片视图以便交接窗口锁定/解锁。
      */
+    internal fun syncTargetCustomFlowPhase(
+        anchorView: View? = null,
+        targetCardRect: StandbyRect? = null,
+        seconds: Float,
+        artwork: MediaFlowArtwork? = null,
+    ): MediaFlowBackgroundView? {
+        val target = findCustomFlowView(anchorView, targetCardRect) ?: return null
+        target.syncToHandoffFrame(
+            seconds = seconds,
+            tone = target.displayedTone,
+            artwork = artwork,
+        )
+        return target
+    }
+
+    /** 兼容旧调用方：默认仅同步匹配到的目标卡片。 */
     internal fun syncActiveCustomFlowPhase(
         seconds: Float,
         artwork: MediaFlowArtwork? = null,
     ) {
-        val snapshot = synchronized(states) { states.values.toList() }
-        for (state in snapshot) {
-            val view = state.view as? MediaFlowBackgroundView ?: continue
-            if (!state.hasColors) continue
-            view.syncToHandoffFrame(
-                seconds = seconds,
-                tone = view.displayedTone,
-                artwork = artwork,
-            )
-        }
+        syncTargetCustomFlowPhase(seconds = seconds, artwork = artwork)
     }
 
     internal fun isLightCustomFlowActive(context: Context): Boolean {

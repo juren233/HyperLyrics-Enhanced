@@ -50,6 +50,7 @@ internal class AppleLyricsFlowRenderer(
         val fraction: Float,
         val tone: MediaFlowTone,
         val generation: Int,
+        val handoffGeneration: Long,
         val previousArtwork: MediaFlowArtwork,
         val currentArtwork: MediaFlowArtwork,
     ) {
@@ -59,7 +60,8 @@ internal class AppleLyricsFlowRenderer(
                 seconds == other.seconds &&
                 fraction == other.fraction &&
                 tone == other.tone &&
-                generation == other.generation
+                generation == other.generation &&
+                handoffGeneration == other.handoffGeneration
     }
 
     @Volatile
@@ -70,9 +72,20 @@ internal class AppleLyricsFlowRenderer(
     @Volatile
     var frozen: Boolean = false
 
-    /** 跨视图交接（如锁屏媒体卡片 -> Standby）要求下一帧强制同步重绘指定相位，避免复用陈旧 frontBuffer。 */
+    /** 跨视图交接（如锁屏媒体卡片 <-> Standby）要求下一帧强制同步重绘指定相位，避免复用陈旧 frontBuffer。 */
     @Volatile
     private var forceSyncRefresh: Boolean = false
+
+    /** 交接代次屏障：每次跨视图同步递增，在排队/发布/消费三处拒绝过期异步帧，杜绝迟到帧倒灌。 */
+    @Volatile
+    private var handoffGeneration: Long = 0L
+
+    @Volatile
+    internal var droppedStaleHandoffFramesForTest: Int = 0
+        private set
+
+    internal val handoffGenerationForTest: Long
+        get() = handoffGeneration
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val downsample = if (context.resources.configuration.densityDpi >= 420) 24f else 16f
@@ -116,6 +129,7 @@ internal class AppleLyricsFlowRenderer(
     private var readyBuffer: BlurredBuffer? = null
     private var readyTone: MediaFlowTone? = null
     private var readyGeneration: Int = -1
+    private var readyHandoffGeneration: Long = -1L
     private var readySeconds: Float = Float.NaN
     private var readyFraction: Float = Float.NaN
     private var recycledToWorker: BlurredBuffer? = null
@@ -168,6 +182,24 @@ internal class AppleLyricsFlowRenderer(
     internal val hasRenderedFrameForTest: Boolean get() = hasRenderedFrame
 
     fun markFrameStale() {
+        val nextHandoffGen: Long
+        synchronized(requestLock) {
+            nextHandoffGen = ++handoffGeneration
+            val queued = latestRequest
+            if (queued != null && queued.handoffGeneration != nextHandoffGen) {
+                latestRequest = null
+                droppedStaleHandoffFramesForTest++
+            }
+        }
+        synchronized(readyLock) {
+            val staleReady = readyBuffer
+            if (staleReady != null && readyHandoffGeneration != nextHandoffGen) {
+                readyBuffer = null
+                readyHandoffGeneration = -1L
+                staleReady.bitmap.recycle()
+                droppedStaleHandoffFramesForTest++
+            }
+        }
         forceSyncRefresh = true
         renderedSeconds = Float.NaN
     }
@@ -184,6 +216,9 @@ internal class AppleLyricsFlowRenderer(
     @Volatile
     internal var lastWorkerErrorForTest: Throwable? = null
         private set
+
+    @Volatile
+    internal var beforeWorkerPublishForTest: ((Float) -> Unit)? = null
 
     init {
         onLifecycleForTest?.invoke(this, true)
@@ -230,6 +265,7 @@ internal class AppleLyricsFlowRenderer(
                 fraction = fraction,
                 tone = tone,
                 generation = currentGeneration,
+                handoffGeneration = handoffGeneration,
                 previousArtwork = previousArtwork,
                 currentArtwork = currentArtwork,
             )
@@ -294,6 +330,7 @@ internal class AppleLyricsFlowRenderer(
                     fraction = fraction,
                     tone = tone,
                     generation = currentGeneration,
+                    handoffGeneration = handoffGeneration,
                     previousArtwork = previousArtwork,
                     currentArtwork = currentArtwork,
                 )
@@ -320,7 +357,8 @@ internal class AppleLyricsFlowRenderer(
         synchronized(readyLock) {
             val ready = readyBuffer ?: return
             readyBuffer = null
-            if (ready.w == expectedW && ready.h == expectedH) {
+            val matchesHandoff = readyHandoffGeneration == handoffGeneration
+            if (ready.w == expectedW && ready.h == expectedH && matchesHandoff) {
                 val oldFront = frontBuffer
                 frontBuffer = ready
                 if (oldFront != null) {
@@ -338,8 +376,12 @@ internal class AppleLyricsFlowRenderer(
                 hasRenderedFrame = true
                 outputPaint.shader = ready.shader
             } else {
+                if (!matchesHandoff) {
+                    droppedStaleHandoffFramesForTest++
+                }
                 ready.bitmap.recycle()
             }
+            readyHandoffGeneration = -1L
         }
     }
 
@@ -466,6 +508,10 @@ internal class AppleLyricsFlowRenderer(
         val activeExecutor: ExecutorService
         synchronized(requestLock) {
             if (released) return
+            if (request.handoffGeneration != handoffGeneration) {
+                droppedStaleHandoffFramesForTest++
+                return
+            }
             if (latestRequest?.sameFrameAs(request) == true) return
             if (latestRequest == null && inFlightRequest?.sameFrameAs(request) == true) return
             latestRequest = request
@@ -600,10 +646,23 @@ internal class AppleLyricsFlowRenderer(
             back.bitmap.recycle()
             return
         }
+        beforeWorkerPublishForTest?.invoke(request.seconds)
 
         synchronized(readyLock) {
             if (released) {
                 back.bitmap.recycle()
+                return
+            }
+            if (request.handoffGeneration != handoffGeneration) {
+                // 交接前在途的旧异步帧迟到：安全回收（或留在 workerBackBuffer 复用），绝不发布倒灌。
+                droppedStaleHandoffFramesForTest++
+                if (workerBackBuffer != null && workerBackBuffer !== back) {
+                    workerBackBuffer?.bitmap?.recycle()
+                }
+                workerBackBuffer = if (back.w == w && back.h == h && !back.bitmap.isRecycled) back else {
+                    back.bitmap.recycle()
+                    null
+                }
                 return
             }
             val oldReady = readyBuffer
@@ -617,6 +676,7 @@ internal class AppleLyricsFlowRenderer(
             readyBuffer = back
             readyTone = request.tone
             readyGeneration = request.generation
+            readyHandoffGeneration = request.handoffGeneration
             readySeconds = request.seconds
             readyFraction = request.fraction
         }

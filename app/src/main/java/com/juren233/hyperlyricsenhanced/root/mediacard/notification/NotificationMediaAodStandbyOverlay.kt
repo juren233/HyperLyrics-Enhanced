@@ -173,6 +173,8 @@ internal class StandbyOverlay(
     private var appliedPlaying: Boolean = false
     private var hasInitializedFocus: Boolean = false
     private var scrollAnimator: ValueAnimator? = null
+    private var waveGeneration: Long = 0L
+    private var activeWaveInserts: Map<View, InsertedItemSpec> = emptyMap()
     private var pendingScrollIndex: Int? = null
     private var pendingStructuralPreDraw: ViewTreeObserver.OnPreDrawListener? = null
     private var pendingStructuralObserver: ViewTreeObserver? = null
@@ -290,21 +292,62 @@ internal class StandbyOverlay(
     internal var cardFlowSnapshotProviderForTest: (() -> NotificationMediaAmbientFlowHooker.ActiveCustomFlowSnapshot?)? = null
     internal var cardFlowSyncForTest: ((Float, MediaFlowArtwork?) -> Unit)? = null
     private var handoffCardTone: MediaFlowTone? = null
-    private fun resolveCardFlowSnapshot(): NotificationMediaAmbientFlowHooker.ActiveCustomFlowSnapshot? =
+    private var handoffFrozenCardRef: WeakReference<MediaFlowBackgroundView>? = null
+    private fun resolveCardFlowSnapshot(
+        anchorView: View? = nativeAlbumViewRef?.get(),
+        targetCardRect: StandbyRect? = transitionAnchor?.cardRect,
+    ): NotificationMediaAmbientFlowHooker.ActiveCustomFlowSnapshot? =
         cardFlowSnapshotProviderForTest?.invoke()
-            ?: NotificationMediaAmbientFlowHooker.activeCustomFlowSnapshot()
-    private fun syncCardFlowFromStandby() {
-        if (enteredFromDesktop || transitionAnchor?.cardRect?.isValid != true) return
+            ?: NotificationMediaAmbientFlowHooker.activeCustomFlowSnapshot(
+                anchorView = anchorView,
+                targetCardRect = targetCardRect,
+            )
+    private fun lockHandoffCard(card: MediaFlowBackgroundView?) {
+        val previous = handoffFrozenCardRef?.get()
+        if (previous != null && previous !== card) {
+            previous.setHandoffFrozen(false)
+        }
+        if (card != null) {
+            card.setHandoffFrozen(true)
+            handoffFrozenCardRef = WeakReference(card)
+        } else {
+            handoffFrozenCardRef = null
+        }
+    }
+    private fun releaseHandoffCardFreeze() {
+        val previous = handoffFrozenCardRef?.get()
+        handoffFrozenCardRef = null
+        previous?.setHandoffFrozen(false)
+    }
+    private fun syncCardFlowFromStandby(lockDuringMorph: Boolean = false) {
+        if (enteredFromDesktop || transitionAnchor?.cardRect?.isValid != true) {
+            if (!lockDuringMorph) releaseHandoffCardFreeze()
+            return
+        }
         val seconds = flowBackground.displayedSeconds
         val artwork = flowBackground.displayedArtwork
         cardFlowSyncForTest?.let {
             it.invoke(seconds, artwork)
             return
         }
-        NotificationMediaAmbientFlowHooker.syncActiveCustomFlowPhase(
+        val targetCard = NotificationMediaAmbientFlowHooker.syncTargetCustomFlowPhase(
+            anchorView = nativeAlbumViewRef?.get(),
+            targetCardRect = transitionAnchor?.cardRect,
             seconds = seconds,
             artwork = artwork,
         )
+        if (BuildConfig.DEBUG) {
+            HookLogger.i(
+                "StandbyFlowHandoff",
+                "dir=exit_sync sec=${"%.3f".format(seconds)} lock=$lockDuringMorph " +
+                    "matched=${targetCard != null} handoffGen=${flowBackground.appleRendererForTest?.handoffGenerationForTest ?: -1L}",
+            )
+        }
+        if (lockDuringMorph) {
+            lockHandoffCard(targetCard)
+        } else {
+            releaseHandoffCardFreeze()
+        }
     }
     private fun isLightCardCustomFlowActive(): Boolean {
         lightCardCustomFlowProviderForTest?.let { return it.invoke() }
@@ -421,12 +464,15 @@ internal class StandbyOverlay(
         }
         root.onDetachedFromWindowCallback = {
             cancelOrientationTransition(resetTransforms = true)
+            releaseHandoffCardFreeze()
             syncOrientationListener()
             setPreventScreenOffEnabled(false)
             stopChargingUpdates()
             NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
         }
-        lyricsViewport.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+        lyricsViewport.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val width = right - left
+            val oldWidth = oldRight - oldLeft
             val height = bottom - top
             val oldHeight = oldBottom - oldTop
             if (height <= 0 || released || !lifetime.allowsUpdates) return@addOnLayoutChangeListener
@@ -434,11 +480,15 @@ internal class StandbyOverlay(
                 consumePendingStructural()
                 return@addOnLayoutChangeListener
             }
+            val sizeChanged = height != oldHeight || width != oldWidth
             val pending = pendingScrollIndex
             if (pending != null) {
-                consumePendingScroll(pending)
-            } else if (height != oldHeight && scrollAnimator == null && hasInitializedFocus) {
-                scrollToActiveLine(appliedCurrentIndex, animate = false)
+                consumePendingScroll(if (appliedCurrentIndex >= 0) appliedCurrentIndex else pending)
+            } else if (sizeChanged && hasInitializedFocus) {
+                if (scrollAnimator != null || orientationAnimator != null) {
+                    invalidateActiveWaveForOrientationRelayout()
+                }
+                reanchorLyricsForCurrentLayout()
             }
         }
         lyricsColumn.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -535,6 +585,11 @@ internal class StandbyOverlay(
             cancelOrientationTransition(resetTransforms = true)
             pendingOrientationFrom = null
             pendingOrientationTo = null
+            if (oldGeometry.rotationDegrees != newGeometry.rotationDegrees ||
+                oldGeometry.displayOrientation != newGeometry.displayOrientation
+            ) {
+                invalidateActiveWaveForOrientationRelayout()
+            }
             return
         }
 
@@ -627,6 +682,8 @@ internal class StandbyOverlay(
         val containerH = root.height.coerceAtLeast(1)
         val wSpec = View.MeasureSpec.makeMeasureSpec(containerW, View.MeasureSpec.EXACTLY)
         val hSpec = View.MeasureSpec.makeMeasureSpec(containerH, View.MeasureSpec.EXACTLY)
+        // 先使在途波浪与旧方向待消费结构 FLIP 快照失效，避免同步 layout 回调触发旧终点写入。
+        invalidateActiveWaveForOrientationRelayout()
         // 一次性完成目标方向布局，旋转动画期间不再每帧触发 requestLayout。
         root.heroCoverLayer.measure(wSpec, hSpec)
         root.heroCoverLayer.layout(
@@ -642,6 +699,8 @@ internal class StandbyOverlay(
             root.contentMorphFrame.left + containerW,
             root.contentMorphFrame.top + containerH,
         )
+        // 目标方向测量布局完成后，在幽灵快照遮挡下按最新当前句与新视口直接重定位阅读锚点。
+        reanchorLyricsForCurrentLayout()
         if (currentNotificationFrame.active) {
             syncActiveNotificationTimelineForOrientation(containerW, containerH)
             root.notificationLayer.measure(wSpec, hSpec)
@@ -902,18 +961,20 @@ internal class StandbyOverlay(
         if (currentNotificationFrame.active || currentChargingFrame.active) {
             applyStandbyOverlayUnderlayEffects()
         }
+        reanchorLyricsForCurrentLayout()
     }
 
     private fun consumePendingScroll(pending: Int) {
         if (lyricsViewport.height <= 0) return
-        val targetItem = if (pending >= 0) {
-            itemViews.getOrNull(pending)
+        val resolvedIndex = if (appliedCurrentIndex >= 0) appliedCurrentIndex else pending
+        val targetItem = if (resolvedIndex >= 0) {
+            itemViews.getOrNull(resolvedIndex)
         } else {
             itemViews.firstOrNull()
         }
         if (targetItem != null && targetItem.height <= 0) return
         pendingScrollIndex = null
-        scrollToActiveLine(pending, animate = false)
+        scrollToActiveLine(resolvedIndex, animate = false)
     }
 
     /**
@@ -1297,7 +1358,10 @@ internal class StandbyOverlay(
         enteredFromDesktop = fromDesktop
         transitionAnchor = if (fromDesktop) null else anchor
         if (!fromDesktop && anchor?.cardRect?.isValid == true) {
-            val cardSnapshot = resolveCardFlowSnapshot()
+            val cardSnapshot = resolveCardFlowSnapshot(
+                anchorView = nativeAlbumView,
+                targetCardRect = anchor.cardRect,
+            )
             handoffCardTone = cardSnapshot?.tone
             if (cardSnapshot != null) {
                 flowBackground.syncToHandoffFrame(
@@ -1305,9 +1369,24 @@ internal class StandbyOverlay(
                     tone = MediaFlowTone.DARK,
                     artwork = cardSnapshot.artwork,
                 )
+                val targetCard = NotificationMediaAmbientFlowHooker.findCustomFlowView(
+                    anchorView = nativeAlbumView,
+                    targetCardRect = anchor.cardRect,
+                )
+                lockHandoffCard(targetCard)
+                if (BuildConfig.DEBUG) {
+                    HookLogger.i(
+                        "StandbyFlowHandoff",
+                        "dir=enter sec=${"%.3f".format(cardSnapshot.seconds)} tone=${cardSnapshot.tone} " +
+                            "matched=${targetCard != null} handoffGen=${flowBackground.appleRendererForTest?.handoffGenerationForTest ?: -1L}",
+                    )
+                }
+            } else {
+                releaseHandoffCardFreeze()
             }
         } else {
             handoffCardTone = null
+            releaseHandoffCardFreeze()
         }
         setNativeAlbumView(nativeAlbumView)
         if (liveAnchorProvider != null) {
@@ -1462,6 +1541,7 @@ internal class StandbyOverlay(
         if (remaining <= 0.001f) {
             animatedCoverPlayer?.setRevealAllowed(true)
             applyMorphFrame(1f, entering = true)
+            releaseHandoffCardFreeze()
             setMorphHardwareLayers(false)
             return
         }
@@ -1515,6 +1595,7 @@ internal class StandbyOverlay(
                 }
                 if (!canceled && !released) {
                     applyMorphFrame(1f, entering = true)
+                    releaseHandoffCardFreeze()
                     setMorphHardwareLayers(false)
                     animatedCoverPlayer?.setRevealAllowed(true)
                 }
@@ -1650,6 +1731,7 @@ internal class StandbyOverlay(
         if (!root.isShown) {
             animatedCoverPlayer?.stopAndResetSurfaceState()
             restoreNativeAlbumAlpha()
+            releaseHandoffCardFreeze()
             setMorphHardwareLayers(false)
             onFinished()
             return
@@ -1659,7 +1741,10 @@ internal class StandbyOverlay(
             transitionAnchor = anchor
         }
         if (!enteredFromDesktop && transitionAnchor?.cardRect?.isValid == true) {
-            resolveCardFlowSnapshot()?.let { cardSnapshot ->
+            resolveCardFlowSnapshot(
+                anchorView = nativeAlbumViewRef?.get(),
+                targetCardRect = transitionAnchor?.cardRect,
+            )?.let { cardSnapshot ->
                 handoffCardTone = cardSnapshot.tone
             }
         }
@@ -1675,8 +1760,9 @@ internal class StandbyOverlay(
                 )
                 transitionAnchor = snapped
             }
+            // 在露出底层卡片之前先行同步目标卡片至 Standby 当前帧并释放冻结。
+            syncCardFlowFromStandby(lockDuringMorph = false)
             applyMorphFrame(0f, entering = false)
-            syncCardFlowFromStandby()
             animatedCoverPlayer?.stopAndResetSurfaceState()
             restoreNativeAlbumAlpha()
             setMorphHardwareLayers(false)
@@ -1687,6 +1773,8 @@ internal class StandbyOverlay(
         fun startExitMorph() {
             if (released || !isExiting) return
             setMorphHardwareLayers(true)
+            // 在 p 开始缩小露出卡片（尤其 p<0.06 渐融窗口）之前先行同步并锁定目标卡片相位。
+            syncCardFlowFromStandby(lockDuringMorph = true)
             acquireDrawWakeLock()
             runCatching(requestFrameRefresh)
             val durationMs = (StandbyAodPolicy.EXIT_MORPH_DURATION_MS * startProgress)
@@ -1769,7 +1857,7 @@ internal class StandbyOverlay(
                             }
                         }
                         applyMorphFrame(0f, entering = false)
-                        syncCardFlowFromStandby()
+                        releaseHandoffCardFreeze()
                         animatedCoverPlayer?.stopAndResetSurfaceState()
                         restoreNativeAlbumAlpha()
                         setMorphHardwareLayers(false)
@@ -2045,8 +2133,12 @@ internal class StandbyOverlay(
 
     private fun stopLyricAnimations() {
         mainHandler.removeCallbacks(keepAliveRunnable)
+        waveGeneration++
         scrollAnimator?.cancel()
         scrollAnimator = null
+        val inFlightInserts = activeWaveInserts
+        activeWaveInserts = emptyMap()
+        finalizeWaveInserts(inFlightInserts)
         flowBackground.setScrollFrozen(false)
         clearExitingInterludeGhosts()
         blurController.cancelAnimators()
@@ -2802,9 +2894,12 @@ internal class StandbyOverlay(
         mainHandler.removeCallbacks(keepAliveRunnable)
         stopClockUpdates()
         clearPendingEnterStart()
+        waveGeneration++
         scrollAnimator?.cancel()
         scrollAnimator = null
+        activeWaveInserts = emptyMap()
         flowBackground.setScrollFrozen(false)
+        releaseHandoffCardFreeze()
         enterAnimator?.cancel()
         enterAnimator = null
         exitAnimator?.cancel()
@@ -3725,8 +3820,12 @@ internal class StandbyOverlay(
             }
         }
         // 保持存活行的当前实时位置：只取消动画驱动，不重置位移。
+        waveGeneration++
         scrollAnimator?.cancel()
         scrollAnimator = null
+        val inFlightInserts = activeWaveInserts
+        activeWaveInserts = emptyMap()
+        finalizeWaveInserts(inFlightInserts)
 
         diff.removedOld.forEach { oldIndex ->
             val removed = itemViews[oldIndex]
@@ -4077,6 +4176,77 @@ internal class StandbyOverlay(
         itemViews.forEach { it.translationY = 0f }
     }
 
+    private fun finalizeWaveInserts(inserts: Map<View, InsertedItemSpec>?) {
+        if (inserts.isNullOrEmpty()) return
+        inserts.forEach { (view, spec) ->
+            (view as? StandbyLyricItemView)?.cancelVisualAnimation()
+            (view as? StandbyLyricItemView)?.setVisualAlpha(spec.targetAlpha) ?: run {
+                view.alpha = spec.targetAlpha
+            }
+            view.scaleX = spec.targetScale
+            view.scaleY = spec.targetScale
+        }
+    }
+
+    /**
+     * 取消并使在途波浪滚动与旧方向待消费结构 FLIP 快照失效，防止旋转重排时
+     * 旧动画回调或旧坐标系残差覆盖目标方向阅读锚点。
+     */
+    private fun invalidateActiveWaveForOrientationRelayout() {
+        waveGeneration++
+        scrollAnimator?.cancel()
+        scrollAnimator = null
+        val inFlightInserts = activeWaveInserts
+        activeWaveInserts = emptyMap()
+        finalizeWaveInserts(inFlightInserts)
+        val pendingInserts = pendingInsertedSpecs
+        pendingOldVisuals = null
+        pendingInsertedSpecs = null
+        pendingScrollIndex = null
+        clearPendingStructuralLayoutObserver()
+        finalizeWaveInserts(pendingInserts)
+        resetItemTranslations()
+        flowBackground.setScrollFrozen(false)
+    }
+
+    /**
+     * 目标方向完成测量布局后，按最新 `appliedCurrentIndex`、新行位置与新视口高度
+     * 复用 `StandbyAodPolicy.computeScrollTranslationY` 精确落位至阅读锚点。
+     */
+    private fun reanchorLyricsForCurrentLayout() {
+        if (released || !lifetime.allowsUpdates) return
+        if (itemViews.isEmpty()) {
+            resetItemTranslations()
+            setLyricsTranslationY(0f)
+            return
+        }
+        if (!hasInitializedFocus) return
+        val targetIndex = appliedCurrentIndex
+        val targetItem = if (targetIndex >= 0) {
+            itemViews.getOrNull(targetIndex)
+        } else {
+            itemViews.firstOrNull()
+        }
+        if (targetItem == null) {
+            resetItemTranslations()
+            setLyricsTranslationY(0f)
+            return
+        }
+        val viewportHeight = lyricsViewport.height
+        if (viewportHeight <= 0 || targetItem.height <= 0) {
+            pendingScrollIndex = targetIndex
+            lyricsColumn.requestLayout()
+            return
+        }
+        val targetY = StandbyAodPolicy.computeScrollTranslationY(
+            itemTop = targetItem.top,
+            itemHeight = targetItem.height,
+            viewportHeight = viewportHeight,
+        )
+        resetItemTranslations()
+        setLyricsTranslationY(targetY)
+    }
+
     private fun scrollToActiveLine(activeIndex: Int, animate: Boolean) {
         startWave(activeIndex = activeIndex, oldVisuals = null, insertedSpecs = null, animate = animate)
     }
@@ -4098,8 +4268,12 @@ internal class StandbyOverlay(
             itemViews.firstOrNull()
         }
         if (targetItem == null) {
+            waveGeneration++
             scrollAnimator?.cancel()
             scrollAnimator = null
+            val previousInserts = activeWaveInserts
+            activeWaveInserts = emptyMap()
+            finalizeWaveInserts(previousInserts)
             resetItemTranslations()
             setLyricsTranslationY(0f)
             return
@@ -4153,17 +4327,15 @@ internal class StandbyOverlay(
         val moves = abs(startColumnY - targetY) >= 0.5f ||
             (0 until count).any { abs(startVisual[it] - endVisual[it]) >= 0.5f }
         if (!animate || !root.isShown || (!moves && activeInserts.isEmpty())) {
+            waveGeneration++
             scrollAnimator?.cancel()
             scrollAnimator = null
+            val previousInserts = activeWaveInserts
+            activeWaveInserts = emptyMap()
+            finalizeWaveInserts(previousInserts)
             resetItemTranslations()
             setLyricsTranslationY(targetY)
-            activeInserts.forEach { (view, spec) ->
-                (view as? StandbyLyricItemView)?.setVisualAlpha(spec.targetAlpha) ?: run {
-                    view.alpha = spec.targetAlpha
-                }
-                view.scaleX = spec.targetScale
-                view.scaleY = spec.targetScale
-            }
+            finalizeWaveInserts(activeInserts)
             return
         }
         val activeRef = activeIndex.coerceIn(0, count - 1)
@@ -4225,8 +4397,12 @@ internal class StandbyOverlay(
             }
         }
 
+        val myGeneration = ++waveGeneration
         scrollAnimator?.cancel()
         scrollAnimator = null
+        val previousInserts = activeWaveInserts
+        activeWaveInserts = activeInserts
+        finalizeWaveInserts(previousInserts.filterKeys { it !in activeInserts })
         applyFrame(0f)
         val blurRows = blurController.activeAnimationCount
         val animatedRows = activeWaveIndices.size + activeInserts.size
@@ -4238,7 +4414,7 @@ internal class StandbyOverlay(
         animator.duration = total
         animator.interpolator = LinearInterpolator()
         animator.addUpdateListener { animation ->
-            if (!released && lifetime.allowsUpdates) {
+            if (!released && lifetime.allowsUpdates && waveGeneration == myGeneration && scrollAnimator === animation) {
                 if (BuildConfig.DEBUG) {
                     val now = SystemClock.uptimeMillis()
                     frames++
@@ -4276,16 +4452,11 @@ internal class StandbyOverlay(
                             "animatedRows=$animatedRows blurRows=$blurRows",
                     )
                 }
-                if (!canceled && !released && lifetime.allowsUpdates) {
+                if (!canceled && !released && lifetime.allowsUpdates && waveGeneration == myGeneration) {
+                    activeWaveInserts = emptyMap()
                     resetItemTranslations()
                     setLyricsTranslationY(targetY)
-                    activeInserts.forEach { (view, spec) ->
-                        (view as? StandbyLyricItemView)?.setVisualAlpha(spec.targetAlpha) ?: run {
-                            view.alpha = spec.targetAlpha
-                        }
-                        view.scaleX = spec.targetScale
-                        view.scaleY = spec.targetScale
-                    }
+                    finalizeWaveInserts(activeInserts)
                 }
             }
         })

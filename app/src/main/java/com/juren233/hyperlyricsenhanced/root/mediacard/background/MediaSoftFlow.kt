@@ -662,13 +662,15 @@ internal class MediaFlowBackgroundView(
     private var scrollFrozen = false
     private var notificationFrozen = false
     private var rotationFrozen = false
+    private var handoffFrozen = false
     internal val isMorphFrozenForTest: Boolean get() = morphFrozen
     internal val isScrollFrozenForTest: Boolean get() = scrollFrozen
     internal val isNotificationFrozenForTest: Boolean get() = notificationFrozen
     internal val isRotationFrozenForTest: Boolean get() = rotationFrozen
+    internal val isHandoffFrozenForTest: Boolean get() = handoffFrozen
     internal val isFrozenForTest: Boolean get() = isFlowFrozen
     private val isFlowFrozen: Boolean
-        get() = morphFrozen || scrollFrozen || notificationFrozen || rotationFrozen
+        get() = morphFrozen || scrollFrozen || notificationFrozen || rotationFrozen || handoffFrozen
     private var tone = MediaFlowTone.DARK
     private var currentArtworkRef: MediaFlowArtwork? = null
     private var morphLightToneBlend = 0f
@@ -719,6 +721,13 @@ internal class MediaFlowBackgroundView(
     fun setRotationFrozen(frozen: Boolean) {
         if (released || rotationFrozen == frozen) return
         rotationFrozen = frozen
+        updateFrozenState()
+    }
+
+    /** 跨视图进退场交接重叠窗口内独立冻结被接管卡片的流光，结束后无缝以 1x 恢复流动。 */
+    fun setHandoffFrozen(frozen: Boolean) {
+        if (released || handoffFrozen == frozen) return
+        handoffFrozen = frozen
         updateFrozenState()
     }
 
