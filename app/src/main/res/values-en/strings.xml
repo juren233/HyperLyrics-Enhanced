@@ -829,6 +829,13 @@
     <string name="title_island_pure_music_song_info_position">Song Info Position</string>
     <string name="title_island_pure_music_keywords">Instrumental Keywords</string>
     <string name="title_aod_hide_pure_music_placeholder">Hide Instrumental Placeholders</string>
+    <string name="title_aod_standby_no_lyric_style">No-Lyrics Display Style</string>
+    <string name="option_aod_standby_no_lyric_minimal">Minimal Display</string>
+    <string name="option_aod_standby_no_lyric_exit">Exit Standby</string>
+    <string name="title_aod_standby_no_lyric_widgets">Widgets</string>
+    <string name="option_aod_standby_no_lyric_widget_none">None</string>
+    <string name="option_aod_standby_no_lyric_widget_progress_bar">Progress Bar</string>
+    <string name="option_aod_standby_no_lyric_widget_notification_icons">Notification Icons</string>
     <string name="title_aod_dynamic_effects">Effects</string>
     <string name="title_aod_section_content">Lyric Content</string>
     <string name="title_aod_section_text_size">Visual</string>

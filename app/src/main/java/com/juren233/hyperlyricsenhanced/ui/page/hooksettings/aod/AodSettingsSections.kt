@@ -15,6 +15,7 @@ import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNoLyricPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPolicy
 import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
@@ -118,6 +119,17 @@ internal fun LazyListScope.aodSettingsTabContent(
             item(key = "aod_content") {
                 AodContentCard(state)
             }
+            if (state.spec.hasStyleSelector) {
+                item(key = "aod_standby_no_lyric") {
+                    AnimatedVisibility(
+                        visible = state.isStandbyStyle,
+                        enter = SectionEnter,
+                        exit = SectionExit,
+                    ) {
+                        AodStandbyNoLyricCard(state)
+                    }
+                }
+            }
             item(key = "aod_text_size_title") {
                 SmallTitle(text = stringResource(R.string.title_aod_section_text_size))
             }
@@ -214,11 +226,78 @@ private fun AodContentCard(state: AodSettingsState) {
                 }
             }
         }
-        SwitchPreference(
-            title = stringResource(R.string.title_aod_hide_pure_music_placeholder),
-            checked = state.hidePureMusicPlaceholder,
-            onCheckedChange = state::updateHidePureMusicPlaceholder,
+        AnimatedVisibility(
+            visible = !state.isStandbyStyle,
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            SwitchPreference(
+                title = stringResource(R.string.title_aod_hide_pure_music_placeholder),
+                checked = state.hidePureMusicPlaceholder,
+                onCheckedChange = state::updateHidePureMusicPlaceholder,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AodStandbyNoLyricCard(state: AodSettingsState) {
+    WorkspaceCard {
+        OverlayDropdownPreference(
+            title = stringResource(R.string.title_aod_standby_no_lyric_style),
+            items = listOf(
+                stringResource(R.string.option_aod_standby_no_lyric_minimal),
+                stringResource(R.string.option_aod_standby_no_lyric_exit),
+            ),
+            selectedIndex = state.standbyNoLyricStyle,
+            onSelectedIndexChange = state::updateStandbyNoLyricStyle,
         )
+        AnimatedVisibility(
+            visible = state.standbyNoLyricStyle == RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL,
+            enter = SectionEnter,
+            exit = SectionExit,
+        ) {
+            val widgetOptions = listOf(
+                RootConstants.STANDBY_NO_LYRIC_WIDGET_NONE to
+                    stringResource(R.string.option_aod_standby_no_lyric_widget_none),
+                RootConstants.STANDBY_NO_LYRIC_WIDGET_AUDIO_RHYTHM to
+                    stringResource(R.string.title_audio_rhythm),
+                RootConstants.STANDBY_NO_LYRIC_WIDGET_PROGRESS_BAR to
+                    stringResource(R.string.option_aod_standby_no_lyric_widget_progress_bar),
+                RootConstants.STANDBY_NO_LYRIC_WIDGET_NOTIFICATION_ICONS to
+                    stringResource(R.string.option_aod_standby_no_lyric_widget_notification_icons),
+            )
+            val activeLocale = StandbyClockPolicy.resolveLocale(
+                LocalConfiguration.current.locales.takeIf { !it.isEmpty }?.get(0),
+            )
+            val separator = if (StandbyClockPolicy.isChineseLocale(activeLocale)) "、" else ", "
+            val selectedLabels = widgetOptions.mapNotNull { (flag, label) ->
+                val selected = if (flag == RootConstants.STANDBY_NO_LYRIC_WIDGET_NONE) {
+                    StandbyNoLyricPolicy.isWidgetNone(state.standbyNoLyricWidgets)
+                } else {
+                    (state.standbyNoLyricWidgets and flag) != 0
+                }
+                if (selected) label else null
+            }
+            MultiSelectOverlayDropdownPreference(
+                title = stringResource(R.string.title_aod_standby_no_lyric_widgets),
+                value = selectedLabels.joinToString(separator),
+                entry = DropdownEntry(
+                    items = widgetOptions.map { (flag, label) ->
+                        val selected = if (flag == RootConstants.STANDBY_NO_LYRIC_WIDGET_NONE) {
+                            StandbyNoLyricPolicy.isWidgetNone(state.standbyNoLyricWidgets)
+                        } else {
+                            (state.standbyNoLyricWidgets and flag) != 0
+                        }
+                        DropdownItem(
+                            text = label,
+                            selected = selected,
+                            onClick = { state.toggleStandbyNoLyricWidgetFlag(flag) },
+                        )
+                    },
+                ),
+            )
+        }
     }
 }
 

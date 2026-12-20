@@ -39,6 +39,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
 import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationRecovery
 import com.juren233.hyperlyricsenhanced.root.HookEntry
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
+import com.juren233.hyperlyricsenhanced.root.LyricsAvailability
 import com.juren233.hyperlyricsenhanced.root.utils.DisplayDiagnosticLogger
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.MediaCardDiagnosticLogger
@@ -193,6 +194,11 @@ object NotificationMediaAodLyricHooker {
     @Volatile
     private var module: XposedModule? = null
 
+    private var lyricsAvailabilityListenerRegistered = false
+    private val lyricsAvailabilityListener: () -> Unit = {
+        onLyricChanged()
+    }
+
     @Volatile
     internal var prefsOverrideForTest: SharedPreferences? = null
 
@@ -208,6 +214,10 @@ object NotificationMediaAodLyricHooker {
 
     fun hook(xposedModule: XposedModule, classLoader: ClassLoader) {
         initialize(xposedModule)
+        if (!lyricsAvailabilityListenerRegistered) {
+            lyricsAvailabilityListenerRegistered = true
+            LyricsAvailability.addListener(lyricsAvailabilityListener)
+        }
         if (!hookedClassLoaders.add(classLoader)) return
 
         val api = resolveApi(classLoader) ?: run {
@@ -541,8 +551,13 @@ object NotificationMediaAodLyricHooker {
             state.pendingFullAodGraceUntilMs = 0L
             removeOverlay(state)
             removeStandbyOverlay(state)
+            state.noLyricExitSuppressionKey = null
         }
         states.clear()
+        if (lyricsAvailabilityListenerRegistered) {
+            lyricsAvailabilityListenerRegistered = false
+            LyricsAvailability.removeListener(lyricsAvailabilityListener)
+        }
         synchronized(aodPluginStates) { aodPluginStates.values.toList() }.forEach {
             removeAodPluginOverlay(it)
         }
@@ -565,6 +580,7 @@ object NotificationMediaAodLyricHooker {
 
     /** 检测到指纹/生物直进解锁或直接进入桌面时，同步硬撤除 Standby 并在短期窗口内抑制退场动画。 */
     internal fun onDirectUnlockDetected(reason: String) {
+        StandbyNotificationHooker.onLockSessionEnded()
         val until = SystemClock.uptimeMillis() + DIRECT_UNLOCK_SUPPRESS_WINDOW_MS
         if (reason == "keyguard_going_away") {
             keyguardGoingAway = true
@@ -603,6 +619,10 @@ object NotificationMediaAodLyricHooker {
     internal fun onScreenOffForStandby() {
         keyguardGoingAway = false
         directUnlockSuppressUntilMs = 0L
+        val anyContext = synchronized(states) {
+            states.values.firstNotNullOfOrNull { it.standbyOverlay?.root?.context }
+        }
+        StandbyNotificationHooker.onLockSessionStarted(anyContext)
         runOnMain {
             val deadline = monotonicUptimeMs() + STANDBY_SCREEN_OFF_HANDOFF_GRACE_MS
             synchronized(states) { states.entries.toList() }.forEach { (controller, state) ->
@@ -1521,6 +1541,12 @@ object NotificationMediaAodLyricHooker {
         }
         if (!hasVisibleStandby) return false
         return StandbyNotificationPolicy.isEnabled(prefs.readStandbyNotificationMode())
+    }
+
+    internal fun standbyNotificationContext(): Context? = synchronized(states) {
+        states.values.firstNotNullOfOrNull { state ->
+            state.standbyOverlay?.root?.context ?: (state.holder as? View)?.context
+        }
     }
 
     internal fun dispatchStandbyNotification(

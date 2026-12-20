@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -97,6 +98,7 @@ import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.media.NowPlayingLyricLine
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.AppleLyricsFlowRenderer
+import com.juren233.hyperlyricsenhanced.root.island.IslandRealRhythmGeometry
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodLyricAlignment
@@ -106,9 +108,11 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodMediaLyri
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodWordSyncTextView
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAodLyricHooker
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyAodPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockDisplay
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyCoverFadeEffect
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockTimeText
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNoLyricPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationCandidate
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationFrame
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationLayout
@@ -153,6 +157,20 @@ internal const val AOD_PREVIEW_MAIN_LINE_TEST_TAG = "aod_preview_main_line"
 internal val LocalStandbyPreviewClockMillis = compositionLocalOf<(() -> Long)?> { null }
 internal val LocalStandbyPreviewIs24Hour = compositionLocalOf<Boolean?> { null }
 internal val LocalStandbyNotificationPreviewElapsedMs = compositionLocalOf<Float?> { null }
+
+internal data class StandbyNoLyricPreviewSample(
+    val enabled: Boolean = true,
+    val positionMs: Long = 83_000L,
+    val durationMs: Long = 225_000L,
+    val rhythmLevels: FloatArray = floatArrayOf(0.28f, 0.72f, 0.94f, 0.52f, 0.34f),
+    val notificationCount: Int = 3,
+    val overflowCount: Int = 0,
+    val nextSongPreviewText: String = "",
+    /** null = 稳态（enabled=true→1f, false→0f）；0f..1f 用于渲染过渡关键帧。 */
+    val transitionProgress: Float? = null,
+)
+
+internal val LocalStandbyNoLyricPreviewSample = compositionLocalOf<StandbyNoLyricPreviewSample?> { null }
 
 /** 示例歌曲：原句、罗马音、下一句为日文，只有翻译随界面语言变化。 */
 private const val SAMPLE_TITLE = "星降る夜"
@@ -930,6 +948,19 @@ private fun LockScreenStandbyScreen(
             }
         }
         // 右侧信息区前景层：通知激活时围绕画布中心做景深退远并应用无边界模糊
+        val noLyricSample = LocalStandbyNoLyricPreviewSample.current
+        val isMinimalTarget = noLyricSample?.enabled == true &&
+            StandbyNoLyricPolicy.sanitizeStyle(state.standbyNoLyricStyle) ==
+            RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL
+        val transitionP = when {
+            noLyricSample?.transitionProgress != null -> noLyricSample.transitionProgress.coerceIn(0f, 1f)
+            isMinimalTarget -> 1f
+            else -> 0f
+        }
+        val transitionFrame = StandbyNoLyricPolicy.evaluateTransitionFrame(
+            progress = transitionP,
+            density = 1f,
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -946,6 +977,7 @@ private fun LockScreenStandbyScreen(
                 .then(foregroundBlurModifier),
         ) {
             Column(
+                verticalArrangement = Arrangement.Top,
                 modifier = Modifier
                     .offset(x = metrics.rightPanelLeft.dp, y = metrics.rightPanelTop.dp)
                     .size(metrics.rightPanelWidth.dp, metrics.rightPanelHeight.dp)
@@ -961,7 +993,12 @@ private fun LockScreenStandbyScreen(
                         },
                     ),
             ) {
-            Row(modifier = Modifier.fillMaxWidth()) {
+            if (transitionFrame.normalHeaderAlpha > 0.001f) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = transitionFrame.normalHeaderAlpha },
+            ) {
                 Text(
                     text = song.title,
                     color = Color(StandbyAodPolicy.TITLE_COLOR_ARGB),
@@ -999,7 +1036,8 @@ private fun LockScreenStandbyScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = StandbyAodPolicy.TITLE_TO_ARTIST_GAP_DP.dp),
+                        .padding(top = StandbyAodPolicy.TITLE_TO_ARTIST_GAP_DP.dp)
+                        .graphicsLayer { alpha = transitionFrame.normalHeaderAlpha },
                     horizontalArrangement = Arrangement.End,
                 ) {
                     if (hasArtist) {
@@ -1034,14 +1072,20 @@ private fun LockScreenStandbyScreen(
                     }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(top = StandbyAodPolicy.HEADER_TO_LYRICS_GAP_DP.dp)
-                    .clipToBounds()
-                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                    .drawWithContent {
+            }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                if (transitionFrame.lyricsAlpha > 0.001f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = StandbyAodPolicy.HEADER_TO_LYRICS_GAP_DP.dp)
+                            .graphicsLayer {
+                                alpha = transitionFrame.lyricsAlpha
+                                translationY = transitionFrame.lyricsTranslationY.dp.toPx()
+                            }
+                            .clipToBounds()
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .drawWithContent {
                         drawContent()
                         val topStartColor = if (hasPrevLines) Color.Transparent else Color.Black
                         val topFade = StandbyAodPolicy.LYRIC_TOP_FADE_FRACTION
@@ -1118,7 +1162,49 @@ private fun LockScreenStandbyScreen(
                     }
                 }
             }
+                }
+            }
         }
+            if (noLyricSample != null && transitionFrame.progress > 0f) {
+                val safeBounds = StandbyNoLyricPolicy.resolveLandscapeMinimalSafeBounds(
+                    metrics = metrics,
+                    fullHeightFraction = fullHeightFraction,
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = metrics.rightPanelLeft.dp, y = metrics.rightPanelTop.dp)
+                        .size(metrics.rightPanelWidth.dp, metrics.rightPanelHeight.dp)
+                        .then(
+                            if (orientationContentPulse > 0.001f) {
+                                Modifier.graphicsLayer {
+                                    alpha = orientationContentAlpha
+                                    scaleX = orientationContentScale
+                                    scaleY = orientationContentScale
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    contentAlignment = if (metrics.isPortraitLayout) {
+                        Alignment.CenterStart
+                    } else {
+                        Alignment.TopStart
+                    },
+                ) {
+                    StandbyMinimalProposalBPreview(
+                        isPortrait = metrics.isPortraitLayout,
+                        title = song.title,
+                        artist = song.artist,
+                        clockDisplay = clockDisplay,
+                        widgets = state.standbyNoLyricWidgets,
+                        sample = noLyricSample,
+                        transitionFrame = transitionFrame,
+                        panelHeightDp = metrics.rightPanelHeight,
+                        safeTopDp = safeBounds.topOffsetPx,
+                        safeBottomDp = safeBounds.bottomOffsetPx,
+                    )
+                }
+            }
         }
         if (notificationFrame.active) {
             StandbyNotificationPreviewOverlay(
@@ -1128,6 +1214,430 @@ private fun LockScreenStandbyScreen(
                 frame = notificationFrame,
                 portraitSingleStageDetails = portraitSingleStageDetails,
             )
+        }
+    }
+}
+
+@Composable
+private fun StandbyMinimalProposalBPreview(
+    isPortrait: Boolean,
+    title: String,
+    artist: String,
+    clockDisplay: StandbyClockDisplay,
+    widgets: Int,
+    sample: StandbyNoLyricPreviewSample,
+    transitionFrame: StandbyNoLyricPolicy.TransitionFrame,
+    panelHeightDp: Float = 0f,
+    safeTopDp: Float = 0f,
+    safeBottomDp: Float = panelHeightDp,
+) {
+    val m = StandbyNoLyricPolicy.resolveMinimalLayoutMetrics(isPortrait)
+    val clean = StandbyNoLyricPolicy.sanitizeWidgets(widgets)
+    val showRhythm = StandbyNoLyricPolicy.hasAudioRhythm(clean)
+    val showProgress = StandbyNoLyricPolicy.hasProgressBar(clean)
+    val showIcons = StandbyNoLyricPolicy.hasNotificationIcons(clean) && sample.notificationCount > 0
+    val nextPreview = sample.nextSongPreviewText.trim()
+    val hasDate = clockDisplay.visible && clockDisplay.extraText.isNotEmpty()
+    val hasClockRow = clockDisplay.visible || showIcons
+    val hasTrackRow = title.isNotEmpty() || artist.isNotEmpty() || showRhythm
+    val heroScaleStart = (StandbyAodPolicy.CLOCK_TEXT_SIZE_SP / m.bigClockTextSizeSp).coerceIn(0.25f, 1f)
+    val heroScale = StandbyAodPolicy.lerp(heroScaleStart, 1f, transitionFrame.morphFactor)
+    val heroOffsetYDp = if (isPortrait) (1f - transitionFrame.morphFactor) * -14f else 0f
+    val clockColor = Color(
+        StandbyNoLyricPolicy.interpolateColorArgb(
+            StandbyAodPolicy.CLOCK_COLOR_ARGB,
+            StandbyAodPolicy.TITLE_COLOR_ARGB,
+            transitionFrame.morphFactor,
+        ),
+    )
+    val dateColor = Color(
+        StandbyNoLyricPolicy.interpolateColorArgb(
+            StandbyAodPolicy.CLOCK_EXTRA_COLOR_ARGB,
+            StandbyNoLyricPolicy.MINIMAL_DATE_COLOR_ARGB,
+            transitionFrame.morphFactor,
+        ),
+    )
+    val titleColor = Color(
+        StandbyNoLyricPolicy.interpolateColorArgb(
+            StandbyAodPolicy.TITLE_COLOR_ARGB,
+            StandbyNoLyricPolicy.MINIMAL_TITLE_COLOR_ARGB,
+            transitionFrame.morphFactor,
+        ),
+    )
+    val artistColor = Color(
+        StandbyNoLyricPolicy.interpolateColorArgb(
+            StandbyAodPolicy.ARTIST_COLOR_ARGB,
+            StandbyNoLyricPolicy.MINIMAL_ARTIST_COLOR_ARGB,
+            transitionFrame.morphFactor,
+        ),
+    )
+
+    val iconsRowContent: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.height(StandbyNoLyricPolicy.NOTIFICATION_ICON_SIZE_DP.dp).graphicsLayer {
+                alpha = transitionFrame.extrasAlpha
+                translationY = transitionFrame.extrasTranslationY.dp.toPx()
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(StandbyNoLyricPolicy.NOTIFICATION_ICON_GAP_DP.dp),
+        ) {
+            val count = sample.notificationCount.coerceAtMost(StandbyNoLyricPolicy.MAX_VISIBLE_NOTIFICATION_ICONS)
+            val samples = remember { intArrayOf(R.drawable.lyrictile, R.drawable.ic_github, R.drawable.translate_24px) }
+            repeat(count) { idx ->
+                Image(
+                    painter = painterResource(samples[idx % samples.size]),
+                    contentDescription = null,
+                    modifier = Modifier.size(StandbyNoLyricPolicy.NOTIFICATION_ICON_SIZE_DP.dp),
+                    colorFilter = ColorFilter.tint(Color.White),
+                )
+            }
+            if (sample.overflowCount > 0) {
+                Text(
+                    text = "+${sample.overflowCount}",
+                    color = Color(StandbyNoLyricPolicy.PROGRESS_TIME_COLOR_ARGB),
+                    fontSize = StandbyNoLyricPolicy.PROGRESS_TIME_TEXT_SIZE_SP.sp,
+                    fontFamily = ArtistFont,
+                    maxLines = 1,
+                    style = TextStyle(
+                        fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
+                    ),
+                )
+            }
+        }
+    }
+
+    val trackAndWidgetsContent: @Composable () -> Unit = {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (hasTrackRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .graphicsLayer {
+                                alpha = transitionFrame.heroSecondaryAlpha
+                                translationY = heroOffsetYDp.dp.toPx()
+                            },
+                    ) {
+                        if (title.isNotEmpty()) {
+                            Text(
+                                text = title,
+                                color = titleColor,
+                                fontSize = m.titleTextSizeSp.sp,
+                                fontFamily = TitleFont,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (artist.isNotEmpty()) {
+                            Text(
+                                text = artist,
+                                color = artistColor,
+                                fontSize = StandbyNoLyricPolicy.MINIMAL_ARTIST_TEXT_SIZE_SP.sp,
+                                fontFamily = ArtistFont,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = StandbyNoLyricPolicy.MINIMAL_TITLE_TO_ARTIST_GAP_DP.dp),
+                            )
+                        }
+                    }
+                    if (showRhythm) {
+                        Spacer(modifier = Modifier.width(StandbyNoLyricPolicy.MINIMAL_TRACK_TO_RHYTHM_GAP_DP.dp))
+                        val hDp = StandbyNoLyricPolicy.RHYTHM_BAR_HEIGHT_DP.dp
+                        val wDp = (StandbyNoLyricPolicy.RHYTHM_BAR_HEIGHT_DP * 1.15f).dp
+                        Box(
+                            modifier = Modifier
+                                .size(wDp, hDp)
+                                .graphicsLayer {
+                                    alpha = transitionFrame.extrasAlpha
+                                    translationY = transitionFrame.extrasTranslationY.dp.toPx()
+                                }
+                                .drawBehind {
+                                    val side = minOf(size.width, size.height)
+                                    if (side <= 0f) return@drawBehind
+                                    val scale = side / IslandRealRhythmGeometry.CANVAS_SIZE
+                                    val ox = (size.width - side) / 2f
+                                    val oy = (size.height - side) / 2f
+                                    val barW = IslandRealRhythmGeometry.BAR_WIDTH * scale
+                                    val corner = androidx.compose.ui.geometry.CornerRadius(barW / 2f, barW / 2f)
+                                    for (i in 0 until IslandRealRhythmGeometry.BAR_COUNT) {
+                                        val level = sample.rhythmLevels.getOrElse(i) { 0f }
+                                        val barH = IslandRealRhythmGeometry.height(level) * scale
+                                        val cx = ox + IslandRealRhythmGeometry.CENTER_X[i] * scale
+                                        val cy = oy + IslandRealRhythmGeometry.CENTER_Y * scale
+                                        drawRoundRect(
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color(StandbyNoLyricPolicy.RHYTHM_BAR_COLOR_TOP_ARGB),
+                                                    Color(StandbyNoLyricPolicy.RHYTHM_BAR_COLOR_BOTTOM_ARGB),
+                                                ),
+                                                startY = cy - barH / 2f,
+                                                endY = cy + barH / 2f,
+                                            ),
+                                            topLeft = androidx.compose.ui.geometry.Offset(cx - barW / 2f, cy - barH / 2f),
+                                            size = androidx.compose.ui.geometry.Size(barW, barH),
+                                            cornerRadius = corner,
+                                        )
+                                    }
+                                },
+                        )
+                    }
+                }
+            }
+            if (showProgress) {
+                val fraction = StandbyNoLyricPolicy.progressFraction(sample.positionMs, sample.durationMs)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (hasTrackRow) StandbyNoLyricPolicy.MINIMAL_TRACK_TO_PROGRESS_GAP_DP.dp else 0.dp)
+                        .graphicsLayer {
+                            alpha = transitionFrame.extrasAlpha
+                            translationY = transitionFrame.extrasTranslationY.dp.toPx()
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(StandbyNoLyricPolicy.PROGRESS_BAR_HEIGHT_DP.dp)
+                            .drawBehind {
+                                val r = size.height / 2f
+                                val corner = androidx.compose.ui.geometry.CornerRadius(r, r)
+                                drawRoundRect(
+                                    color = Color(StandbyNoLyricPolicy.PROGRESS_TRACK_COLOR_ARGB),
+                                    cornerRadius = corner,
+                                )
+                                val fillW = StandbyNoLyricPolicy.resolveProgressFillWidthPx(
+                                    trackWidthPx = size.width,
+                                    trackHeightPx = size.height,
+                                    fraction = fraction,
+                                )
+                                if (fillW > 0f) {
+                                    drawRoundRect(
+                                        color = Color(StandbyNoLyricPolicy.PROGRESS_FILL_COLOR_ARGB),
+                                        size = androidx.compose.ui.geometry.Size(fillW, size.height),
+                                        cornerRadius = corner,
+                                    )
+                                }
+                            },
+                    )
+                    Layout(
+                        modifier = Modifier.fillMaxWidth().padding(top = StandbyNoLyricPolicy.PROGRESS_TIME_TOP_GAP_DP.dp),
+                        content = {
+                            for (label in listOf(
+                                StandbyNoLyricPolicy.formatTimeMs(sample.positionMs),
+                                if (sample.durationMs > 0L) StandbyNoLyricPolicy.formatTimeMs(sample.durationMs) else "",
+                                nextPreview,
+                            )) {
+                                Text(
+                                    text = label,
+                                    color = Color(StandbyNoLyricPolicy.PROGRESS_TIME_COLOR_ARGB),
+                                    fontSize = StandbyNoLyricPolicy.PROGRESS_TIME_TEXT_SIZE_SP.sp,
+                                    fontFamily = ArtistFont,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS),
+                                )
+                            }
+                        },
+                    ) { children, constraints ->
+                        val loose = constraints.copy(minWidth = 0)
+                        val start = children[0].measure(loose)
+                        val end = children[1].measure(loose)
+                        val w = constraints.maxWidth
+                        val space = (w - 2 * (maxOf(start.width, end.width) + 8.dp.roundToPx())).coerceAtLeast(0)
+                        val middle = children[2].measure(loose.copy(maxWidth = space))
+                        val h = maxOf(start.height, end.height, middle.height)
+                        layout(w, h) {
+                            start.placeRelative(0, (h - start.height) / 2)
+                            middle.placeRelative((w - middle.width) / 2, (h - middle.height) / 2)
+                            end.placeRelative(w - end.width, (h - end.height) / 2)
+                        }
+                    }
+                }
+            }
+            if (!showProgress && nextPreview.isNotEmpty()) {
+                Text(
+                    text = nextPreview,
+                    color = Color(StandbyNoLyricPolicy.NEXT_SONG_PREVIEW_COLOR_ARGB),
+                    fontSize = StandbyNoLyricPolicy.NEXT_SONG_PREVIEW_TEXT_SIZE_SP.sp,
+                    fontFamily = ArtistFont,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(
+                            top = if (hasTrackRow || showProgress) {
+                                StandbyNoLyricPolicy.NEXT_SONG_PREVIEW_TOP_GAP_DP.dp
+                            } else {
+                                0.dp
+                            },
+                        )
+                        .graphicsLayer {
+                            alpha = transitionFrame.extrasAlpha
+                            translationY = transitionFrame.extrasTranslationY.dp.toPx()
+                        },
+                )
+            }
+        }
+    }
+
+    if (!isPortrait) {
+        val topPad = safeTopDp.coerceAtLeast(0f)
+        val bottomPad = (panelHeightDp - safeBottomDp).coerceAtLeast(0f)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = topPad.dp, bottom = bottomPad.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            if (hasClockRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasDate || showIcons) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(bottom = m.metaBottomPaddingDp.dp),
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(StandbyNoLyricPolicy.MINIMAL_DATE_TO_ICONS_GAP_DP.dp),
+                        ) {
+                            if (hasDate) {
+                                Text(
+                                    text = clockDisplay.extraText,
+                                    color = dateColor,
+                                    fontSize = StandbyNoLyricPolicy.MINIMAL_DATE_TEXT_SIZE_SP.sp,
+                                    fontFamily = ArtistFont,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = TextStyle(
+                                        fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
+                                    ),
+                                    modifier = Modifier.graphicsLayer {
+                                        alpha = transitionFrame.heroSecondaryAlpha
+                                    },
+                                )
+                            }
+                            if (showIcons) {
+                                iconsRowContent()
+                            } else if (hasDate) {
+                                Spacer(Modifier.height(StandbyNoLyricPolicy.NOTIFICATION_ICON_SIZE_DP.dp))
+                            }
+                        }
+                        if (clockDisplay.visible) {
+                            Spacer(modifier = Modifier.width(StandbyNoLyricPolicy.MINIMAL_CLOCK_TO_META_GAP_DP.dp))
+                        }
+                    }
+                    if (clockDisplay.visible) {
+                        val annotatedTime = remember(clockDisplay.time) {
+                            buildStandbyClockAnnotatedString(clockDisplay.time)
+                        }
+                        Text(
+                            text = annotatedTime,
+                            color = clockColor,
+                            fontSize = m.bigClockTextSizeSp.sp,
+                            fontFamily = TitleFont,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            style = TextStyle(
+                                fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
+                                letterSpacing = (m.bigClockTextSizeSp * StandbyNoLyricPolicy.MINIMAL_BIG_CLOCK_LETTER_SPACING_EM).sp,
+                            ),
+                            modifier = Modifier.graphicsLayer {
+                                alpha = transitionFrame.heroAlpha
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)
+                                scaleX = heroScale
+                                scaleY = heroScale
+                            },
+                        )
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.height(0.dp))
+            }
+            if (hasTrackRow || showProgress || nextPreview.isNotEmpty()) {
+                trackAndWidgetsContent()
+            }
+        }
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (hasClockRow) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (clockDisplay.visible) {
+                    val annotatedTime = remember(clockDisplay.time) {
+                        buildStandbyClockAnnotatedString(clockDisplay.time)
+                    }
+                    Text(
+                        text = annotatedTime,
+                        color = clockColor,
+                        fontSize = m.bigClockTextSizeSp.sp,
+                        fontFamily = TitleFont,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        style = TextStyle(
+                            fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
+                            letterSpacing = (m.bigClockTextSizeSp * StandbyNoLyricPolicy.MINIMAL_BIG_CLOCK_LETTER_SPACING_EM).sp,
+                        ),
+                        modifier = Modifier.graphicsLayer {
+                            alpha = transitionFrame.heroAlpha
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                            scaleX = heroScale
+                            scaleY = heroScale
+                            translationY = heroOffsetYDp.dp.toPx()
+                        },
+                    )
+                }
+                if (hasDate || showIcons) {
+                    if (clockDisplay.visible) {
+                        Spacer(modifier = Modifier.width(StandbyNoLyricPolicy.MINIMAL_CLOCK_TO_META_GAP_DP.dp))
+                    }
+                    Column(
+                        modifier = Modifier.padding(bottom = m.metaBottomPaddingDp.dp),
+                        horizontalAlignment = Alignment.Start,
+                        verticalArrangement = Arrangement.spacedBy(StandbyNoLyricPolicy.MINIMAL_DATE_TO_ICONS_GAP_DP.dp),
+                    ) {
+                        if (hasDate) {
+                            Text(
+                                text = clockDisplay.extraText,
+                                color = dateColor,
+                                fontSize = StandbyNoLyricPolicy.MINIMAL_DATE_TEXT_SIZE_SP.sp,
+                                fontFamily = ArtistFont,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(
+                                    fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
+                                ),
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = transitionFrame.heroSecondaryAlpha
+                                    translationY = heroOffsetYDp.dp.toPx()
+                                },
+                            )
+                        }
+                        if (showIcons) {
+                            iconsRowContent()
+                        } else if (hasDate) {
+                            Spacer(Modifier.height(StandbyNoLyricPolicy.NOTIFICATION_ICON_SIZE_DP.dp))
+                        }
+                    }
+                }
+            }
+        }
+        if (hasTrackRow || showProgress || nextPreview.isNotEmpty()) {
+            if (hasClockRow) {
+                Spacer(modifier = Modifier.height(m.clockToTrackGapDp.dp))
+            }
+            trackAndWidgetsContent()
         }
     }
 }

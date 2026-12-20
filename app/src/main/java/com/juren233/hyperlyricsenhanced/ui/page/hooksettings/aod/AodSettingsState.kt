@@ -13,6 +13,7 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.AodMediaLyricPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyAodPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNoLyricPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationPolicy
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyAdvancedBlurRange
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyAnimatedCoverMode
@@ -20,6 +21,8 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyB
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyClockExtraFlags
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyClockMode
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNativeBlurRange
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNoLyricStyle
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNoLyricWidgets
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNotificationMode
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyNotificationWhitelist
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.readStandbyOrientationMode
@@ -67,6 +70,8 @@ internal data class AodSettingsSpec(
     val standbyManualExitModeKey: String? = null,
     val standbyNotificationModeKey: String? = null,
     val standbyNotificationWhitelistKey: String? = null,
+    val standbyNoLyricStyleKey: String? = null,
+    val standbyNoLyricWidgetsKey: String? = null,
     val defaultMainTextSize: Int,
     val defaultBackingTextSize: Int,
     val defaultTranslationTextSize: Int,
@@ -129,6 +134,10 @@ internal data class AodSettingsSpec(
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE,
             standbyNotificationWhitelistKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST,
+            standbyNoLyricStyleKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE,
+            standbyNoLyricWidgetsKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS,
             defaultMainTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_MAIN_TEXT_SIZE,
             defaultBackingTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_BACKING_TEXT_SIZE,
             defaultTranslationTextSize = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_TRANSLATION_TEXT_SIZE,
@@ -374,6 +383,16 @@ internal class AodSettingsState(
             ?: emptySet()
     )
         private set
+    var standbyNoLyricStyle by mutableIntStateOf(
+        spec.standbyNoLyricStyleKey?.let { prefs.readStandbyNoLyricStyle(it) }
+            ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE
+    )
+        private set
+    var standbyNoLyricWidgets by mutableIntStateOf(
+        spec.standbyNoLyricWidgetsKey?.let { prefs.readStandbyNoLyricWidgets(it) }
+            ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS
+    )
+        private set
     var standbyNotificationPreviewGeneration by mutableIntStateOf(0)
         private set
     var isStandbyNotificationPreviewPlaying by mutableStateOf(false)
@@ -573,6 +592,18 @@ internal class AodSettingsState(
     }
     fun stopStandbyNotificationPreview() {
         isStandbyNotificationPreviewPlaying = false
+    }
+    fun updateStandbyNoLyricStyle(value: Int) {
+        val key = spec.standbyNoLyricStyleKey ?: return
+        val sanitized = StandbyNoLyricPolicy.sanitizeStyle(value)
+        standbyNoLyricStyle = sanitized
+        save(key, sanitized)
+    }
+    fun toggleStandbyNoLyricWidgetFlag(flag: Int) {
+        val key = spec.standbyNoLyricWidgetsKey ?: return
+        val updated = StandbyNoLyricPolicy.toggleWidgetFlag(standbyNoLyricWidgets, flag)
+        standbyNoLyricWidgets = updated
+        save(key, updated)
     }
     fun updateSongInfoDisplayStyle(value: Int) {
         val key = spec.songInfoDisplayStyleKey ?: return

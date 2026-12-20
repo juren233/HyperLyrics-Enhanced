@@ -31,6 +31,7 @@ import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.IslandRealRhythmConfig
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import java.util.WeakHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * 「跟随音乐真实律动」：用输出混音（session 0）的 Visualizer 频谱驱动超级岛右侧音频律动。
@@ -54,6 +55,8 @@ internal object IslandRealRhythm {
     /** 每个见过的原生律动 View 及其最近一次绑定的 pic。 */
     private val candidates = WeakHashMap<ImageView, String>()
     private val bindings = WeakHashMap<ImageView, Binding>()
+    private val externalConsumers = CopyOnWriteArraySet<(FloatArray) -> Unit>()
+    private var externalContext: Context? = null
     private var prefs: SharedPreferences? = null
     private var engine: Engine? = null
     /** 本次绑定周期内启动失败过就不再重试，直到下一次原生重绑或设置变化。 */
@@ -71,6 +74,24 @@ internal object IslandRealRhythm {
     @Volatile
     private var tuning = IslandRealRhythmTuning.DEFAULT
     private var muted = false
+    private var systemWave: StandbySystemWave? = null
+    private var waveRequested = false
+    private var waveStartNanos = 0L
+
+    private fun prepareMutedWave(context: Context) {
+        if (waveRequested) return
+        waveRequested = true
+        ModuleThreads.newThread("HLE-StandbyWave") {
+            val wave = runCatching { StandbySystemWave.load(context) }
+                .onFailure { HookLogger.w(TAG, "系统律动资源不可用: ${it.javaClass.simpleName}") }.getOrNull()
+            mainHandler.post {
+                if (waveRequested) {
+                    systemWave = wave
+                    if (wave != null && muted && externalConsumers.isNotEmpty()) startFrames()
+                }
+            }
+        }.start()
+    }
     /** 当前采集目标，见 [IslandRealRhythmCaptureTarget]；主线程读写。 */
     private var captureSession = IslandRealRhythmCaptureTarget.OUTPUT_MIX_SESSION
     private var playbackCallbackManager: AudioManager? = null
@@ -110,11 +131,71 @@ internal object IslandRealRhythm {
         }
     }
 
+    fun registerExternalConsumer(
+        consumer: (FloatArray) -> Unit,
+        viewContext: Context,
+        sharedPrefs: SharedPreferences?,
+    ) {
+        runOnMain {
+            if (sharedPrefs != null) prefs = sharedPrefs
+            updateTuning()
+            val added = externalConsumers.add(consumer)
+            if (externalContext == null) {
+                externalContext = viewContext.applicationContext ?: viewContext
+            }
+            ensureMuteReceiver(viewContext)
+            updateMuted(viewContext)
+            if (added) {
+                startFailed = false
+                if (BuildConfig.DEBUG) {
+                    HookLogger.i(
+                        TAG,
+                        "Standby 外部律动订阅: consumers=${externalConsumers.size}, muted=$muted, " +
+                            "islandEnabled=${isEnabled()}, session=$captureSession",
+                    )
+                }
+                if (supervising) supervise() else ensureSupervising()
+                startFrames()
+                reportState()
+            }
+        }
+    }
+
+    fun unregisterExternalConsumer(consumer: (FloatArray) -> Unit) {
+        runOnMain {
+            val removed = externalConsumers.remove(consumer)
+            if (BuildConfig.DEBUG && removed) {
+                HookLogger.i(
+                    TAG,
+                    "Standby 外部律动退订: consumers=${externalConsumers.size}, bindings=${bindings.size}",
+                )
+            }
+            if (externalConsumers.isEmpty()) {
+                externalContext = null
+                if (bindings.isEmpty()) {
+                    stopEngine()
+                    stopFrames()
+                    if (candidates.isEmpty()) {
+                        mainHandler.removeCallbacks(supervisor)
+                        supervising = false
+                    }
+                } else {
+                    supervise()
+                }
+            }
+        }
+    }
+
     fun releaseForReload() {
         val release = {
             bindings.keys.toList().forEach(::unbind)
             bindings.clear()
             candidates.clear()
+            externalConsumers.clear()
+            systemWave = null
+            waveRequested = false
+            waveStartNanos = 0L
+            externalContext = null
             muteReceiverContext?.let { context -> runCatching { context.unregisterReceiver(muteReceiver) } }
             muteReceiverContext = null
             playbackCallbackManager?.let { audio -> runCatching { audio.unregisterAudioPlaybackCallback(playbackCallback) } }
@@ -199,11 +280,11 @@ internal object IslandRealRhythm {
         view.imageAlpha = 255
         if (binding.wasAnimating) resumeNative(view)
         view.invalidate()
-        if (bindings.isEmpty()) stopEngine()
+        if (bindings.isEmpty() && externalConsumers.isEmpty()) stopEngine()
     }
 
     private fun ensureSupervising() {
-        if (supervising || candidates.isEmpty()) return
+        if (supervising || (candidates.isEmpty() && externalConsumers.isEmpty())) return
         supervising = true
         mainHandler.postDelayed(supervisor, SUPERVISE_INTERVAL_MS)
         supervise()
@@ -213,7 +294,7 @@ internal object IslandRealRhythm {
     private val supervisor = object : Runnable {
         override fun run() {
             supervise()
-            if (candidates.isEmpty() && bindings.isEmpty()) {
+            if (candidates.isEmpty() && bindings.isEmpty() && externalConsumers.isEmpty()) {
                 supervising = false
                 return
             }
@@ -270,41 +351,65 @@ internal object IslandRealRhythm {
         }.getOrDefault(false)
         if (now == muted) return
         muted = now
+        waveStartNanos = 0L
         if (BuildConfig.DEBUG) HookLogger.i(TAG, "媒体静音状态: muted=$now")
         candidates.keys.toList().forEach(::evaluate)
-        ensureSupervising()
+        if (supervising) supervise() else ensureSupervising()
         reportState()
     }
 
     private fun supervise() {
-        (muteReceiverContext ?: candidates.keys.firstOrNull()?.context)?.let(::updateMuted)
-        val anyVisible = bindings.keys.any { it.isAttachedToWindow && it.isShown }
-        val interactive = bindings.keys.firstOrNull()?.context
-            ?.getSystemService(PowerManager::class.java)?.isInteractive != false
-        val wanted = anyVisible && interactive && isEnabled()
+        val activeContext = muteReceiverContext ?: externalContext ?: candidates.keys.firstOrNull()?.context
+        activeContext?.let(::updateMuted)
+        val anyBoundVisible = bindings.keys.any { it.isAttachedToWindow && it.isShown }
+        val hasExternal = externalConsumers.isNotEmpty()
+        val anyVisible = anyBoundVisible || hasExternal
+        val interactive = activeContext?.getSystemService(PowerManager::class.java)?.isInteractive != false
+        val wanted = resolveEngineWanted(
+            islandEnabled = isEnabled(),
+            anyBoundVisible = anyBoundVisible,
+            hasExternalConsumer = hasExternal,
+            interactive = interactive,
+            muted = muted,
+        )
         when {
             wanted && engine == null && !startFailed -> startEngine()
             !wanted && engine != null -> stopEngine()
         }
-        if (anyVisible) startFrames()
+        if (muted && hasExternal && activeContext != null) prepareMutedWave(activeContext)
+        if (anyVisible && (engine != null || wanted || (muted && hasExternal && systemWave != null))) startFrames()
         reportState(anyVisible, interactive)
+    }
+
+    internal fun resolveEngineWanted(
+        islandEnabled: Boolean,
+        anyBoundVisible: Boolean,
+        hasExternalConsumer: Boolean,
+        interactive: Boolean,
+        muted: Boolean,
+    ): Boolean {
+        if (muted) return false
+        val islandWanted = islandEnabled && anyBoundVisible && interactive
+        // 外部消费方（全屏 Standby）在息屏 AOD / Doze 下依然需要运行，不受 interactive 门控。
+        return islandWanted || hasExternalConsumer
     }
 
     /** 判定当前状态，与上一次输出不同时输出一行运行日志（release 保留，低频）。 */
     private fun reportState(
-        anyVisible: Boolean = bindings.keys.any { it.isAttachedToWindow && it.isShown },
-        interactive: Boolean = bindings.keys.firstOrNull()?.context
+        anyVisible: Boolean = bindings.keys.any { it.isAttachedToWindow && it.isShown } || externalConsumers.isNotEmpty(),
+        interactive: Boolean = (muteReceiverContext ?: externalContext ?: candidates.keys.firstOrNull()?.context)
             ?.getSystemService(PowerManager::class.java)?.isInteractive != false,
     ) {
-        if (candidates.isEmpty()) return
+        if (candidates.isEmpty() && externalConsumers.isEmpty()) return
         val current = engine
+        val hasExternal = externalConsumers.isNotEmpty()
         val state = IslandRealRhythmState.resolve(
-            enabled = isEnabled(),
+            enabled = isEnabled() || hasExternal,
             muted = muted,
-            anyMusicWave = candidates.values.any { it == IslandMusicWaveMethodProfile.MUSIC_WAVE_PIC },
+            anyMusicWave = hasExternal || candidates.values.any { it == IslandMusicWaveMethodProfile.MUSIC_WAVE_PIC },
             startFailed = startFailed,
             anyVisible = anyVisible,
-            interactive = interactive,
+            interactive = interactive || hasExternal,
             engineStartedAtMs = current?.startedAtMs?.takeIf { it >= 0L },
             lastCallbackMs = current?.lastCallbackMs ?: -1L,
             lastEnergyMs = current?.lastEnergyMs ?: -1L,
@@ -315,14 +420,14 @@ internal object IslandRealRhythm {
             IslandRealRhythmState.NOT_MUSIC_WAVE ->
                 "pic=${candidates.values.distinct().joinToString("/") { it.ifEmpty { "null" } }}"
             IslandRealRhythmState.OFF -> ""
-            else -> "views=${bindings.size}, session=$captureSession"
+            else -> "views=${bindings.size}, external=${externalConsumers.size}, interactive=$interactive, session=$captureSession"
         }
         if (state == reportedState && detail == reportedDetail) return
         reportedState = state
         reportedDetail = detail
         HookLogger.i(TAG, "真实律动状态: ${state.name} ${state.description}" + if (detail.isEmpty()) "" else ", $detail")
         if (state == IslandRealRhythmState.NO_ENERGY || state == IslandRealRhythmState.NO_CALLBACK) {
-            (muteReceiverContext ?: candidates.keys.firstOrNull()?.context)?.let(::logOutputInfo)
+            (muteReceiverContext ?: externalContext ?: candidates.keys.firstOrNull()?.context)?.let(::logOutputInfo)
         }
     }
 
@@ -348,7 +453,12 @@ internal object IslandRealRhythm {
                 reportState()
             }
         }
-        if (BuildConfig.DEBUG) HookLogger.i(TAG, "Visualizer 启动: session=$captureSession, bindings=${bindings.size}")
+        if (BuildConfig.DEBUG) {
+            HookLogger.i(
+                TAG,
+                "Visualizer 启动: session=$captureSession, bindings=${bindings.size}, external=${externalConsumers.size}",
+            )
+        }
     }
 
     private fun stopEngine() {
@@ -375,12 +485,21 @@ internal object IslandRealRhythm {
                     binding.drawable.invalidateSelf()
                 }
             }
-            if (anyVisible && (engine != null || moving)) startFrames() else lastFrameNanos = 0L
+            val wave = systemWave?.takeIf { muted && externalConsumers.isNotEmpty() }
+            if (externalConsumers.isNotEmpty()) {
+                anyVisible = true
+                if (wave != null && waveStartNanos == 0L) waveStartNanos = frameTimeNanos
+                val levels = wave?.sample(frameTimeNanos - waveStartNanos) ?: smoother.levels
+                externalConsumers.forEach { consumer ->
+                    consumer(levels)
+                }
+            }
+            if (anyVisible && (engine != null || moving || wave != null)) startFrames() else lastFrameNanos = 0L
         }
     }
 
     private fun startFrames() {
-        if (framing || bindings.isEmpty()) return
+        if (framing || (bindings.isEmpty() && externalConsumers.isEmpty())) return
         framing = true
         Choreographer.getInstance().postFrameCallback(frameCallback)
     }
@@ -465,6 +584,9 @@ internal object IslandRealRhythm {
                     check(status == Visualizer.SUCCESS) { "setEnabled 返回 $status" }
                     visualizer = created
                     startedAtMs = SystemClock.elapsedRealtime()
+                    if (BuildConfig.DEBUG) {
+                        HookLogger.i(TAG, "Visualizer 已启用: session=$sessionId, captureSize=${created.captureSize}")
+                    }
                 } catch (t: Throwable) {
                     runCatching { created?.release() }
                     thread.quitSafely()

@@ -819,6 +819,13 @@
     <string name="title_island_pure_music_song_info_position">歌曲信息位置</string>
     <string name="title_island_pure_music_keywords">纯音乐判定关键词</string>
     <string name="title_aod_hide_pure_music_placeholder">纯音乐隐藏占位歌词</string>
+    <string name="title_aod_standby_no_lyric_style">无词状态显示样式</string>
+    <string name="option_aod_standby_no_lyric_minimal">极简显示</string>
+    <string name="option_aod_standby_no_lyric_exit">退出Standby</string>
+    <string name="title_aod_standby_no_lyric_widgets">小组件展示</string>
+    <string name="option_aod_standby_no_lyric_widget_none">不展示</string>
+    <string name="option_aod_standby_no_lyric_widget_progress_bar">进度条</string>
+    <string name="option_aod_standby_no_lyric_widget_notification_icons">通知图标</string>
     <string name="title_aod_dynamic_effects">动态效果</string>
     <string name="title_aod_section_content">歌词内容</string>
     <string name="title_aod_section_text_size">视觉</string>

@@ -277,7 +277,10 @@ internal class StandbyChargingCanvas(context: Context) : ViewGroup(context) {
         addView(labelTextView)
     }
 
-    fun updateCutoutInsets(insets: StandbyLandscapeCutoutInsets) {
+    fun updateCutoutInsets(
+        insets: StandbyLandscapeCutoutInsets,
+        @Suppress("UNUSED_PARAMETER") requestRelayout: Boolean = true,
+    ) {
         if (cutoutInsets == insets) return
         cutoutInsets = insets
         // 充电动画按物理整屏（含状态栏）居中，不因 cutoutInsets 偏移，但保留状态同步。
@@ -431,8 +434,11 @@ internal class StandbyChargingLayer(context: Context) : FrameLayout(context) {
         addView(chargingCanvas, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
-    fun updateCutoutInsets(insets: StandbyLandscapeCutoutInsets) {
-        chargingCanvas.updateCutoutInsets(insets)
+    fun updateCutoutInsets(
+        insets: StandbyLandscapeCutoutInsets,
+        requestRelayout: Boolean = true,
+    ) {
+        chargingCanvas.updateCutoutInsets(insets, requestRelayout = requestRelayout)
     }
 
     fun bindPayload(payload: StandbyChargingPayload) {

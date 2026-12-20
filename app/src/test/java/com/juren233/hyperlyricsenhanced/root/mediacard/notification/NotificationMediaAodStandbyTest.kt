@@ -5600,7 +5600,18 @@ class NotificationMediaAodStandbyTest {
 
         // 显式触发 GC，回归验证已注册的 Standby 控制器状态不会因弱引用键失活而被回收。
         System.gc()
-        NotificationMediaAodLyricHooker.dispatchStandbyNotification(sbnThirdParty, null)
+        val listener = object : NotificationListenerService() {}
+        assertNull(listener.baseContext)
+        StandbyNotificationHooker.onLockSessionStarted(activity)
+        try {
+            StandbyNotificationHooker.handlePostedNotification(
+                listener, sbnThirdParty, null, null,
+                alertReady = NotificationMediaAodLyricHooker.isStandbyNotificationReady(),
+                sessionActive = true, iconsReady = false,
+            )
+        } finally {
+            StandbyNotificationHooker.onLockSessionEnded()
+        }
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(standby.isNotificationActiveForTest)
         val shownPayload = standby.currentNotificationPayloadForTest!!

@@ -102,6 +102,10 @@ object RootConstants {
         "key_hook_lock_screen_aod_standby_notification_mode"
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_APP_WHITELIST =
         "key_hook_lock_screen_aod_standby_notification_app_whitelist"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE =
+        "key_hook_lock_screen_aod_standby_no_lyric_style"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS =
+        "key_hook_lock_screen_aod_standby_no_lyric_widgets"
     const val KEY_HOOK_CLASSIC_AOD_MAIN_TEXT_SIZE =
         "key_hook_classic_aod_main_text_size"
     const val KEY_HOOK_CLASSIC_AOD_BACKING_TEXT_SIZE =
@@ -528,6 +532,16 @@ object RootConstants {
     const val STANDBY_NOTIFICATION_MODE_CONTENT = 2
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE =
         STANDBY_NOTIFICATION_MODE_OFF
+    const val STANDBY_NO_LYRIC_STYLE_MINIMAL = 0
+    const val STANDBY_NO_LYRIC_STYLE_EXIT = 1
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE =
+        STANDBY_NO_LYRIC_STYLE_MINIMAL
+    const val STANDBY_NO_LYRIC_WIDGET_NONE = 0
+    const val STANDBY_NO_LYRIC_WIDGET_AUDIO_RHYTHM = 1 shl 0
+    const val STANDBY_NO_LYRIC_WIDGET_PROGRESS_BAR = 1 shl 1
+    const val STANDBY_NO_LYRIC_WIDGET_NOTIFICATION_ICONS = 1 shl 2
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS =
+        STANDBY_NO_LYRIC_WIDGET_NONE
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP = false
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF = false
     const val AOD_STANDBY_ORIENTATION_AUTO = 0

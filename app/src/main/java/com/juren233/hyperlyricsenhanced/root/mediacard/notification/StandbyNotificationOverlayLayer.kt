@@ -189,11 +189,16 @@ internal class StandbyNotificationCanvas(context: Context) : ViewGroup(context) 
         addView(stageTwoContentGroup)
     }
 
-    fun updateCutoutInsets(insets: StandbyLandscapeCutoutInsets) {
+    fun updateCutoutInsets(
+        insets: StandbyLandscapeCutoutInsets,
+        requestRelayout: Boolean = true,
+    ) {
         if (cutoutInsets == insets) return
         cutoutInsets = insets
         lastLayout = null
-        requestLayout()
+        if (requestRelayout) {
+            requestLayout()
+        }
     }
 
     fun setPortraitHint(isPortrait: Boolean?) {
@@ -645,8 +650,11 @@ internal class StandbyNotificationLayer(context: Context) : FrameLayout(context)
         addView(notificationCanvas, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
-    fun updateCutoutInsets(insets: StandbyLandscapeCutoutInsets) {
-        notificationCanvas.updateCutoutInsets(insets)
+    fun updateCutoutInsets(
+        insets: StandbyLandscapeCutoutInsets,
+        requestRelayout: Boolean = true,
+    ) {
+        notificationCanvas.updateCutoutInsets(insets, requestRelayout = requestRelayout)
     }
 
     fun bindPayload(

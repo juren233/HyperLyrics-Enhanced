@@ -496,6 +496,12 @@ internal fun lockScreenAodTextStyle(prefs: SharedPreferences?): AodTextStyleConf
     standbyManualExitMode = readStandbyManualExitMode(
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE
     ),
+    standbyNoLyricStyle = readStandbyNoLyricStyle(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE
+    ),
+    standbyNoLyricWidgets = readStandbyNoLyricWidgets(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS
+    ),
 ) }
 
 internal fun NotificationMediaAodLyricHooker.classicAodTextStyle(): AodTextStyleConfig =
@@ -783,5 +789,35 @@ internal fun SharedPreferences?.readStandbyManualExitMode(
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE
     }
     return StandbyAodPolicy.sanitizeManualExitMode(raw)
+}
+
+internal fun SharedPreferences?.readStandbyNoLyricStyle(
+    key: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE,
+): Int {
+    val raw = if (this != null) {
+        IslandRuntimePreferenceReader.getInt(
+            this,
+            key,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE,
+        )
+    } else {
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE
+    }
+    return StandbyNoLyricPolicy.sanitizeStyle(raw)
+}
+
+internal fun SharedPreferences?.readStandbyNoLyricWidgets(
+    key: String = RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS,
+): Int {
+    val raw = if (this != null) {
+        IslandRuntimePreferenceReader.getInt(
+            this,
+            key,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS,
+        )
+    } else {
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS
+    }
+    return StandbyNoLyricPolicy.sanitizeWidgets(raw)
 }
 

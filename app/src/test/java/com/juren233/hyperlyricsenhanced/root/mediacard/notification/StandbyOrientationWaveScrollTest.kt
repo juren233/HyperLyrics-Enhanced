@@ -231,6 +231,18 @@ class StandbyOrientationWaveScrollTest {
         }
     }
 
+    private fun assertRotationFrames(standby: StandbyOverlay, index: Int, expected: ReadingCoords) {
+        repeat(30) {
+            advanceFrames(16L)
+            val content = standby.root.contentMorphFrame
+            if (content.alpha > 0.01f) {
+                assertEquals("frame $it secondary rotation", 0f, content.rotation, 0.001f)
+                assertEquals("frame $it secondary scale", 1f, content.scaleX, 0.001f)
+                assertEquals("frame $it lyric anchor", expected.visualTop, captureCoords(standby, index).visualTop, 0.5f)
+            }
+        }
+    }
+
     @Test
     fun `landscape to portrait rotation mid-wave lands active line at portrait steady anchor`() {
         val expected = steadyStateCoords(RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT, 9_000L, 2)
@@ -245,6 +257,7 @@ class StandbyOrientationWaveScrollTest {
             // 换句中途横转竖。
             standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT)
             layoutRoot()
+            assertRotationFrames(standby, 2, expected)
             advanceFrames(1_200L) // 等旋转动画与原波浪均完成且过期回调清空
             val after = captureCoords(standby, 2)
 
@@ -271,6 +284,7 @@ class StandbyOrientationWaveScrollTest {
 
             standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_LANDSCAPE)
             layoutRoot()
+            assertRotationFrames(standby, 3, expected)
             advanceFrames(1_200L)
             val after = captureCoords(standby, 3)
 

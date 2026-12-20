@@ -46,6 +46,8 @@ import com.juren233.hyperlyricsenhanced.lyric.view.hasLyricLineAdvanced
 import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationRecovery
 import com.juren233.hyperlyricsenhanced.root.HookEntry
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
+import com.juren233.hyperlyricsenhanced.root.LyricsAvailability
+import com.juren233.hyperlyricsenhanced.root.PureMusicKeywords
 import com.juren233.hyperlyricsenhanced.root.island.IslandRuntimePreferenceReader
 import com.juren233.hyperlyricsenhanced.root.utils.DisplayDiagnosticLogger
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
@@ -381,6 +383,10 @@ private data class StandbyAvailabilitySnapshot(
     val artworkIcon: android.graphics.drawable.Icon?,
     val albumDrawable: android.graphics.drawable.Drawable?,
     val hasContent: Boolean,
+    val noLyricState: StandbyNoLyricState,
+    val nextSongPreviewText: String,
+    val playbackSnapshot: StandbyPlaybackSnapshot,
+    val lyricMatchesCurrentTrack: Boolean,
 )
 
 private fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
@@ -398,19 +404,66 @@ private fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
     val packageMatches = lyricPackage.isNullOrBlank() ||
         mediaPackage.isNullOrBlank() || lyricPackage == mediaPackage
 
+    val mediaTitle = api.songTitle(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
+        ?: api.getTitleText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+    val mediaArtist = api.artistName(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
+        ?: api.getArtistText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+    val lyricSong = LyriconDataBridge.currentSong
+    val lyricMatchesCurrentTrack = if (lyricSong == null) {
+        true
+    } else {
+        StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+            mediaTitle = mediaTitle,
+            mediaArtist = mediaArtist,
+            lyricTitle = lyricSong.name,
+            lyricArtist = lyricSong.artist,
+        )
+    }
+
+    // 无论「进度条」小组件是否开启，均读取当前曲目真实播放快照，避免无词新歌开头误用上一首滞后位置。
+    val playbackSnapshot = api.playbackSnapshot(
+        controller = controller,
+        fallbackDurationMs = if (lyricMatchesCurrentTrack) (lyricSong?.duration ?: -1L) else -1L,
+    )
+
     val timeline = LyriconDataBridge.timelineSnapshot()
+    val actualLyrics = if (lyricMatchesCurrentTrack) currentActualLyrics() else emptyList()
+    val pureMusicKeywords = prefs?.let(PureMusicKeywords::of).orEmpty()
+    val pureMusicKeywordMatch = if (lyricMatchesCurrentTrack) {
+        StandbyNoLyricPolicy.matchesPureMusicKeywords(
+            candidateLineTexts = LyriconDataBridge.pureMusicCandidateTextsSnapshot().orEmpty(),
+            normalizedKeywords = pureMusicKeywords,
+        )
+    } else {
+        false
+    }
+    val noLyricState = StandbyNoLyricPolicy.evaluateNoLyricState(
+        isTextMode = lyricMatchesCurrentTrack && timeline.isTextMode,
+        hasActualLyrics = actualLyrics.isNotEmpty(),
+        pureMusicKeywordMatch = pureMusicKeywordMatch,
+        finalUnavailable = lyricMatchesCurrentTrack && LyricsAvailability.finalUnavailable,
+    )
+    val suppressAllLyrics = !lyricMatchesCurrentTrack ||
+        noLyricState == StandbyNoLyricState.CONFIRMED_NO_LYRICS ||
+        (!timeline.isTextMode && actualLyrics.isEmpty())
     val (preparedLines, activeIndex) = buildStandbyPreparedLines(
         timeline = timeline,
         style = textStyle,
         playerPackageName = activePlayerPackage,
         context = player.context,
+        ignoreLegacyPureMusicHide = true,
+        suppressAllLyricsOverride = suppressAllLyrics,
+        lyricMatchesCurrentTrack = lyricMatchesCurrentTrack,
+        currentTrackPositionMs = playbackSnapshot.takeIf { it.hasPlaybackState }?.estimatedPositionMs(),
+        currentTrackDurationMs = playbackSnapshot.durationMs,
     )
-    val title = api.songTitle(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
-        ?: api.getTitleText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
-        ?: LyriconDataBridge.currentSong?.name?.trim().orEmpty()
-    val artist = api.artistName(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
-        ?: api.getArtistText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
-        ?: LyriconDataBridge.currentSong?.artist?.trim().orEmpty()
+    val nextSongPreviewText = if (lyricMatchesCurrentTrack) {
+        preparedLines.firstOrNull { it.isNextSongPreview }?.content?.next.orEmpty()
+    } else {
+        ""
+    }
+    val title = mediaTitle ?: lyricSong?.name?.trim().orEmpty()
+    val artist = mediaArtist ?: lyricSong?.artist?.trim().orEmpty()
     val artworkIcon = api.artworkIcon(mediaData)
     val albumDrawable = api.getAlbumImageView(holder)?.drawable
         ?: (api.getAlbumView(holder) as? ImageView)?.drawable
@@ -430,6 +483,10 @@ private fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
         artworkIcon = artworkIcon,
         albumDrawable = albumDrawable,
         hasContent = hasContent,
+        noLyricState = noLyricState,
+        nextSongPreviewText = nextSongPreviewText,
+        playbackSnapshot = playbackSnapshot,
+        lyricMatchesCurrentTrack = lyricMatchesCurrentTrack,
     )
 }
 
@@ -555,6 +612,28 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     val artworkIcon = availability.artworkIcon
     val albumDrawable = availability.albumDrawable
     val hasContent = availability.hasContent
+    val noLyricState = availability.noLyricState
+    val noLyricStyle = StandbyNoLyricPolicy.sanitizeStyle(textStyle.standbyNoLyricStyle)
+    val suppressionKey = StandbyNoLyricPolicy.buildSuppressionKey(
+        songVersion = timeline.songVersion,
+        packageName = mediaPackage ?: activePlayerPackage,
+        title = title,
+        artist = artist,
+    )
+    if (noLyricStyle != RootConstants.STANDBY_NO_LYRIC_STYLE_EXIT ||
+        noLyricState == StandbyNoLyricState.HAS_LYRICS ||
+        (state.noLyricExitSuppressionKey != null && state.noLyricExitSuppressionKey != suppressionKey)
+    ) {
+        state.noLyricExitSuppressionKey = null
+    }
+    val exitForConfirmedNoLyrics = noLyricStyle == RootConstants.STANDBY_NO_LYRIC_STYLE_EXIT && (
+        noLyricState == StandbyNoLyricState.CONFIRMED_NO_LYRICS ||
+            (noLyricState == StandbyNoLyricState.LOADING_OR_PENDING &&
+                state.noLyricExitSuppressionKey == suppressionKey)
+        )
+    if (exitForConfirmedNoLyrics) {
+        state.noLyricExitSuppressionKey = suppressionKey
+    }
     val keyguardLocked = player.context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked
     val keyguardGoingAway = NotificationMediaAodLyricHooker.isKeyguardGoingAwayForStandby()
     val enabled = NotificationMediaAodLyricHooker.isEnabled()
@@ -567,7 +646,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     } else if (!textStyle.standbyLockScreenCoverTap) {
         state.manualLockScreenStandby = false
     }
-    var show = AodMediaLyricPolicy.shouldShowStandby(
+    var show = !exitForConfirmedNoLyrics && AodMediaLyricPolicy.shouldShowStandby(
         enabled = enabled,
         fullAod = state.fullAod,
         playing = state.playing,
@@ -580,6 +659,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         chargingWakeStandby = state.chargingWakeStandby,
     )
     if (!show &&
+        !exitForConfirmedNoLyrics &&
         hasContent &&
         packageMatches &&
         (state.playing || textStyle.pauseStyle == RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS)
@@ -608,6 +688,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         }
     } else {
         when {
+            exitForConfirmedNoLyrics -> "no_lyric_exit_standby"
             !enabled -> "feature_disabled"
             interactive -> "screen_interactive"
             !state.fullAod -> "waiting_full_aod"
@@ -646,7 +727,8 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
 
     if (!show) {
         val nowUptimeMs = NotificationMediaAodLyricHooker.monotonicUptimeMs()
-        val graceActive = state.standbyOverlay != null &&
+        val graceActive = !exitForConfirmedNoLyrics &&
+            state.standbyOverlay != null &&
             state.standbyOverlay?.isExiting != true &&
             state.pendingFullAodGraceUntilMs > 0L &&
             nowUptimeMs < state.pendingFullAodGraceUntilMs &&
@@ -799,6 +881,13 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
             NotificationMediaAodLyricHooker.exitManualLockScreenStandby(currentController, currentState)
         },
     )
+    val useMinimalMode = noLyricStyle == RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL &&
+        noLyricState == StandbyNoLyricState.CONFIRMED_NO_LYRICS
+    val playbackSnapshot = if (useMinimalMode) {
+        availability.playbackSnapshot
+    } else {
+        StandbyPlaybackSnapshot()
+    }
     NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
     standby.bind(
         title = title,
@@ -816,6 +905,11 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         aodActive = standbyActive,
         mainTypeface = api.getTitleText(holder).typeface,
         secondaryTypeface = api.getArtistText(holder).typeface,
+        minimalMode = useMinimalMode,
+        playbackSnapshot = playbackSnapshot,
+        nextSongPreviewText = availability.nextSongPreviewText,
+        explicitNextSongPreview = true,
+        prefsOverride = prefs,
     )
     if (reusedStandby == null && standbyActive) {
         standby.animateEnter(

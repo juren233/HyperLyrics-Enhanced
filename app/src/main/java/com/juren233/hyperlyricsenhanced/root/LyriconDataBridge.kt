@@ -344,6 +344,9 @@ object LyriconDataBridge : StateResetter {
     @Volatile
     private var pureMusicCandidateTexts: List<String?>? = null
 
+    /** 只读快照，供全屏 Standby 区分「加载中空列表」与「关键词命中的纯音乐」。 */
+    fun pureMusicCandidateTextsSnapshot(): List<String?>? = pureMusicCandidateTexts
+
     /** 当前歌曲是否为纯音乐；没有歌曲、纯文本模式一律返回 false。 */
     fun isPureMusic(normalizedKeywords: Set<String>): Boolean {
         if (isTextMode) return false

@@ -430,7 +430,8 @@ class AodSettingsPageUiTest {
         assertEquals(0, count(blurAnimationSummary))
         assertEquals(0, count("显示下一句歌词"))
         assertEquals(1, count("翻译/发音显示"))
-        assertEquals(1, count("纯音乐隐藏占位歌词"))
+        assertEquals(0, count("纯音乐隐藏占位歌词"))
+        assertEquals(1, count("无词状态显示样式"))
         // 开启对唱歌词后，Standby 仅保留「合唱歌词居中显示」，隐藏不生效的「非对唱歌曲恢复居中」。
         val centerNonDuetText = RuntimeEnvironment.getApplication().getString(R.string.title_aod_center_non_duet_song)
         val centerGroupText = RuntimeEnvironment.getApplication().getString(R.string.title_center_group_vocals)
@@ -448,6 +449,8 @@ class AodSettingsPageUiTest {
         assertEquals(1, count("视觉"))
         assertEquals(0, count("歌词模糊效果"))
         assertEquals(0, count("模糊值自定义"))
+        assertEquals(1, count("纯音乐隐藏占位歌词"))
+        assertEquals(0, count("无词状态显示样式"))
         assertEquals(0, count("歌词模糊动画"))
         assertEquals(1, count(centerNonDuetText))
         assertEquals(1, count(centerGroupText))
@@ -1230,5 +1233,90 @@ class AodSettingsPageUiTest {
             RootConstants.AOD_STANDBY_MANUAL_EXIT_DOUBLE_TAP,
             prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE, -1),
         )
+    }
+
+    @Test
+    fun `standby no lyric card hides legacy toggle enforces mutual exclusion and preserves widgets across style switch`() {
+        prefs.edit(commit = true) {
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+            putBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_HIDE_PURE_MUSIC_PLACEHOLDER, true)
+        }
+        launch { LockScreenAodSettingsPage() }
+
+        compose.onNodeWithText("歌词").performClick()
+        compose.waitForIdle()
+
+        // 全屏 Standby 下隐藏旧开关（但保留存值），并在下面显示新卡片
+        assertEquals(0, count("纯音乐隐藏占位歌词"))
+        assertTrue(
+            prefs.getBoolean(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_HIDE_PURE_MUSIC_PLACEHOLDER, false),
+        )
+        assertEquals(1, count("无词状态显示样式"))
+        assertEquals(1, count("极简显示"))
+        assertEquals(1, count("小组件展示"))
+        assertEquals(1, count("不展示"))
+
+        // 多选互斥：勾选「音频律动」与「进度条」，再勾选「不展示」清零
+        compose.onNodeWithText("小组件展示").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("音频律动").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("进度条").performClick()
+        compose.waitForIdle()
+        val expectedBoth = RootConstants.STANDBY_NO_LYRIC_WIDGET_AUDIO_RHYTHM or
+            RootConstants.STANDBY_NO_LYRIC_WIDGET_PROGRESS_BAR
+        assertEquals(
+            expectedBoth,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS, -1),
+        )
+
+        // 切至「退出Standby」隐藏子设置但保留小组件选择
+        compose.runOnUiThread { controller!!.get().onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        compose.onNodeWithText("无词状态显示样式").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("退出Standby").performClick()
+        compose.waitForIdle()
+        assertEquals(0, count("小组件展示"))
+        assertEquals(
+            expectedBoth,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS, -1),
+        )
+
+        // 切回「极简显示」恢复显示原有选择
+        compose.onNodeWithText("无词状态显示样式").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("极简显示").performClick()
+        compose.waitForIdle()
+        assertEquals(1, count("小组件展示"))
+        assertEquals(
+            expectedBoth,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS, -1),
+        )
+
+        // 选「不展示」清空其他项
+        compose.onNodeWithText("小组件展示").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("不展示").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            RootConstants.STANDBY_NO_LYRIC_WIDGET_NONE,
+            prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS, -1),
+        )
+    }
+
+    @Test
+    fun `non standby style keeps legacy pure music toggle and hides standby no lyric card`() {
+        prefs.edit(commit = true) {
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_CARD)
+        }
+        launch { LockScreenAodSettingsPage() }
+
+        compose.onNodeWithText("歌词").performClick()
+        compose.waitForIdle()
+
+        assertEquals(1, count("纯音乐隐藏占位歌词"))
+        assertEquals(0, count("无词状态显示样式"))
+        assertEquals(0, count("小组件展示"))
     }
 }

@@ -413,6 +413,11 @@ object SettingsSearchCatalog {
                             setting(R.string.title_aod_next_lyric_style)
                         }
                         setting(R.string.title_aod_hide_pure_music_placeholder)
+                        if (spec.hasStyleSelector) {
+                            setting(R.string.title_aod_standby_no_lyric_style) {
+                                setting(R.string.title_aod_standby_no_lyric_widgets)
+                            }
+                        }
                         setting(R.string.title_aod_main_text_size)
                         setting(R.string.title_aod_backing_text_size)
                         setting(R.string.title_aod_translation_text_size)

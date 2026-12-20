@@ -14,6 +14,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.PlaybackState
 import android.os.Handler
@@ -380,6 +381,7 @@ internal data class ControllerState(
     var chargingWakeSleepRunnable: Runnable? = null,
     var chargingWakeTimeoutRunnable: Runnable? = null,
     var pendingFullAodGraceUntilMs: Long = 0L,
+    var noLyricExitSuppressionKey: String? = null,
     var coverTapHookedViewRef: WeakReference<View>? = null,
     var coverTapOriginalClickable: Boolean? = null,
     var overlay: LyricOverlay? = null,
@@ -514,6 +516,42 @@ internal class NativeApi private constructor(
             position += (elapsed * playbackState.playbackSpeed).toLong()
         }
         return position.coerceAtLeast(0L)
+    }
+
+    fun playbackSnapshot(
+        controller: Any,
+        fallbackDurationMs: Long = -1L,
+    ): StandbyPlaybackSnapshot {
+        val mediaController = runCatching {
+            mediaControllerField.get(controller) as? MediaController
+        }.getOrNull()
+        val playbackState = mediaController?.playbackState
+        val metadataDuration = runCatching {
+            mediaController?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: -1L
+        }.getOrDefault(-1L)
+        val durationMs = when {
+            metadataDuration > 0L -> metadataDuration
+            fallbackDurationMs > 0L -> fallbackDurationMs
+            else -> -1L
+        }
+        if (playbackState == null) {
+            return StandbyPlaybackSnapshot(
+                positionMs = 0L,
+                durationMs = durationMs,
+                playing = false,
+                playbackSpeed = 1f,
+                lastUpdateTimeMs = 0L,
+                hasPlaybackState = false,
+            )
+        }
+        return StandbyPlaybackSnapshot(
+            positionMs = playbackState.position.coerceAtLeast(0L),
+            durationMs = durationMs,
+            playing = playbackState.state == PlaybackState.STATE_PLAYING,
+            playbackSpeed = playbackState.playbackSpeed.takeIf { it.isFinite() && it > 0f } ?: 1f,
+            lastUpdateTimeMs = playbackState.lastPositionUpdateTime.coerceAtLeast(0L),
+            hasPlaybackState = true,
+        )
     }
 
     companion object {
