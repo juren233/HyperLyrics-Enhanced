@@ -405,6 +405,69 @@ class StandbyNoLyricRuntimeTest {
     }
 
     @Test
+    fun `no lyric minimal layer follows the same enter and exit panel fade as the lyric panel`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val timeline = LyriconDataBridge.LyricTimelineSnapshot(
+            version = 1,
+            songVersion = 1,
+            isTextMode = false,
+            lines = emptyList(),
+            currentIndex = -1,
+        )
+        val style = lockScreenAodTextStyle(null).copy(
+            standbyNoLyricStyle = RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL,
+            standbyNoLyricWidgets = RootConstants.STANDBY_NO_LYRIC_WIDGET_NONE,
+        )
+        standby.bind(
+            title = "Nocturne",
+            artist = "Chopin",
+            packageName = "com.example.music",
+            artworkIcon = null,
+            fallbackAlbumDrawable = ColorDrawable(Color.DKGRAY),
+            timeline = timeline,
+            preparedLines = emptyList(),
+            activeIndex = -1,
+            style = style,
+            simplifyTraditional = false,
+            removeCjkSpaces = false,
+            playing = true,
+            aodActive = true,
+            mainTypeface = null,
+            secondaryTypeface = null,
+            minimalMode = true,
+        )
+        val minimal = requireNotNull(standby.minimalContainer)
+        assertEquals(View.VISIBLE, minimal.visibility)
+        fun assertMinimalMatchesPanel(label: String) {
+            assertEquals("$label alpha", standby.rightPanel.alpha, minimal.alpha, 0.0001f)
+            assertEquals("$label scaleX", standby.rightPanel.scaleX, minimal.scaleX, 0.0001f)
+            assertEquals("$label scaleY", standby.rightPanel.scaleY, minimal.scaleY, 0.0001f)
+            assertEquals("$label translationY", standby.rightPanel.translationY, minimal.translationY, 0.01f)
+        }
+        // 进场：无词层文字须与有词面板同样从 0 渐显
+        for (p in listOf(0f, 0.2f, 0.4f, 0.6f, 0.8f, 1f)) {
+            standby.applyMorphFrame(p, entering = true)
+            assertMinimalMatchesPanel("enter p=$p")
+        }
+        assertEquals(1f, minimal.alpha, 0.0001f)
+        // 布局回调会重放无词过渡帧，不得把进退场透明度覆盖回 1
+        standby.applyMorphFrame(0.4f, entering = true)
+        standby.applyMinimalTransitionFrame(1f)
+        assertMinimalMatchesPanel("replay minimal frame during enter")
+        // 退场：无词层文字须与有词面板同样渐隐
+        for (p in listOf(1f, 0.8f, 0.6f, 0.55f, 0.4f, 0.2f, 0f)) {
+            standby.applyMorphFrame(p, entering = false)
+            assertMinimalMatchesPanel("exit p=$p")
+        }
+        assertEquals("退场终点无词层文字必须完全透明", 0f, minimal.alpha, 0.0001f)
+        standby.applyMorphFrame(0.6f, entering = false)
+        assertTrue("退场中段无词层文字应处于半透明过渡", minimal.alpha > 0f && minimal.alpha < 1f)
+        standby.applyMorphFrame(1f, entering = true)
+        assertMinimalMatchesPanel("steady")
+        standby.release()
+    }
+
+    @Test
     fun `island real rhythm engine runs for external standby even when island off or non-interactive`() {
         val rhythm = com.juren233.hyperlyricsenhanced.root.island.IslandRealRhythm
         // 息屏（interactive=false）且超级岛关闭，有 Standby 外部消费方且未静音 → 允许采集

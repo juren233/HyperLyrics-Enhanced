@@ -185,6 +185,12 @@ internal class StandbyOverlay(
     private var appliedCurrentIndex: Int = -1
     private var appliedPlaying: Boolean = false
     private var minimalModeActive: Boolean = false
+    /** 进退场变形写入 rightPanel 的面板透明度/缩放/位移，同步施加到无词极简层 minimalContainer。 */
+    private var morphPanelAlpha: Float = 1f
+    private var morphPanelScale: Float = 1f
+    private var morphPanelTranslationY: Float = 0f
+    /** 无词极简层自身的基础透明度（由有词↔无词过渡决定：0 或 1），最终透明度再乘以 morphPanelAlpha。 */
+    private var minimalContainerBaseAlpha: Float = 1f
     private var hasAppliedMinimalMode: Boolean = false
     private var minimalTransitionProgress: Float = 0f
     private var minimalTransitionAnimator: ValueAnimator? = null
@@ -1850,7 +1856,8 @@ internal class StandbyOverlay(
 
         if (clamped <= 0f) {
             container.visibility = if (minimalModeActive) View.VISIBLE else View.GONE
-            container.alpha = 0f
+            minimalContainerBaseAlpha = 0f
+            applyMorphPanelTransformToMinimalContainer()
             minimalClockTimeView?.apply {
                 alpha = 0f; translationX = 0f; translationY = 0f; scaleX = 1f; scaleY = 1f
             }
@@ -1870,7 +1877,8 @@ internal class StandbyOverlay(
             return
         }
         container.visibility = View.VISIBLE
-        container.alpha = 1f
+        minimalContainerBaseAlpha = 1f
+        applyMorphPanelTransformToMinimalContainer()
         refreshSharedElementAnchorsIfNeeded()
         val clockFitScale = (container as? StandbyMinimalContainerLayout)?.lastClockFitScale ?: 1f
         val isPortrait = lastMinimalPortraitLayout ?: (root.height > root.width)
@@ -3030,6 +3038,20 @@ internal class StandbyOverlay(
         rightPanel.scaleX = frame.panelScale
         rightPanel.scaleY = frame.panelScale
         rightPanel.translationY = frame.panelTranslationY
+        // 无词极简层是 rightPanel 的兄弟节点，必须跟随同一套面板进退场渐显渐隐/缩放/位移。
+        morphPanelAlpha = frame.panelAlpha
+        morphPanelScale = frame.panelScale
+        morphPanelTranslationY = frame.panelTranslationY
+        applyMorphPanelTransformToMinimalContainer()
+    }
+
+    private fun applyMorphPanelTransformToMinimalContainer() {
+        minimalContainer?.apply {
+            alpha = minimalContainerBaseAlpha * morphPanelAlpha
+            scaleX = morphPanelScale
+            scaleY = morphPanelScale
+            translationY = morphPanelTranslationY
+        }
     }
 
     private fun stopLyricAnimations() {
