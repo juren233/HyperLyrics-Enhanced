@@ -107,6 +107,84 @@ internal object StandbyNoLyricPolicy {
         )
     }
 
+    /** 竖屏无词方案 A（左对齐极简）：封面到日期/时钟信息块的收紧间距（dp）。 */
+    const val PORTRAIT_NO_LYRIC_COVER_TO_INFO_GAP_DP = 36f
+    /** 竖屏无词方案 A：日期行与大时钟之间的间距（dp）。 */
+    const val PORTRAIT_NO_LYRIC_DATE_TO_CLOCK_GAP_DP = 6f
+    /** 竖屏无词方案 A：日期右侧通知图标与日期之间的水平间距（dp）。 */
+    const val PORTRAIT_NO_LYRIC_DATE_TO_ICONS_GAP_DP = 10f
+    /** 竖屏无词方案 A：整组垂直居中时上下至少保留的安全边距（dp）。 */
+    const val PORTRAIT_NO_LYRIC_MIN_EDGE_DP = 24f
+
+    /**
+     * 竖屏无词方案 A 的封面与信息块几何（画布坐标）。
+     * [weight] 为实际生效权重：有词↔无词过渡进度 × (1 - 动态封面进度)，动态全出血封面保持原样。
+     */
+    data class PortraitNoLyricPlanALayout(
+        val weight: Float,
+        val coverLeft: Float,
+        val coverTop: Float,
+        val coverWidth: Float,
+        val coverHeight: Float,
+        /** 信息块（日期行或大时钟）内容顶端。 */
+        val infoTop: Float,
+    )
+
+    /**
+     * 竖屏无词方案 A：
+     * - 静态封面放大为与下方信息块（rightPanel 左右边）完全等宽的居中方形；
+     * - 封面 + 间距 + 信息块整体在竖屏内垂直居中，上下留白均衡；空间不足时先压缩间距再等比缩小封面；
+     * - 动态封面（fullHeightFraction → 1）逐渐回到原有顶部全出血布局。
+     */
+    fun resolvePortraitNoLyricPlanA(
+        metrics: StandbyLayoutMetrics,
+        canvasHeight: Float,
+        density: Float,
+        fullHeightFraction: Float,
+        planFraction: Float,
+        infoHeightPx: Float,
+        cutoutTop: Float = 0f,
+        cutoutBottom: Float = 0f,
+    ): PortraitNoLyricPlanALayout? {
+        if (!metrics.isPortraitLayout) return null
+        val fullT = fullHeightFraction.coerceIn(0f, 1f)
+        val weight = (planFraction.coerceIn(0f, 1f) * (1f - fullT)).coerceIn(0f, 1f)
+        if (weight <= 0.0005f) return null
+        val d = density.coerceAtLeast(0.01f)
+        val safeH = canvasHeight.coerceAtLeast(1f)
+        val contentWidth = (metrics.rightPanelRight - metrics.rightPanelLeft).coerceAtLeast(1f)
+        val infoH = infoHeightPx.coerceAtLeast(0f)
+        val minTop = maxOf(cutoutTop.coerceAtLeast(0f), PORTRAIT_NO_LYRIC_MIN_EDGE_DP * d)
+        val minBottom = maxOf(cutoutBottom.coerceAtLeast(0f), PORTRAIT_NO_LYRIC_MIN_EDGE_DP * d)
+        val available = (safeH - minTop - minBottom).coerceAtLeast(1f)
+        var gap = PORTRAIT_NO_LYRIC_COVER_TO_INFO_GAP_DP * d
+        var coverSide = contentWidth
+        if (coverSide + gap + infoH > available) {
+            gap = (available - coverSide - infoH).coerceIn(PORTRAIT_NO_LYRIC_COVER_TO_INFO_GAP_DP * d * 0.4f, gap)
+        }
+        if (coverSide + gap + infoH > available) {
+            coverSide = (available - gap - infoH).coerceAtLeast(contentWidth * 0.5f).coerceAtMost(contentWidth)
+        }
+        val stackH = coverSide + gap + infoH
+        var top = (safeH - stackH) / 2f
+        if (top < minTop) top = minTop
+        if (top + stackH > safeH - minBottom) top = (safeH - minBottom - stackH).coerceAtLeast(0f)
+        val targetCoverLeft = metrics.rightPanelLeft + (contentWidth - coverSide) / 2f
+        val targetCoverTop = top
+        val targetInfoTop = top + coverSide + gap
+        // 原布局中信息块在 rightPanel 内垂直居中。
+        val baseInfoTop = metrics.rightPanelTop +
+            ((metrics.rightPanelBottom - metrics.rightPanelTop) - infoH).coerceAtLeast(0f) / 2f
+        return PortraitNoLyricPlanALayout(
+            weight = weight,
+            coverLeft = StandbyAodPolicy.lerp(metrics.coverLeft, targetCoverLeft, weight),
+            coverTop = StandbyAodPolicy.lerp(metrics.coverTop, targetCoverTop, weight),
+            coverWidth = StandbyAodPolicy.lerp(metrics.coverWidth, coverSide, weight),
+            coverHeight = StandbyAodPolicy.lerp(metrics.coverSide, coverSide, weight),
+            infoTop = StandbyAodPolicy.lerp(baseInfoTop, targetInfoTop, weight),
+        )
+    }
+
     /** 短进度保持圆形端帽、满进度严格不越界（运行时与预览共用）。 */
     fun resolveProgressFillWidthPx(
         trackWidthPx: Float,

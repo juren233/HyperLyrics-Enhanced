@@ -554,6 +554,8 @@ internal class StandbyOverlay(
             if (!released && hasAppliedMinimalMode) applyMinimalOrientationMetrics(portrait)
         }
         contentRowView?.afterPanelsLayout = {
+            // 信息块高度在内容行测量后才确定，封面层据此重新对齐方案 A 的垂直居中。
+            if (!released) syncPortraitNoLyricPlanA()
             // 两个面板都已排好，才能在同一坐标系内取字形锚点。
             if (!released && hasAppliedMinimalMode && minimalTransitionProgress > 0f) {
                 minimalAnchorsDirty = true
@@ -1449,6 +1451,32 @@ internal class StandbyOverlay(
         )
     }
 
+    /**
+     * 竖屏无词方案 A：把有词↔无词过渡进度与信息块高度同步到封面层与内容行，
+     * 使静态封面与下方日期/时钟/曲目/进度条等宽对齐并整体垂直居中；动态封面保持顶部全出血。
+     */
+    private fun syncPortraitNoLyricPlanA() {
+        val fraction = if (hasAppliedMinimalMode || minimalModeActive) {
+            minimalTransitionProgress.coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        (contentRowView as? StandbyContentRow)?.setPortraitNoLyricFraction(fraction)
+        val infoH = (minimalContainer as? StandbyMinimalContainerLayout)
+            ?.takeIf { fraction > 0f }
+            ?.portraitContentHeightPx()
+            ?: 0f
+        if (infoH <= 0f && fraction > 0f && root.heroCoverLayer.isLaidOut) {
+            // 信息块尚未测量（组件暂时全部隐藏）时保留上一份高度，避免封面尺寸来回跳。
+            root.heroCoverLayer.setPortraitNoLyricPlanA(fraction, lastPortraitNoLyricInfoHeightPx)
+            return
+        }
+        if (infoH > 0f) lastPortraitNoLyricInfoHeightPx = infoH
+        root.heroCoverLayer.setPortraitNoLyricPlanA(fraction, infoH)
+    }
+
+    private var lastPortraitNoLyricInfoHeightPx: Float = 0f
+
     private fun syncMinimalOrientationMetrics() {
         val (containerW, containerH) = resolveContainerDimensions()
         val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
@@ -1498,33 +1526,50 @@ internal class StandbyOverlay(
         val hasClock = minimalClockTimeView?.visibility == View.VISIBLE
         val hasDate = minimalDateView?.visibility == View.VISIBLE
         val hasIcons = minimalNotificationIconsView?.visibility == View.VISIBLE
+        // 竖屏方案 A：日期行水平排列，通知图标位于日期右侧并与日期垂直居中。
+        minimalClockMetaColumn?.let { meta ->
+            val targetOrientation = if (isPortrait) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            if (meta.orientation != targetOrientation) meta.orientation = targetOrientation
+            val targetGravity = if (isPortrait) Gravity.CENTER_VERTICAL or Gravity.START else Gravity.END
+            if (meta.gravity != targetGravity) meta.gravity = targetGravity
+        }
         minimalNotificationIconsView?.let { icons ->
             val lp = icons.layoutParams as? LinearLayout.LayoutParams
             if (lp != null) {
-                val targetTop = if (hasDate) {
+                val gap = if (hasDate) {
                     (StandbyNoLyricPolicy.MINIMAL_DATE_TO_ICONS_GAP_DP * density).roundToInt()
                 } else {
                     0
                 }
-                if (lp.topMargin != targetTop) {
+                val targetTop = if (isPortrait) 0 else gap
+                val targetStart = if (isPortrait && hasDate) {
+                    (StandbyNoLyricPolicy.PORTRAIT_NO_LYRIC_DATE_TO_ICONS_GAP_DP * density).roundToInt()
+                } else {
+                    0
+                }
+                val targetGravity = if (isPortrait) Gravity.CENTER_VERTICAL else lp.gravity
+                if (lp.topMargin != targetTop || lp.marginStart != targetStart || lp.gravity != targetGravity) {
                     lp.topMargin = targetTop
+                    lp.marginStart = targetStart
+                    lp.gravity = targetGravity
                     icons.layoutParams = lp
                 }
             }
         }
         minimalClockMetaColumn?.let { meta ->
-            // 日期始终占第一行。图标为空时补足第二行原有高度，分别取整以免出现 1px 跳动。
-            val reserved = if (hasDate && !hasIcons) {
+            // 横屏：日期始终占第一行。图标为空时补足第二行原有高度，分别取整以免出现 1px 跳动。
+            // 竖屏方案 A：图标与日期同行，不再预留第二行高度。
+            val reserved = if (!isPortrait && hasDate && !hasIcons) {
                 (StandbyNoLyricPolicy.NOTIFICATION_ICON_SIZE_DP * density).roundToInt() +
                     (StandbyNoLyricPolicy.MINIMAL_DATE_TO_ICONS_GAP_DP * density).roundToInt()
             } else 0
-            val bottom = (m.metaBottomPaddingDp * density).roundToInt() + reserved
+            val bottom = if (isPortrait) 0 else (m.metaBottomPaddingDp * density).roundToInt() + reserved
             if (meta.paddingBottom != bottom) meta.setPadding(0, 0, 0, bottom)
             val metaVisible = hasDate || hasIcons
             meta.visibility = if (metaVisible) View.VISIBLE else View.GONE
             val lp = meta.layoutParams as? LinearLayout.LayoutParams
             if (lp != null) {
-                val targetStart = if (hasClock) {
+                val targetStart = if (hasClock && !isPortrait) {
                     (StandbyNoLyricPolicy.MINIMAL_CLOCK_TO_META_GAP_DP * density).roundToInt()
                 } else {
                     0
@@ -1844,6 +1889,7 @@ internal class StandbyOverlay(
     internal fun applyMinimalTransitionFrame(progress: Float) {
         val clamped = progress.coerceIn(0f, 1f)
         minimalTransitionProgress = clamped
+        syncPortraitNoLyricPlanA()
         val container = minimalContainer ?: return
         val frame = StandbyNoLyricPolicy.evaluateTransitionFrame(
             progress = clamped,
@@ -2815,10 +2861,37 @@ internal class StandbyOverlay(
         return w to h
     }
 
+    private fun applyPortraitNoLyricPlanAToMetrics(
+        metrics: StandbyLayoutMetrics,
+        canvasHeight: Float,
+    ): StandbyLayoutMetrics {
+        val fraction = (contentRowView as? StandbyContentRow)?.portraitNoLyricFractionForTest ?: 0f
+        val infoH = lastPortraitNoLyricInfoHeightPx
+        val insets = root.landscapeCutoutInsets
+        val plan = StandbyNoLyricPolicy.resolvePortraitNoLyricPlanA(
+            metrics = metrics,
+            canvasHeight = canvasHeight,
+            density = density,
+            fullHeightFraction = fullHeightCoverFraction,
+            planFraction = fraction,
+            infoHeightPx = infoH,
+            cutoutTop = insets.top.toFloat(),
+            cutoutBottom = insets.bottom.toFloat(),
+        ) ?: return metrics
+        return metrics.copy(
+            coverLeft = plan.coverLeft,
+            coverTop = plan.coverTop,
+            coverWidth = plan.coverWidth,
+            coverSide = plan.coverHeight,
+            coverCoreWidth = plan.coverWidth,
+            coverCoreHeight = plan.coverHeight,
+        )
+    }
+
     private fun resolveCoverMetrics(containerW: Int, containerH: Int): StandbyLayoutMetrics {
         val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
         val insets = root.landscapeCutoutInsets
-        return StandbyAodPolicy.resolveLayoutMetrics(
+        return applyPortraitNoLyricPlanAToMetrics(StandbyAodPolicy.resolveLayoutMetrics(
             canvasWidth = geometry.canvasWidth.toFloat(),
             canvasHeight = geometry.canvasHeight.toFloat(),
             cutoutLeft = insets.left.toFloat(),
@@ -2828,7 +2901,7 @@ internal class StandbyOverlay(
             coverAspectRatio = currentCoverAspectRatio,
             cutoutTop = insets.top.toFloat(),
             cutoutBottom = insets.bottom.toFloat(),
-        )
+        ), geometry.canvasHeight.toFloat())
     }
 
     private fun resolveCoverRectInCanvas(containerW: Int, containerH: Int): StandbyRect {
@@ -4057,7 +4130,7 @@ internal class StandbyOverlay(
             val (containerW, containerH) = resolveContainerDimensions()
             val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
             val insets = root.landscapeCutoutInsets
-            val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+            val metrics = applyPortraitNoLyricPlanAToMetrics(StandbyAodPolicy.resolveLayoutMetrics(
                 canvasWidth = geometry.canvasWidth.toFloat(),
                 canvasHeight = geometry.canvasHeight.toFloat(),
                 cutoutLeft = insets.left.toFloat(),
@@ -4067,7 +4140,7 @@ internal class StandbyOverlay(
                 coverAspectRatio = currentCoverAspectRatio,
                 cutoutTop = insets.top.toFloat(),
                 cutoutBottom = insets.bottom.toFloat(),
-            )
+            ), geometry.canvasHeight.toFloat())
             val elevationFraction = StandbyAodPolicy.resolveCoverElevationFraction(clamped, 1f)
             coverCard.elevation = StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP * density * elevationFraction
             val coreExpandFraction = StandbyAodPolicy.resolveCoverCoreExpandFraction(clamped, 1f)
@@ -5963,6 +6036,69 @@ internal class StandbyMorphFrame(context: Context) : FrameLayout(context) {
 
 internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
     private var cutoutInsets = StandbyLandscapeCutoutInsets(0, 0, 0, 0)
+    /** 竖屏无词方案 A 生效进度（有词↔无词过渡进度）与信息块高度。 */
+    private var portraitNoLyricFraction: Float = 0f
+    private var portraitNoLyricInfoHeightPx: Float = 0f
+
+    private var heroMeasureWidthSpec: Int = 0
+    private var heroMeasureHeightSpec: Int = 0
+
+    /**
+     * 信息块高度在同一轮布局的内容行测量后才确定；此时本轮 hero 已按旧高度排好，
+     * 且布局过程中的 requestLayout 会被吞掉，因此用上一轮的测量规格同步重排封面。
+     */
+    private fun relayoutForPortraitNoLyricPlanA() {
+        requestLayout()
+        if (heroMeasureWidthSpec == 0 || heroMeasureHeightSpec == 0 || width <= 0 || height <= 0) return
+        if (isInLayout) {
+            post {
+                if (width > 0 && height > 0 && heroMeasureWidthSpec != 0) {
+                    measure(heroMeasureWidthSpec, heroMeasureHeightSpec)
+                    layout(left, top, right, bottom)
+                }
+            }
+            return
+        }
+        measure(heroMeasureWidthSpec, heroMeasureHeightSpec)
+        layout(left, top, right, bottom)
+    }
+
+    fun setPortraitNoLyricPlanA(fraction: Float, infoHeightPx: Float) {
+        val f = fraction.coerceIn(0f, 1f)
+        if (abs(f - portraitNoLyricFraction) <= 0.0005f &&
+            abs(infoHeightPx - portraitNoLyricInfoHeightPx) <= 0.5f
+        ) {
+            return
+        }
+        portraitNoLyricFraction = f
+        portraitNoLyricInfoHeightPx = infoHeightPx
+        lastMetrics = null
+        relayoutForPortraitNoLyricPlanA()
+    }
+
+    private fun applyPortraitNoLyricPlanA(
+        metrics: StandbyLayoutMetrics,
+        height: Int,
+    ): StandbyLayoutMetrics {
+        val plan = StandbyNoLyricPolicy.resolvePortraitNoLyricPlanA(
+            metrics = metrics,
+            canvasHeight = height.toFloat(),
+            density = density,
+            fullHeightFraction = fullHeightFraction,
+            planFraction = portraitNoLyricFraction,
+            infoHeightPx = portraitNoLyricInfoHeightPx,
+            cutoutTop = cutoutInsets.top.toFloat(),
+            cutoutBottom = cutoutInsets.bottom.toFloat(),
+        ) ?: return metrics
+        return metrics.copy(
+            coverLeft = plan.coverLeft,
+            coverTop = plan.coverTop,
+            coverWidth = plan.coverWidth,
+            coverSide = plan.coverHeight,
+            coverCoreWidth = plan.coverWidth,
+            coverCoreHeight = plan.coverHeight,
+        )
+    }
     private var coverCard: View? = null
     private var density: Float = context.resources.displayMetrics.density
     private var fullHeightFraction: Float = 0f
@@ -6024,6 +6160,8 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        heroMeasureWidthSpec = widthMeasureSpec
+        heroMeasureHeightSpec = heightMeasureSpec
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
         val card = coverCard
@@ -6039,17 +6177,18 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
                 cutoutTop = cutoutInsets.top.toFloat(),
                 cutoutBottom = cutoutInsets.bottom.toFloat(),
             )
-            lastMetrics = metrics
+            lastMetrics = applyPortraitNoLyricPlanA(metrics, height)
+            val adjustedMetrics = lastMetrics!!
             (card as? StandbyCoverFadeFrameLayout)?.setCoreLayoutMetrics(
-                coreLeftOffsetPx = metrics.coverCoreLeftOffset,
-                coreWidthPx = metrics.coverCoreWidth,
-                leftBlurWidthPx = metrics.leftBlurWidth,
-                coreHeightPx = metrics.coverCoreHeight,
-                verticalFade = metrics.isPortraitLayout,
+                coreLeftOffsetPx = adjustedMetrics.coverCoreLeftOffset,
+                coreWidthPx = adjustedMetrics.coverCoreWidth,
+                leftBlurWidthPx = adjustedMetrics.leftBlurWidth,
+                coreHeightPx = adjustedMetrics.coverCoreHeight,
+                verticalFade = adjustedMetrics.isPortraitLayout,
                 requestRelayout = false,
             )
-            val coverWidthPx = metrics.coverWidth.roundToInt().coerceAtLeast(1)
-            val coverHeightPx = metrics.coverSide.roundToInt().coerceAtLeast(1)
+            val coverWidthPx = adjustedMetrics.coverWidth.roundToInt().coerceAtLeast(1)
+            val coverHeightPx = adjustedMetrics.coverSide.roundToInt().coerceAtLeast(1)
             card.measure(
                 MeasureSpec.makeMeasureSpec(coverWidthPx, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(coverHeightPx, MeasureSpec.EXACTLY),
@@ -6072,7 +6211,7 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
             coverAspectRatio = coverAspectRatio,
             cutoutTop = cutoutInsets.top.toFloat(),
             cutoutBottom = cutoutInsets.bottom.toFloat(),
-        ).also { lastMetrics = it }
+        ).let { applyPortraitNoLyricPlanA(it, height) }.also { lastMetrics = it }
         (card as? StandbyCoverFadeFrameLayout)?.setCoreLayoutMetrics(
             coreLeftOffsetPx = metrics.coverCoreLeftOffset,
             coreWidthPx = metrics.coverCoreWidth,
@@ -6132,6 +6271,10 @@ internal class StandbyHeroCoverLayer(context: Context) : FrameLayout(context) {
 
     fun setCoverAspectRatio(aspectRatio: Float) {
         heroCanvas.setCoverAspectRatio(aspectRatio)
+    }
+
+    fun setPortraitNoLyricPlanA(fraction: Float, infoHeightPx: Float) {
+        heroCanvas.setPortraitNoLyricPlanA(fraction, infoHeightPx)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -6889,9 +7032,32 @@ internal class StandbyMinimalClockRowLayout(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (isPortraitLayout) {
+            // 竖屏方案 A：日期（及其右侧通知图标）位于大时钟正上方，整体左对齐。
             metaPlacedBelow = false
             clockTopInkInsetPx = 0f
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+            val hasClock = clockTimeView.visibility != View.GONE
+            val hasMeta = metaColumn.visibility != View.GONE
+            var clockH = 0
+            if (hasClock) {
+                clockTimeView.measure(
+                    MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                )
+                clockH = clockTimeView.measuredHeight
+            }
+            var metaH = 0
+            if (hasMeta) {
+                metaColumn.measure(
+                    MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+                )
+                metaH = metaColumn.measuredHeight
+            }
+            val gap = if (hasClock && hasMeta) {
+                (StandbyNoLyricPolicy.PORTRAIT_NO_LYRIC_DATE_TO_CLOCK_GAP_DP * density).roundToInt()
+            } else 0
+            setMeasuredDimension(width, metaH + gap + clockH)
             return
         }
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
@@ -6951,7 +7117,23 @@ internal class StandbyMinimalClockRowLayout(
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         if (isPortraitLayout) {
-            super.onLayout(changed, l, t, r, b)
+            val hasClock = clockTimeView.visibility != View.GONE
+            val hasMeta = metaColumn.visibility != View.GONE
+            var y = 0
+            if (hasMeta) {
+                val mw = metaColumn.measuredWidth
+                val mh = metaColumn.measuredHeight
+                metaColumn.layout(0, 0, mw, mh)
+                y = mh
+                if (hasClock) {
+                    y += (StandbyNoLyricPolicy.PORTRAIT_NO_LYRIC_DATE_TO_CLOCK_GAP_DP * density).roundToInt()
+                }
+            }
+            if (hasClock) {
+                val cw = clockTimeView.measuredWidth
+                val ch = clockTimeView.measuredHeight
+                clockTimeView.layout(0, y, cw, y + ch)
+            }
             return
         }
         val width = (r - l).coerceAtLeast(1)
@@ -7024,6 +7206,8 @@ internal class StandbyMinimalContainerLayout(
     private var hasTrackRow: Boolean = true
     private var hasProgress: Boolean = false
     private var hasNextSong: Boolean = false
+    /** 竖屏方案 A：信息块内容顶端（contentRow 坐标），NaN 表示沿用原居中布局。 */
+    internal var portraitPlanInfoTopInRow: Float = Float.NaN
 
     init {
         orientation = VERTICAL
@@ -7147,9 +7331,37 @@ internal class StandbyMinimalContainerLayout(
         setMeasuredDimension(width, height)
     }
 
+    internal fun portraitContentHeightPx(): Float {
+        var total = 0f
+        if (clockRow.visibility != View.GONE) total += clockRow.measuredHeight
+        if (bottomGroup.visibility != View.GONE) {
+            total += bottomGroup.measuredHeight + ((bottomGroup.layoutParams as? LayoutParams)?.topMargin ?: 0)
+        }
+        return total
+    }
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         if (isPortraitLayout) {
-            super.onLayout(changed, l, t, r, b)
+            val infoTop = portraitPlanInfoTopInRow
+            if (infoTop.isNaN()) {
+                super.onLayout(changed, l, t, r, b)
+                return
+            }
+            // 方案 A：信息块顶端对齐到计算出的 infoTop（容器本身仍与 rightPanel 同界，保持进退场缩放锚点一致）。
+            val width = (r - l).coerceAtLeast(1)
+            var y = (infoTop - t).roundToInt()
+            if (clockRow.visibility != View.GONE) {
+                val h = clockRow.measuredHeight
+                clockRow.layout(0, y, width, y + h)
+                y += h
+            }
+            lastClockGroupBottomPx = y.toFloat()
+            if (bottomGroup.visibility != View.GONE) {
+                y += (bottomGroup.layoutParams as? LayoutParams)?.topMargin ?: 0
+                val h = bottomGroup.measuredHeight
+                bottomGroup.layout(0, y, width, y + h)
+                lastBottomGroupTopPx = y.toFloat()
+            }
             return
         }
         val width = (r - l).coerceAtLeast(1)
@@ -7190,6 +7402,33 @@ internal class StandbyContentRow(
     private var fullHeightFraction: Float = 0f
     private var coverAspectRatio: Float = 1f
     private var lastMetrics: StandbyLayoutMetrics? = null
+    private var portraitNoLyricFraction: Float = 0f
+
+    fun setPortraitNoLyricFraction(fraction: Float) {
+        val f = fraction.coerceIn(0f, 1f)
+        if (abs(f - portraitNoLyricFraction) <= 0.0005f) return
+        portraitNoLyricFraction = f
+        requestLayout()
+    }
+
+    internal val portraitNoLyricFractionForTest: Float get() = portraitNoLyricFraction
+
+    private fun resolvePortraitNoLyricInfoTop(metrics: StandbyLayoutMetrics, height: Int): Float {
+        val mc = minimalContainer as? StandbyMinimalContainerLayout ?: return Float.NaN
+        val plan = StandbyNoLyricPolicy.resolvePortraitNoLyricPlanA(
+            metrics = metrics,
+            canvasHeight = height.toFloat(),
+            density = density,
+            fullHeightFraction = fullHeightFraction,
+            planFraction = portraitNoLyricFraction,
+            infoHeightPx = mc.portraitContentHeightPx(),
+            cutoutTop = cutoutInsets.top.toFloat(),
+            cutoutBottom = cutoutInsets.bottom.toFloat(),
+        )
+        val infoTop = plan?.infoTop ?: Float.NaN
+        mc.portraitPlanInfoTopInRow = infoTop
+        return infoTop
+    }
 
     init {
         clipChildren = false
@@ -7273,6 +7512,7 @@ internal class StandbyContentRow(
                 MeasureSpec.makeMeasureSpec(rightRight - rightLeft, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(rightBottom - rightTop, MeasureSpec.EXACTLY),
             )
+            resolvePortraitNoLyricInfoTop(metrics, height)
         }
         setMeasuredDimension(width, height)
     }
@@ -7318,6 +7558,7 @@ internal class StandbyContentRow(
                     MeasureSpec.makeMeasureSpec(panelH, MeasureSpec.EXACTLY),
                 )
             }
+            resolvePortraitNoLyricInfoTop(metrics, height)
         }
         rightPanel.layout(rightLeft, rightTop, rightRight, rightBottom)
         minimalContainer?.layout(rightLeft, rightTop, rightRight, rightBottom)

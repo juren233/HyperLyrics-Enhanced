@@ -397,7 +397,9 @@ class StandbyProposalBRuntimeRenderTest {
             portOverlay.minimalClockTimeView!!.textSize,
             1.0f,
         )
-        assertEquals(portOverlay.minimalDateView!!.left, portOverlay.minimalNotificationIconsView!!.left)
+        // 竖屏方案 A：通知图标位于日期右侧同一行
+        assertTrue(portOverlay.minimalNotificationIconsView!!.left >= portOverlay.minimalDateView!!.right)
+        assertTrue(portOverlay.minimalDateView!!.bottom <= portOverlay.minimalClockTimeView!!.top)
         captureView(portOverlay.root, portW, portH, File(outDir, "runtime_B_portrait_full.png"))
         portOverlay.release()
     }
@@ -492,8 +494,14 @@ class StandbyProposalBRuntimeRenderTest {
                 assertTrue("$tag invisible text anchor $i", start.isFinite())
                 assertEquals("$tag text anchor $i jumped after first frame", start, anchors[i], 1f)
             }
-            val expCoverW = expected.coverWidth.roundToInt().coerceAtLeast(1)
-            val expCoverH = expected.coverSide.roundToInt().coerceAtLeast(1)
+            // 竖屏无词方案 A：静态封面与下方信息块（rightPanel 左右边）等宽
+            val planAPortrait = expected.isPortraitLayout
+            val expCoverW = if (planAPortrait) {
+                (expected.rightPanelRight.roundToInt() - expected.rightPanelLeft.roundToInt()).coerceAtLeast(1)
+            } else {
+                expected.coverWidth.roundToInt().coerceAtLeast(1)
+            }
+            val expCoverH = if (planAPortrait) expCoverW else expected.coverSide.roundToInt().coerceAtLeast(1)
             val expPanelW = (expected.rightPanelRight.roundToInt() - expected.rightPanelLeft.roundToInt()).coerceAtLeast(1)
             val expPanelH = (expected.rightPanelBottom.roundToInt() - expected.rightPanelTop.roundToInt()).coerceAtLeast(1)
 
@@ -566,7 +574,13 @@ class StandbyProposalBRuntimeRenderTest {
             val date = requireNotNull(overlay.minimalDateView)
             val reference = overlay.snapshotMinimalTransitionForTest()
             assertTrue(reference.dateVisibleBaseline.isFinite())
-            assertTrue(icons.hasAnyIcons && date.bottom <= icons.top)
+            val portraitRow = height > width
+            if (portraitRow) {
+                // 竖屏方案 A：图标在日期右侧
+                assertTrue(icons.hasAnyIcons && icons.left >= date.right && icons.top < date.bottom && date.top < icons.bottom)
+            } else {
+                assertTrue(icons.hasAnyIcons && date.bottom <= icons.top)
+            }
             for (snapshot in listOf(StandbyNotificationHooker.LiveNotificationIconsSnapshot.EMPTY, mockNotificationSnapshot())) {
                 icons.snapshotProviderForTest = { snapshot }
                 icons.refreshIcons()
