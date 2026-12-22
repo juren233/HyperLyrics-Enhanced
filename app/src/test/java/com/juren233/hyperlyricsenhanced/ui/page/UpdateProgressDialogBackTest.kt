@@ -51,6 +51,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -189,6 +190,23 @@ class UpdateProgressDialogBackTest {
         assertEquals(1, count("检查更新"))
         compose.onNodeWithText("取消更新").assertIsEnabled()
         compose.onNodeWithText("后台更新").assertIsEnabled()
+        val cancel = compose.onNodeWithText("取消更新").fetchSemanticsNode().boundsInRoot
+        val background = compose.onNodeWithText("后台更新").fetchSemanticsNode().boundsInRoot
+        assertTrue(cancel.right < background.left)
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
+    fun `English update buttons stack with the primary action above cancel`() {
+        setContent {
+            ModuleUpdateRunDialog(true, "Check for updates", downloading(), true, {}, {})
+        }
+        settle()
+        val background = compose.onNodeWithText("Update in background").fetchSemanticsNode().boundsInRoot
+        val cancel = compose.onNodeWithText("Cancel update").fetchSemanticsNode().boundsInRoot
+        assertTrue(background.bottom < cancel.top)
+        assertEquals(background.left, cancel.left, 0.5f)
+        assertEquals(background.right, cancel.right, 0.5f)
     }
 
     @Test

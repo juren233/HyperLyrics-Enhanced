@@ -453,20 +453,31 @@ internal fun ModuleUpdateRunDialog(
         Column {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), progress = ModuleUpdateProgressText.fraction(progress))
             Spacer(modifier = Modifier.height(16.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            val cancelButton: @Composable (Modifier) -> Unit = { modifier ->
                 TextButton(
                     text = stringResource(R.string.module_update_cancel_update),
                     enabled = cancellable,
-                    modifier = Modifier.weight(1f),
+                    modifier = modifier,
                     onClick = onCancel,
                 )
-                Spacer(modifier = Modifier.width(20.dp))
+            }
+            val backgroundButton: @Composable (Modifier) -> Unit = { modifier ->
                 TextButton(
                     text = stringResource(R.string.module_update_run_in_background),
                     colors = ButtonDefaults.textButtonColorsPrimary(),
-                    modifier = Modifier.weight(1f),
+                    modifier = modifier,
                     onClick = onBackground,
                 )
+            }
+            if (resources.configuration.locales[0].language == "en") {
+                backgroundButton(Modifier.fillMaxWidth())
+                Spacer(modifier = Modifier.height(12.dp))
+                cancelButton(Modifier.fillMaxWidth())
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    cancelButton(Modifier.weight(1f))
+                    backgroundButton(Modifier.weight(1f))
+                }
             }
         }
     }
