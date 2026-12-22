@@ -41,6 +41,7 @@ internal class ModuleUpdateManualCheck(
 
     sealed interface Result {
         data object UpToDate : Result
+        data object Installed : Result
 
         /** 没开自动更新，正式版有新版本。 */
         data class Available(val versionName: String) : Result
@@ -87,6 +88,7 @@ internal class ModuleUpdateManualCheck(
             ModuleUpdater.Outcome.Disabled -> runStableCheck()
             ModuleUpdater.Outcome.NoRoot -> Result.NoRoot
             ModuleUpdater.Outcome.UpToDate -> Result.UpToDate
+            ModuleUpdater.Outcome.Installed -> Result.Installed
             is ModuleUpdater.Outcome.Failed -> Result.Failed(outcome.reason)
             is ModuleUpdater.Outcome.InstallFailed -> Result.InstallFailed(outcome.versionName)
             // 只有切换通道会返回降级，点版本号走的自动更新不会。

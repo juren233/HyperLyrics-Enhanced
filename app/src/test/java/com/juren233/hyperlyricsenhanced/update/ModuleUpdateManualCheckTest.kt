@@ -27,6 +27,13 @@ class ModuleUpdateManualCheckTest {
     private var updateCalls = 0
     private var stableCalls = 0
 
+    @Test
+    fun `successful install can return before process replacement`() = runTest {
+        val check = check(ModuleUpdateChannel.CANARY, update = { ModuleUpdater.Outcome.Installed })
+        assertTrue(check.start(this))
+        assertEquals(Result.Installed, finished(check))
+    }
+
     private fun check(
         channel: ModuleUpdateChannel,
         update: suspend ((ModuleUpdateProgress) -> Unit) -> ModuleUpdater.Outcome = { ModuleUpdater.Outcome.UpToDate },

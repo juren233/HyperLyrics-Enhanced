@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -112,9 +113,15 @@ private inline fun <reified T : Route> NavEntryBuilder.appEntry(
 }
 
 @Composable
-fun AppNavigation(startRoute: Route) {
-    val backStack = rememberNavBackStack<Route>(startRoute)
+fun AppNavigation(
+    startRoute: Route,
+    persistedRoutes: String? = null,
+    onNavigatorReady: (Navigator) -> Unit = {},
+) {
+    val initial = remember(startRoute, persistedRoutes) { PersistentRoutes.restore(persistedRoutes, startRoute) }
+    val backStack = rememberNavBackStack<Route>(*initial.toTypedArray())
     val navigator = remember { Navigator(backStack) }
+    SideEffect { onNavigatorReady(navigator) }
     val isWideScreen = rememberIsWideScreen()
     // 平行窗口 UI 开关（设置页可控）：与宽屏条件共同决定是否启用双栏场景
     val context = LocalContext.current

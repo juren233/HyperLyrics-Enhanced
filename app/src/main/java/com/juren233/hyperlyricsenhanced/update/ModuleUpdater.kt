@@ -27,6 +27,7 @@ object ModuleUpdater {
         data object Disabled : Outcome
         data object NoRoot : Outcome
         data object UpToDate : Outcome
+        data object Installed : Outcome
         data class Failed(val reason: String) : Outcome
 
         /** 安装命令返回了失败；成功时本进程通常已被系统结束，走不到这里。 */
@@ -161,10 +162,14 @@ object ModuleUpdater {
                     is PreparedUpdate.Ready -> {
                         ModuleUpdateLog.info("开始安装 ${manifest.versionName}，usedPatch=${prepared.usedPatch}")
                         prefs.pendingVersionCode = manifest.versionCode
-                        val installed = installer(prepared.apk)
-                        // 走到这里说明本进程没被替换：安装失败。
-                        prefs.pendingVersionCode = 0L
-                        if (installed) Outcome.Failed("安装后模块未重启") else Outcome.InstallFailed(manifest.versionName)
+                        // pm 可能先于进程结束返回。成功标记留给 MY_PACKAGE_REPLACED 消费。
+                        var installed = false
+                        try {
+                            installed = installer(prepared.apk)
+                            if (installed) Outcome.Installed else Outcome.InstallFailed(manifest.versionName)
+                        } finally {
+                            if (!installed) prefs.pendingVersionCode = 0L
+                        }
                     }
                 }
             } catch (e: CancellationException) {

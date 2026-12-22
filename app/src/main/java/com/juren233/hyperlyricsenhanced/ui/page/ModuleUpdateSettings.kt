@@ -149,7 +149,6 @@ internal fun ModuleUpdateSettingsCard(
 
     fun startSwitch(variant: ModuleBuildVariant) {
         scope.launch {
-            // 安装成功时系统会结束本进程，能走到这里就是没装上。
             showSwitchResult(runSwitch(ModuleUpdater.Request.SwitchVariant(variant)))
         }
     }
@@ -321,9 +320,10 @@ internal fun ModuleUpdateSettingsCard(
     )
 }
 
-/** 立即切换没装上时提示什么；为空表示不另外提示（降级由调用方弹窗说明）。 */
+/** 立即切换后提示什么；为空表示不另外提示（降级由调用方弹窗说明）。 */
 internal fun moduleSwitchResultMessage(resources: Resources, outcome: ModuleUpdater.Outcome): String? = when (outcome) {
     ModuleUpdater.Outcome.NoRoot -> resources.getString(R.string.module_update_no_root_title)
+    ModuleUpdater.Outcome.Installed -> resources.getString(R.string.module_update_notification_title)
     ModuleUpdater.Outcome.UpToDate -> resources.getString(R.string.module_update_switch_unavailable)
     is ModuleUpdater.Outcome.Failed -> resources.getString(R.string.module_update_switch_failed, outcome.reason)
     is ModuleUpdater.Outcome.InstallFailed -> resources.getString(R.string.module_update_install_failed)
@@ -332,7 +332,7 @@ internal fun moduleSwitchResultMessage(resources: Resources, outcome: ModuleUpda
     ModuleUpdater.Outcome.Cancelled, ModuleUpdater.Outcome.Busy -> null
 }
 
-/** 跑一次切换；出了意外错误也当失败返回，进度弹窗随之关掉。安装成功时系统会结束本进程，能返回就是没装上。 */
+/** 跑一次切换；出了意外错误也当失败返回，进度弹窗随之关掉。 */
 internal suspend fun runModuleSwitch(
     update: suspend (ModuleUpdater.Request) -> ModuleUpdater.Outcome,
     request: ModuleUpdater.Request,
@@ -487,6 +487,7 @@ internal fun ModuleUpdateManualCheckDialogs(check: ModuleUpdateManualCheck, snac
         val message = when (result) {
             null -> return@LaunchedEffect
             is ModuleUpdateManualCheck.Result.Available, ModuleUpdateManualCheck.Result.Cancelled -> null
+            ModuleUpdateManualCheck.Result.Installed -> resources.getString(R.string.module_update_notification_title)
             ModuleUpdateManualCheck.Result.UpToDate -> resources.getString(R.string.module_update_up_to_date)
             ModuleUpdateManualCheck.Result.NoRoot -> resources.getString(R.string.module_update_no_root_title)
             is ModuleUpdateManualCheck.Result.Failed -> resources.getString(R.string.module_update_check_failed, result.reason)

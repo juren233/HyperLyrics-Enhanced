@@ -56,7 +56,6 @@ class DebugPackageSwitch internal constructor(
         prefs.debugPreferred = true
         val request = ModuleUpdater.switchRequest(ModuleBuildVariant.DEBUG, prefs.channel)
         scope.launch {
-            // 安装成功时系统会结束本进程，能返回就是没装上。
             val outcome = runModuleSwitch({ run(context, it) }, request)
             if (outcome is ModuleUpdater.Outcome.Downgrade) {
                 showDowngrade = true

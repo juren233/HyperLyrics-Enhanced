@@ -60,6 +60,7 @@
 
         <activity
             android:name=".ui.MainActivity"
+            android:persistableMode="persistAcrossReboots"
             android:configChanges="locale|layoutDirection"
             android:exported="true">
             <!-- LSPosed 优先解析模块设置入口；INFO 兼容普通包启动查询，均不依赖桌面别名。 -->

@@ -5,6 +5,8 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,6 +20,8 @@ import com.juren233.hyperlyricsenhanced.update.ModuleUpdateScheduler
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateSession
 import com.juren233.hyperlyricsenhanced.ui.page.ModuleUpdateSessionDialog
 import com.juren233.hyperlyricsenhanced.ui.navigation.AppNavigation
+import com.juren233.hyperlyricsenhanced.ui.navigation.Navigator
+import com.juren233.hyperlyricsenhanced.ui.navigation.PersistentRoutes
 import com.juren233.hyperlyricsenhanced.ui.navigation.Route
 import com.juren233.hyperlyricsenhanced.ui.page.main.OneTapRefreshRequest
 import com.juren233.hyperlyricsenhanced.ui.utils.AppUtils
@@ -35,6 +39,22 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val updateCheckScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var updateCheckJob: Job? = null
+
+    private var navigator: Navigator? = null
+    private var persistedRoutes: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?, persistentState: PersistableBundle?) {
+        // 普通重建优先用 Compose 的 savedInstanceState。
+        if (savedInstanceState == null) persistedRoutes = persistentState?.getString("routes")
+        super.onCreate(savedInstanceState, persistentState)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle, outPersistentState: PersistableBundle) {
+        super.onSaveInstanceState(outState, outPersistentState)
+        if (Build.VERSION.SDK_INT >= 37) {
+            navigator?.backStack?.let(PersistentRoutes::encode)?.let { outPersistentState.putString("routes", it) }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,9 +90,9 @@ class MainActivity : ComponentActivity() {
         ModuleUpdateScheduler.refresh(this)
 
         // 从插件更新通知进入：首页据此打开一键刷新面板（重建时不重复处理）。
-        if (savedInstanceState == null) OneTapRefreshRequest.handle(intent)
+        if (savedInstanceState == null && persistedRoutes == null) OneTapRefreshRequest.handle(intent)
         // 从模块更新的进度通知进入：重新显示进度弹窗；没有更新在跑就收起上次留下的进度通知。
-        if (savedInstanceState == null) ModuleUpdateSession.handleIntent(intent)
+        if (savedInstanceState == null && persistedRoutes == null) ModuleUpdateSession.handleIntent(intent)
         ModuleUpdateProgressNotifier.clearStale(this)
 
         enableEdgeToEdge()
@@ -81,7 +101,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             LocaleUtils.ProvideAppLocale {
                 ThemeUtils.MiuixThemeWrapper {
-                    AppNavigation(startRoute = if (setupCompleted) Route.Main else Route.Setup)
+                    AppNavigation(
+                        startRoute = if (setupCompleted) Route.Main else Route.Setup,
+                        persistedRoutes = persistedRoutes,
+                        onNavigatorReady = { navigator = it },
+                    )
                     // 模块更新进度弹窗放在最外层：关于页、设置页、定时检查共用，换页也不会丢。
                     ModuleUpdateSessionDialog()
                 }
