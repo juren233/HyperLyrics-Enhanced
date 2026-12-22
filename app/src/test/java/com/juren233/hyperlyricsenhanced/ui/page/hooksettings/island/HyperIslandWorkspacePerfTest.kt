@@ -60,6 +60,7 @@ import java.time.Duration
 @Stable
 private class RecompositionProbe {
     var count: Int = 0
+    var coverColorApplied = false
     var lastText: String? = null
     var bounds: Rect = Rect.Zero
 }
@@ -67,8 +68,11 @@ private class RecompositionProbe {
 @Composable
 private fun NonLyricTrackProbeCard(probe: RecompositionProbe) {
     val track = LocalIslandLiveTrackInfo.current
-    probe.lastText = track?.title
-    SideEffect { probe.count++ }
+    SideEffect {
+        probe.lastText = track?.title
+        probe.coverColorApplied = track?.coverColor != null
+        probe.count++
+    }
 }
 
 @Composable
@@ -94,8 +98,11 @@ private fun NonLyricSchematicsProbeCard(
     trackProbe: RecompositionProbe,
     pureProbe: RecompositionProbe,
 ) {
-    LocalIslandLiveTrackInfo.current
-    SideEffect { trackProbe.count++ }
+    val track = LocalIslandLiveTrackInfo.current
+    SideEffect {
+        trackProbe.coverColorApplied = track?.coverColor != null
+        trackProbe.count++
+    }
     Column {
         CoverStyleGlyph(RootConstants.ISLAND_ALBUM_COVER_STYLE_DEFAULT)
         GlowColorSwatchDot(RootConstants.ISLAND_PROGRESS_COLOR_MODE_COVER)
@@ -235,19 +242,15 @@ class HyperIslandWorkspacePerfTest {
         assertTrue(measureCount > firstMeasures)
     }
 
-    private fun awaitCoverColorsReady(cover: Bitmap, coverKey: String, timeoutMs: Long = 2_000L) {
+    // 后台缓存写入早于 produceState 回到主线程。以歌曲卡实际提交取色结果为计数起点。
+    private fun awaitCoverColorApplied(probe: RecompositionProbe, timeoutMs: Long = 2_000L) {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-        while (IslandLiveCoverColors.cached(cover, coverKey) == null && System.nanoTime() < deadline) {
+        while (!probe.coverColorApplied && System.nanoTime() < deadline) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
             compose.waitForIdle()
-            Thread.sleep(10)
+            if (!probe.coverColorApplied) Thread.sleep(10)
         }
-        assertNotNull("等待封面取色完成超时: key=$coverKey", IslandLiveCoverColors.cached(cover, coverKey))
-        // 推进主线程队列与 Compose 帧，确保异步取色写回触发的重组已完全落定。
-        repeat(2) {
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
-            compose.waitForIdle()
-        }
+        assertTrue("等待歌曲卡应用封面颜色超时", probe.coverColorApplied)
     }
 
     @Test
@@ -282,7 +285,7 @@ class HyperIslandWorkspacePerfTest {
                 }
             }
         }
-        awaitCoverColorsReady(cover, "k-1")
+        awaitCoverColorApplied(trackProbe)
         val initialHost = hostProbe.count
         val initialTrack = trackProbe.count
         val initialLyric = lyricProbe.count
@@ -339,7 +342,8 @@ class HyperIslandWorkspacePerfTest {
                 }
             }
         }
-        awaitCoverColorsReady(cover, "k-real")
+        awaitCoverColorApplied(trackProbe)
+        assertNotNull(IslandLiveCoverColors.cached(cover, "k-real"))
         val baseTrackCompositions = trackProbe.count
         val baseFullNextSongCompositions = fullNextSongProbe.count
         val baseLyricCompositions = lyricProbe.count

@@ -1,6 +1,7 @@
 /* Copyright 2026 juren233 */
 package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
@@ -32,6 +33,8 @@ internal fun portraitCoverFit(
 }
 
 /** 镜像补齐原图之外的区域，沿用外层的底部模糊和渐隐。 */
+// 由 SystemUI 的宿主 Context 直接创建，不能假定存在 AppCompat 主题。
+@SuppressLint("AppCompatCustomView")
 internal class StandbyStaticCoverView(context: Context) : ImageView(context) {
     private val mirrorPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val transform = Matrix()
