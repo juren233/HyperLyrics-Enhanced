@@ -1383,7 +1383,7 @@ internal class StandbyOverlay(
                         if (matchedY != null) {
                             newOldVisuals[newItem] = matchedY
                         }
-                        if (!hadOldInterlude && prepared.isInterlude) {
+                        if (style.standbyInterludeDots && !hadOldInterlude && prepared.isInterlude) {
                             newItem.setVisualAlpha(StandbyAodPolicy.INSERT_START_ALPHA)
                             newItem.scaleX = StandbyAodPolicy.INSERT_START_SCALE
                             newItem.scaleY = StandbyAodPolicy.INSERT_START_SCALE
@@ -1425,7 +1425,7 @@ internal class StandbyOverlay(
                     mainTypeface = mainTypeface,
                     secondaryTypeface = secondaryTypeface,
                 )
-                if (wasPreviousSongShown &&
+                if (wasPreviousSongShown && style.standbyInterludeDots &&
                     effectiveActiveIndex in updateLines.indices &&
                     updateLines[effectiveActiveIndex].isInterlude
                 ) {
@@ -4991,14 +4991,15 @@ internal class StandbyOverlay(
         val inserted = ArrayList<View>(diff.insertedNew.size)
         diff.insertedNew.forEach { newIndex ->
             val prepared = preparedLines[newIndex]
-            val item = createItemView(factory, prepared).apply {
-                alpha = StandbyAodPolicy.INSERT_START_ALPHA
-                scaleX = StandbyAodPolicy.INSERT_START_SCALE
-                scaleY = StandbyAodPolicy.INSERT_START_SCALE
+            val item = createItemView(factory, prepared)
+            if (!prepared.isInterlude || style.standbyInterludeDots) {
+                item.alpha = StandbyAodPolicy.INSERT_START_ALPHA
+                item.scaleX = StandbyAodPolicy.INSERT_START_SCALE
+                item.scaleY = StandbyAodPolicy.INSERT_START_SCALE
+                inserted += item
             }
             newItems[newIndex] = item
             lyricsColumn.addView(item, newIndex, layoutParamsFor(newIndex, factory))
-            inserted += item
             if (prepared.isInterlude) {
                 logInterludeDiag { "incrementalInsert mode=incremental newIndex=$newIndex activeIndex=$appliedCurrentIndex" }
             }
@@ -5161,12 +5162,14 @@ internal class StandbyOverlay(
             }
         }
         val standbyStyle = style.copy(
-            wordSyncEffect = style.standbyWordSyncEffect &&
-                (style.standbyInterludeDots || AodWordProgress.interludeRange() == null),
+            wordSyncEffect = style.standbyWordSyncEffect,
             interludeDots = style.standbyInterludeDots,
         )
         itemViews.forEachIndexed { index, itemView ->
-            if (index != activeIndex) {
+            // 关闭动效时和歌词卡片一样绘制原文「•••」，不绑定逐字进度或间奏动画。
+            val staticDots = itemView.isInterludeRow && !style.standbyInterludeDots
+            itemView.main.interludePlaceholderMode = itemView.isInterludeRow && style.standbyInterludeDots
+            if (index != activeIndex || staticDots) {
                 itemView.unbindWordSync()
                 return@forEachIndexed
             }
@@ -7741,7 +7744,6 @@ private class StandbyLyricItemView(
         val content = prepared.content
         isInterludeRow = prepared.isInterlude
         isNextSongPreviewRow = prepared.isNextSongPreview
-        main.interludePlaceholderMode = prepared.isInterlude
         scaleAnchorAlignment = if (prepared.isNextSongPreview) content.nextAlignment else content.mainAlignment
         updateScalePivot()
         setOptionalRow(main, content.main, content.mainAlignment, mainSizeSp, mainTypeface, 0xFFFFFFFF.toInt())
@@ -8736,11 +8738,6 @@ internal fun NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
             val isTitle = metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true
             val isInterlude = metadata?.getBoolean(LyricMetadataKeys.INSTRUMENTAL) == true ||
                 LyriconDataBridge.isInterludeIndicatorText(line.text)
-            if (isInterlude && !style.standbyInterludeDots) {
-                // 间奏期间保持上一句的位置，前奏则等待首句。
-                if (index == timeline.currentIndex) mappedCurrentIndex = result.lastIndex
-                return@forEachIndexed
-            }
             val isOverlapping = metadata?.getBoolean(LyricMetadataKeys.OVERLAPPING_LYRICS_GROUP) == true
             val mainText = line.text?.trim().orEmpty()
             val mainAlignedRight = line.isAlignedRight

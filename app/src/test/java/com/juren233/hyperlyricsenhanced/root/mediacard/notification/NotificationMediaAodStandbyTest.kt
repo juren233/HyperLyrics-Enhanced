@@ -343,6 +343,50 @@ class NotificationMediaAodStandbyTest {
     }
 
     @Test
+    fun `disabled interlude animation keeps three static bullets during intro and mid-song gaps`() {
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "static-dots",
+                name = "Static dots",
+                artist = "Composer",
+                lyrics = listOf(
+                    RichLyricLine(begin = 0, end = 10_000, text = ""),
+                    RichLyricLine(begin = 10_000, end = 14_000, text = "First"),
+                    RichLyricLine(begin = 26_000, end = 30_000, text = "Second"),
+                ),
+            )
+        )
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            for ((position, expectedIndex) in listOf(3_000L to 0, 18_000L to 1)) {
+                LyriconDataBridge.updatePosition(position)
+                for (animated in listOf(true, false, true)) {
+                    val style = standbyStyle().copy(standbyInterludeDots = animated, standbyWordSyncEffect = true)
+                    val (lines, index) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                        timeline = LyriconDataBridge.timelineSnapshot(),
+                        style = style,
+                        playerPackageName = "com.example.music",
+                        context = activity,
+                        prefsOverride = prefs,
+                    )
+                    assertEquals(expectedIndex, index)
+                    assertTrue(lines[index].isInterlude)
+                    bindManual(standby, lines, index, style)
+                    val row = standby.lyricsColumn.getChildAt(index) as LinearLayout
+                    val main = row.getChildAt(0) as AodWordSyncTextView
+                    assertEquals("•••", main.text.toString())
+                    assertEquals(View.VISIBLE, main.visibility)
+                    assertEquals(animated, main.interludePlaceholderMode)
+                    assertEquals(animated, main.isInterludeIndicator)
+                    if (!animated) assertFalse(main.hasWordSync)
+                }
+            }
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
     fun `standby respects pure music placeholder hide toggle and interlude dots`() {
         LyriconDataBridge.updateSong(
             Song(
