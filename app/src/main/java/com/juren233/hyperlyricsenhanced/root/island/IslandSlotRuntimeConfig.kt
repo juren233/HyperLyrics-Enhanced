@@ -158,6 +158,9 @@ internal data class IslandSlotRuntimeConfig(
     val isFullIslandMode: Boolean
         get() = activeMode == RootConstants.HOOK_LYRIC_MODE_FULL_ISLAND
 
+    val shouldSplitSeparatedLyrics: Boolean
+        get() = isSeparatedMode && shouldInjectLeft && shouldInjectRight
+
     val isSeparatedMode: Boolean
         get() = activeMode == RootConstants.HOOK_LYRIC_MODE_SEPARATED
 

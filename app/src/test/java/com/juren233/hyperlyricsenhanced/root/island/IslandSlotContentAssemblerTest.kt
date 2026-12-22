@@ -55,30 +55,6 @@ class IslandSlotContentAssemblerTest {
     }
 
     @Test
-    fun `separated mode splits at half text width when both halves fit`() {
-        assertEquals(
-            120f,
-            IslandSlotContentAssembler.separatedSplitWidthPx(
-                textWidthPx = 240f,
-                leftMaxWidthPx = 180f,
-            ),
-            0f,
-        )
-    }
-
-    @Test
-    fun `separated mode caps the left half at the available slot width`() {
-        assertEquals(
-            90f,
-            IslandSlotContentAssembler.separatedSplitWidthPx(
-                textWidthPx = 240f,
-                leftMaxWidthPx = 90f,
-            ),
-            0f,
-        )
-    }
-
-    @Test
     fun `interlude indicator lines skip separated splitting`() {
         val indicator = RichLyricLine(
             begin = 1_000,

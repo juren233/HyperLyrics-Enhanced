@@ -3,7 +3,6 @@ package com.juren233.hyperlyricsenhanced.common.lyric
 
 import java.text.BreakIterator
 import java.util.Locale
-import kotlin.math.abs
 
 /**
  * 第二行歌词的最小分割单元：拉丁文本按词，其他文本按 Unicode 字素。
@@ -42,23 +41,15 @@ internal object SecondaryLyricTextUnits {
     fun adjustSplitIndex(
         text: String,
         originalIndex: Int,
-        prefixFits: (Int) -> Boolean,
+        imbalance: (Int) -> Float,
     ): Int {
-        val index = originalIndex.coerceIn(0, text.length)
-        if (index <= 0 || index >= text.length) return index
-
         val units = ranges(text)
-        if (units.any { it.last + 1 == index }) return index
-        val containing = units.firstOrNull { index > it.first && index <= it.last } ?: return index
-        val back = containing.first
-        val forward = containing.last + 1
-        if (back <= 0 && forward >= text.length) return 0
-        if (back <= 0) return forward
-        if (forward >= text.length || !prefixFits(forward)) return back
-
-        val forwardDiff = abs(forward - (text.length - forward))
-        val backDiff = abs(back - (text.length - back))
-        return if (backDiff < forwardDiff) back else forward
+        if (units.size < 2) return 0
+        val back = units.lastOrNull { it.last < originalIndex }?.let { it.last + 1 } ?: 0
+        val forward = units.firstOrNull { it.last >= originalIndex }?.let { it.last + 1 } ?: text.length
+        if (back == 0) return forward
+        if (forward >= text.length) return back
+        return if (imbalance(forward) < imbalance(back)) forward else back
     }
 
     /** 将空格和标点并入相邻的拉丁词，避免它们单独占用滚动节拍。 */

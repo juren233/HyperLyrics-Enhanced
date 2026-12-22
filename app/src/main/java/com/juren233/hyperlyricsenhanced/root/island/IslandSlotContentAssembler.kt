@@ -503,7 +503,7 @@ internal object IslandSlotContentAssembler {
         val previewContentInHost = hasNextSongPreviewContentInHost(view)
         if (!IslandSeparatedLyricTransition.isApplying(view)) {
             val previewEnabled = isNextLinePreviewEnabled(config)
-            if (config.isSeparatedMode && mode == 7 && !suppressAnimation && !previewContentInHost &&
+            if (config.shouldSplitSeparatedLyrics && mode == 7 && !suppressAnimation && !previewContentInHost &&
                 (config.lyricAnimationEnabled || previewEnabled)
             ) {
                 applyPlaybackActive(view, playbackActive)
@@ -941,7 +941,7 @@ internal object IslandSlotContentAssembler {
         sourceLineForGapPolicy: IRichLyricLine?,
     ): IRichLyricLine? {
         val rawLine = displayLyricLine(prefs, presentedLine)
-        if (!config.isSeparatedMode || rawLine == null || rawLine.text.isNullOrEmpty()) {
+        if (!config.shouldSplitSeparatedLyrics || rawLine == null || rawLine.text.isNullOrEmpty()) {
             // 全岛歌词：左右两槽绑定同一整行，由 SpaceGate 主从视口裁出连续文本带。
             // 单侧歌词：按槽位原样绑定当前行。
             return rawLine
@@ -956,10 +956,9 @@ internal object IslandSlotContentAssembler {
 
         // 分离歌词：把当前行按视觉宽度均分为左右两段。词级 timing 由
         // RichLyricLineSplitter 保留，因此播放进度会先走完左段，再进入右段。
-        val density = view.resources.displayMetrics.density
         // 左槽的文字上限：单侧长度预算扣掉封面当前被原生预留的宽度，与注入时的包装层上限一致。
         val leftContainer = IslandIconReservation.containerOf(view.rootView, IslandProbeUtils.LEFT_PARENT_NAME)
-        val leftMaxPx = config.contentWidthPx(view, leftContainer, isLeft = true)?.toFloat() ?: 0f
+        val leftMaxPx = config.contentWidthPx(view, leftContainer, isLeft = true)?.toFloat() ?: return rawLine
         val fonts = splitFonts(prefs, config)
         val selector = MixedTypefaceText.typefaceSelector(fonts.base, fonts.narrow)
         val measureEnv = splitMeasureEnv(
@@ -981,25 +980,17 @@ internal object IslandSlotContentAssembler {
                 maxOf(advance, bounds.right.toFloat())
             }
         }
+        val secondaryPaint = Paint(textPaint).apply { textSize = textPaint.textSize * config.textSizeRatio }
         val splitResult = splitSeparatedLyricLine(rawLine) { line ->
-            val splitPx = separatedSplitWidthPx(
-                textWidthPx = measureWidth(textPaint, line.text.orEmpty()),
-                leftMaxWidthPx = leftMaxPx
-            )
             RichLyricLineSplitter.split(
                 line,
-                textPaint,
-                splitPx,
-                config.textSizeRatio,
-                centerLyric = true,
-                measureWidth = measureWidth,
+                leftMaxWidthPx = leftMaxPx,
+                measureMain = { measureWidth(textPaint, it) },
+                measureSecondary = { measureWidth(secondaryPaint, it) },
             )
         }
         return if (isLeft) splitResult.left else splitResult.right
     }
-
-    internal fun separatedSplitWidthPx(textWidthPx: Float, leftMaxWidthPx: Float): Float =
-        (textWidthPx / 2f).coerceAtMost(leftMaxWidthPx).coerceAtLeast(0f)
 
     private fun splitFonts(prefs: SharedPreferences, config: IslandSlotRuntimeConfig): SplitFonts {
         val customPath = config.customFontPath

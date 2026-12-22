@@ -41,7 +41,7 @@ class SecondaryLyricTextUnitsTest {
 
         assertEquals(
             6,
-            SecondaryLyricTextUnits.adjustSplitIndex(text, 8) { false },
+            SecondaryLyricTextUnits.adjustSplitIndex(text, 8) { Float.POSITIVE_INFINITY },
         )
     }
 
@@ -51,7 +51,7 @@ class SecondaryLyricTextUnitsTest {
 
         assertEquals(
             14,
-            SecondaryLyricTextUnits.adjustSplitIndex(text, 6) { false },
+            SecondaryLyricTextUnits.adjustSplitIndex(text, 6) { Float.POSITIVE_INFINITY },
         )
     }
 
@@ -70,7 +70,7 @@ class SecondaryLyricTextUnitsTest {
         // 左段放不下 I'm 整体时整体划入右段
         assertEquals(
             4,
-            SecondaryLyricTextUnits.adjustSplitIndex("I'm here", 1) { true },
+            SecondaryLyricTextUnits.adjustSplitIndex("I'm here", 1) { 0f },
         )
     }
 
@@ -79,7 +79,7 @@ class SecondaryLyricTextUnitsTest {
         // 落在逗号前：含逗号的词簇只能整体移到一侧，按平衡取整体左移
         assertEquals(
             6,
-            SecondaryLyricTextUnits.adjustSplitIndex("Hello world, how", 11) { true },
+            SecondaryLyricTextUnits.adjustSplitIndex("Hello world, how", 11) { kotlin.math.abs(2 * it - 16).toFloat() },
         )
     }
 }

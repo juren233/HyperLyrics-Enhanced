@@ -1,6 +1,5 @@
 package com.juren233.hyperlyricsenhanced.common.lyric
 
-import android.graphics.Paint
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
 import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.IRichLyricLine
@@ -19,51 +18,19 @@ object RichLyricLineSplitter {
         val right: IRichLyricLine
     )
 
-    /**
-     * 将 RichLyricLine 按像素宽度分割为左右两部分
-     *
-     * @param line 原始歌词行
-     * @param paint 用于测量文本宽度的 Paint
-     * @param maxWidthPx 左侧最大像素宽度
-     * @return 分割后的左右 RichLyricLine
-     */
+    internal fun separatedSplitWidthPx(textWidthPx: Float, leftMaxWidthPx: Float): Float =
+        (textWidthPx / 2f).coerceIn(0f, leftMaxWidthPx.coerceAtLeast(0f))
+
+    /** 每行单独测量。半行宽是目标，左槽放不下首个完整单元时由滚动显示。 */
     fun split(
         line: IRichLyricLine,
-        paint: Paint,
-        maxWidthPx: Float,
-        textSizeRatio: Float = 0.7f,
-        centerLyric: Boolean = false,
-        measureWidth: ((Paint, String) -> Float)? = null,
+        leftMaxWidthPx: Float,
+        measureMain: (String) -> Float,
+        measureSecondary: (String) -> Float,
     ): SplitLineResult {
-        val text = line.text ?: return SplitLineResult(line as? RichLyricLine ?: RichLyricLine(), RichLyricLine())
-
-        val totalWidth = measuredWidth(paint, text, measureWidth)
-        if (totalWidth <= maxWidthPx) {
-            // 文本未超出，全部放左侧，右侧为空
-            val richLine = line as? RichLyricLine ?: RichLyricLine(
-                begin = line.begin, end = line.end, duration = line.duration,
-                text = line.text, words = line.words,
-                secondary = line.secondary, secondaryWords = line.secondaryWords,
-                translation = line.translation, translationWords = line.translationWords,
-                roma = line.roma
-            )
-            return SplitLineResult(richLine, RichLyricLine(
-                begin = line.end, end = line.end, duration = 0,
-                text = "", words = emptyList()
-            ))
-        }
-
-        // 计算分割索引
-        val splitIndex = computeSplitIndex(text, paint, maxWidthPx, measureWidth)
-        if (splitIndex <= 0) {
-            return SplitLineResult(line, RichLyricLine())
-        }
-        if (splitIndex >= text.length) {
-            return SplitLineResult(line, RichLyricLine(
-                begin = line.end, end = line.end, duration = 0,
-                text = "", words = emptyList()
-            ))
-        }
+        val text = line.text ?: return SplitLineResult(line, RichLyricLine())
+        val splitIndex = computeSplitIndex(text, leftMaxWidthPx, measureMain)
+            ?: return SplitLineResult(line, RichLyricLine())
 
         // 分割主文本 words
         val (leftWords, rightWords) = splitWordsAtCharIndex(line.words, splitIndex)
@@ -73,8 +40,10 @@ object RichLyricLineSplitter {
         // 第二行按完整语义单元分割（英文按词，其他文本按字素）。
         // 翻译 timing 故意不沿用原整行 words：左/右半行必须和主句
         // 共用 splitTime，由 LyricLineAssembler 在各自时间窗内重建进度。
-        val secondaryPaint = Paint(paint).apply { textSize = paint.textSize * textSizeRatio }
-        val translationSplitIndex = computeTranslationSplitIndex(line, secondaryPaint, maxWidthPx, centerLyric, measureWidth)
+        fun supplementIndex(value: String?): Int? = value?.let {
+            computeSplitIndex(it, leftMaxWidthPx, measureSecondary, secondary = true)
+        }
+        val translationSplitIndex = supplementIndex(line.translation)
         val transText = line.translation
         val leftTransText: String?
         val rightTransText: String?
@@ -91,7 +60,7 @@ object RichLyricLineSplitter {
         }
 
         // 分割 secondary（按像素宽度独立计算）
-        val secondarySplitIndex = computeSecondarySplitIndex(line, secondaryPaint, maxWidthPx, centerLyric, measureWidth)
+        val secondarySplitIndex = supplementIndex(line.secondary)
         val secText = line.secondary
         val leftSecWords: List<LyricWord>?
         val rightSecWords: List<LyricWord>?
@@ -123,13 +92,7 @@ object RichLyricLineSplitter {
             rightSecText = null
         }
 
-        val romaSplitIndex = computeSupplementSplitIndex(
-            text = line.roma,
-            paint = secondaryPaint,
-            maxWidthPx = maxWidthPx,
-            centerLyric = centerLyric,
-            measureWidth = measureWidth,
-        )
+        val romaSplitIndex = supplementIndex(line.roma)
         val leftRoma = line.roma?.let { roma ->
             if (romaSplitIndex == null) roma else roma.substring(0, romaSplitIndex)
         }?.takeIf { it.isNotEmpty() }
@@ -216,54 +179,45 @@ object RichLyricLineSplitter {
         return Pair(leftWords, rightWords)
     }
 
-    /**
-     * 计算分割索引：breakText + 词边界调整
-     */
     private fun computeSplitIndex(
         text: String,
-        paint: Paint,
-        maxWidthPx: Float,
-        measureWidth: ((Paint, String) -> Float)?,
-    ): Int {
-        var splitIndex = fittingPrefixIndex(text, paint, maxWidthPx, measureWidth)
-
-        if (splitIndex < text.length && measuredWidth(paint, text.substring(0, splitIndex), measureWidth) < maxWidthPx) {
-            if (measuredWidth(paint, text.substring(0, splitIndex + 1), measureWidth) <= maxWidthPx) {
-                splitIndex++
-            }
+        capacity: Float,
+        measure: (String) -> Float,
+        secondary: Boolean = false,
+    ): Int? {
+        if (text.length < 2) return null
+        val target = separatedSplitWidthPx(measure(text), capacity)
+        var low = 0
+        var high = text.length
+        while (low < high) {
+            val middle = (low + high + 1) / 2
+            if (measure(text.substring(0, middle)) <= target) low = middle else high = middle - 1
         }
 
-        splitIndex = previousCharacterBoundary(text, splitIndex.coerceIn(0, text.length))
-        return adjustForWordBoundary(text, splitIndex, maxWidthPx, paint, measureWidth)
-    }
-
-    /**
-     * 词边界调整：英文以空格为界，分割点不得落进词簇内部。
-     * 词簇 = 连续的英文字母数字（撇号/连字符是词内连接符，如 I'm、
-     * well-known），加上紧贴词尾、中间无空格的标点（逗号等随左侧单词走，
-     * 不能单独出现在右段开头）。中文等非拉丁文本不受影响，仍在任意
-     * 字素边界分割。
-     */
-    private fun adjustForWordBoundary(
-        text: String,
-        originalIndex: Int,
-        maxLimitPx: Float,
-        paint: Paint,
-        measureWidth: ((Paint, String) -> Float)?,
-    ): Int {
-        if (originalIndex <= 0 || originalIndex >= text.length) {
-            return originalIndex.coerceIn(0, text.length)
+        // 比较目标两侧完整单词或字素的实际宽度。没有可放入左槽的完整单元时允许滚动。
+        fun imbalance(index: Int): Float {
+            if (index !in 1 until text.length) return Float.POSITIVE_INFINITY
+            val left = text.substring(0, index)
+            val right = text.substring(index)
+            if (left.isBlank() || right.isBlank()) return Float.POSITIVE_INFINITY
+            val width = measure(left)
+            if (width > capacity) return Float.POSITIVE_INFINITY
+            return abs(width - measure(right))
         }
-        val bounds = nearestSafeSplitIndexes(text, originalIndex) ?: return originalIndex
-        val (backSplit, forwardSplit) = bounds
-
-        val forwardPx = measuredWidth(paint, text.substring(0, forwardSplit), measureWidth)
-        if (forwardPx > maxLimitPx) return backSplit
-
-        val forwardDiff = abs(forwardSplit - (text.length - forwardSplit))
-        val backDiff = abs(backSplit - (text.length - backSplit))
-
-        return if (backDiff < forwardDiff) backSplit else forwardSplit
+        if (secondary) {
+            return SecondaryLyricTextUnits.adjustSplitIndex(text, low, ::imbalance)
+                .takeIf { it in 1 until text.length }
+        }
+        val iterator = BreakIterator.getCharacterInstance(Locale.ROOT)
+        iterator.setText(text)
+        val before = if (iterator.isBoundary(low)) low else iterator.preceding(low)
+        val after = iterator.following(low)
+        val back = nearestSafeSplitIndexes(text, before)?.first ?: before
+        val forward = nearestSafeSplitIndexes(text, after)?.second ?: after
+        val index = if (back <= 0 || imbalance(forward) < imbalance(back)) forward else back
+        return index.takeIf {
+            it in 1 until text.length && text.substring(0, it).isNotBlank() && text.substring(it).isNotBlank()
+        }
     }
 
     /**
@@ -302,79 +256,6 @@ object RichLyricLineSplitter {
 
     private fun isAttachedPunctuation(c: Char): Boolean =
         (c.code < 128 && c in ",.!?;:") || c == '…'
-
-    /**
-     * 计算 translation 的分割索引（按像素宽度，翻译字号更小所以独立计算）
-     */
-    private fun computeTranslationSplitIndex(
-        line: IRichLyricLine,
-        paint: Paint,
-        maxWidthPx: Float,
-        centerLyric: Boolean,
-        measureWidth: ((Paint, String) -> Float)?,
-    ): Int? {
-        return computeSupplementSplitIndex(line.translation, paint, maxWidthPx, centerLyric, measureWidth)
-    }
-
-    private fun computeSecondarySplitIndex(
-        line: IRichLyricLine,
-        paint: Paint,
-        maxWidthPx: Float,
-        centerLyric: Boolean,
-        measureWidth: ((Paint, String) -> Float)?,
-    ): Int? {
-        return computeSupplementSplitIndex(line.secondary, paint, maxWidthPx, centerLyric, measureWidth)
-    }
-
-    private fun computeSupplementSplitIndex(
-        text: String?,
-        paint: Paint,
-        maxWidthPx: Float,
-        centerLyric: Boolean,
-        measureWidth: ((Paint, String) -> Float)?,
-    ): Int? {
-        if (text.isNullOrEmpty()) return null
-        val totalWidth = measuredWidth(paint, text, measureWidth)
-        val splitLimit = if (centerLyric) (totalWidth / 2f).coerceAtMost(maxWidthPx) else maxWidthPx
-        if (totalWidth <= splitLimit) return null
-        val measured = fittingPrefixIndex(text, paint, splitLimit, measureWidth)
-        return SecondaryLyricTextUnits.adjustSplitIndex(text, measured) { candidate ->
-            measuredWidth(paint, text.substring(0, candidate), measureWidth) <= splitLimit
-        }.takeIf { it in 1 until text.length }
-    }
-
-    private fun measuredWidth(
-        paint: Paint,
-        text: String,
-        measureWidth: ((Paint, String) -> Float)?,
-    ): Float = measureWidth?.invoke(paint, text) ?: paint.measureText(text)
-
-    private fun fittingPrefixIndex(
-        text: String,
-        paint: Paint,
-        maxWidthPx: Float,
-        measureWidth: ((Paint, String) -> Float)?,
-    ): Int {
-        if (measureWidth == null) return paint.breakText(text, true, maxWidthPx, null)
-        var low = 0
-        var high = text.length
-        while (low < high) {
-            val middle = (low + high + 1) / 2
-            if (measuredWidth(paint, text.substring(0, middle), measureWidth) <= maxWidthPx) {
-                low = middle
-            } else {
-                high = middle - 1
-            }
-        }
-        return low
-    }
-
-    private fun previousCharacterBoundary(text: String, index: Int): Int {
-        if (index <= 0 || index >= text.length) return index.coerceIn(0, text.length)
-        val iterator = BreakIterator.getCharacterInstance(Locale.ROOT)
-        iterator.setText(text)
-        return if (iterator.isBoundary(index)) index else iterator.preceding(index).coerceAtLeast(0)
-    }
 
     internal fun resolveSplitTime(
         line: IRichLyricLine,

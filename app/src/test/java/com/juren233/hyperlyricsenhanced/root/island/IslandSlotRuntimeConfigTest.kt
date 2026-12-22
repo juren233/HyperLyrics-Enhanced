@@ -311,6 +311,20 @@ class IslandSlotRuntimeConfigTest {
     }
 
     @Test
+    fun `separated lyrics stay whole when either manual slot is hidden`() {
+        val config = IslandSlotRuntimeConfig.from(widthPreferences(mapOf(RootConstants.KEY_HOOK_ISLAND_SIDE_LENGTH to 100))).copy(
+            activeMode = RootConstants.HOOK_LYRIC_MODE_SEPARATED,
+            leftMode = 7, rightMode = 7, dynamicLimitEnabled = false,
+            leftMaxWidthDp = 100, rightMaxWidthDp = 100,
+        )
+        assertTrue(config.shouldSplitSeparatedLyrics)
+        assertFalse(config.copy(leftMaxWidthDp = 0).shouldSplitSeparatedLyrics)
+        assertFalse(config.copy(rightMaxWidthDp = 0).shouldSplitSeparatedLyrics)
+        assertTrue(config.copy(dynamicLimitEnabled = true, leftMaxWidthDp = 0, rightMaxWidthDp = 0)
+            .shouldSplitSeparatedLyrics)
+    }
+
+    @Test
     fun `legacy left and right widths resolve to a side length until migration is written`() {
         val prefs = widthPreferences(mapOf(
             RootConstants.KEY_HOOK_ISLAND_LEFT_CONTENT_MAX_WIDTH to 45,
