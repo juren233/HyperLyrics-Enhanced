@@ -4693,6 +4693,67 @@ class NotificationMediaAodStandbyTest {
     }
 
     @Test
+    fun `pixel shifts follow wall clock minute boundaries even with the clock hidden`() {
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            var offset = 59_750L - SystemClock.uptimeMillis()
+            standby.clockMillisProviderForTest = { SystemClock.uptimeMillis() + offset }
+            val style = standbyStyle().copy(
+                standbyClockMode = RootConstants.STANDBY_CLOCK_MODE_OFF,
+                standbyClockShowSeconds = true,
+                standbyBurnInProtection = true,
+            )
+            val lines = listOf(preparedLine("First"))
+            fun offsets() = listOf(standby.lyricsViewport, standby.titleView, standby.clockTimeView)
+                .map { it.translationX to it.translationY }
+
+            bindManual(standby, lines, 0, style)
+            assertTrue(standby.root.isShown)
+            assertTrue(standby.isClockTickScheduledForTest)
+            val initial = offsets()
+            val remaining = 60_000L - (SystemClock.uptimeMillis() + offset)
+            assertTrue("remaining=$remaining", remaining > 1)
+            idle(remaining - 1)
+            assertEquals(initial, offsets())
+            idle(StandbyPixelShift.DURATION_MS / 2)
+            val halfway = offsets()
+            standby.applyMinimalTransitionFrame(0.5f)
+            standby.applyMinimalTransitionFrame(0f)
+            assertEquals(halfway, offsets())
+            idle(StandbyPixelShift.DURATION_MS / 2 + 100)
+            val shifted = offsets()
+            halfway.zip(shifted).forEach { (mid, end) ->
+                val ratio = if (end.first != 0f) mid.first / end.first else mid.second / end.second
+                assertTrue("mid=$mid end=$end", ratio in 0.1f..0.9f)
+                assertEquals(end.first * ratio, mid.first, 0.001f)
+                assertEquals(end.second * ratio, mid.second, 0.001f)
+            }
+            idle(100)
+            assertEquals(shifted, offsets())
+
+            // 整分广播与定时回调重复到达，同一分钟内不重复移动。
+            activity.sendBroadcast(Intent(Intent.ACTION_TIME_TICK))
+            idle(1)
+            assertEquals(shifted, offsets())
+            offset = 119_900L - SystemClock.uptimeMillis()
+            activity.sendBroadcast(Intent(Intent.ACTION_TIME_CHANGED))
+            idle(99)
+            assertEquals(shifted, offsets())
+            idle(StandbyPixelShift.DURATION_MS / 2)
+            assertTrue(shifted.zip(offsets()).all { (before, after) -> before != after })
+
+            bindManual(standby, lines, 0, style.copy(standbyBurnInProtection = false))
+            assertEquals(initial, offsets())
+            idle(StandbyPixelShift.DURATION_MS)
+            assertEquals(initial, offsets())
+            assertFalse(standby.isClockTickScheduledForTest)
+            assertFalse(standby.isClockBroadcastRegisteredForTest)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
     fun `lockScreenAodTextStyle reads standby clock settings and sanitizes invalid values`() {
         prefs.edit()
             .putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE, 99)

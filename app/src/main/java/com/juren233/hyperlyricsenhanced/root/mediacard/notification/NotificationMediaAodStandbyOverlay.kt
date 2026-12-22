@@ -496,80 +496,102 @@ internal class StandbyOverlay(
         }
     }
 
-    private var pixelShiftEnabled = false
+    private var lastPixelShiftMinute: Long? = null
     private var lyricsShift = StandbyPixelShift.ZERO
     private var songShift = StandbyPixelShift.ZERO
     private var clockShift = StandbyPixelShift.ZERO
+    private var pixelShiftAnimator: ValueAnimator? = null
+    private var lyricsShiftY = 0f
     private var lyricsTransitionY = 0f
 
-    private val pixelShiftTick = object : Runnable {
-        override fun run() {
-            if (!pixelShiftEnabled || released) return
-            if (!isExiting && lifetime.allowsUpdates && root.isShown) {
-                lyricsShift = lyricsShift.next()
-                songShift = songShift.next()
-                clockShift = clockShift.next()
-                applyPixelShifts()
-                if (!appliedPlaying) acquireDrawWakeLock()
-            }
-            mainHandler.postDelayed(this, StandbyPixelShift.INTERVAL_MS)
-        }
-    }
-
-    private fun setPixelShiftEnabled(enabled: Boolean) {
-        if (pixelShiftEnabled == enabled) return
-        pixelShiftEnabled = enabled
+    // 首次开启只记录当前分钟。时钟回调、系统广播和歌词重绑共用同一个分钟标记。
+    private fun updatePixelShifts(enabled: Boolean, nowMillis: Long): Boolean {
+        val previous = lastPixelShiftMinute
         if (enabled) {
-            mainHandler.postDelayed(pixelShiftTick, StandbyPixelShift.INTERVAL_MS)
+            val minute = StandbyPixelShift.minuteAt(nowMillis)
+            lastPixelShiftMinute = minute
+            if (previous == null || previous == minute || !root.isShown) return false
+            lyricsShift = lyricsShift.next()
+            songShift = songShift.next()
+            clockShift = clockShift.next()
         } else {
-            mainHandler.removeCallbacks(pixelShiftTick)
+            if (previous == null) return false
+            lastPixelShiftMinute = null
             lyricsShift = StandbyPixelShift.ZERO
             songShift = StandbyPixelShift.ZERO
             clockShift = StandbyPixelShift.ZERO
-            applyPixelShifts()
         }
+        animatePixelShifts(enabled)
+        return true
     }
 
-    private fun applyPixelShifts() {
-        fun View.shift(offset: StandbyPixelShift) {
-            translationX = offset.x.toFloat()
-            translationY = offset.y.toFloat()
-        }
-        // 滚动由歌词列负责，视窗只叠加无歌词过渡和防烧屏偏移。
-        lyricsViewport.translationX = lyricsShift.x.toFloat()
-        lyricsViewport.translationY = lyricsTransitionY + lyricsShift.y
-        titleView.shift(songShift)
-        artistView.shift(songShift)
-        minimalTrackRow?.shift(songShift)
-        clockTimeView.shift(clockShift)
-        clockExtraView.shift(clockShift)
-        minimalClockRow?.shift(clockShift)
-    }
+    private fun animatePixelShifts(animate: Boolean) {
+        pixelShiftAnimator?.cancel()
+        // 校时可能打断上一次位移，从当前画面继续，避免跳到旧目标。
+        val lyricsX = lyricsViewport.translationX
+        val lyricsY = lyricsShiftY
+        val songX = titleView.translationX
+        val songY = titleView.translationY
+        val clockX = clockTimeView.translationX
+        val clockY = clockTimeView.translationY
 
-    private val clockTickRunnable = object : Runnable {
-        override fun run() {
-            clockTickScheduled = false
-            if (released || isExiting || !lifetime.allowsUpdates) return
-            val style = clockStyle ?: return
-            if (!StandbyClockPolicy.isClockEnabled(style.standbyClockMode)) return
-            val changed = applyClockDisplay(style)
-            if (changed && !appliedPlaying && root.isShown) {
-                acquireDrawWakeLock()
+        fun applyFrame(progress: Float) {
+            fun interpolate(start: Float, end: Int) = start + (end - start) * progress
+            fun View.shift(x: Float, y: Float) {
+                translationX = x
+                translationY = y
             }
-            scheduleNextClockTick(style.standbyClockShowSeconds)
+
+            // 歌词列负责滚动，视窗上的防烧屏位移与无歌词过渡独立叠加。
+            lyricsShiftY = interpolate(lyricsY, lyricsShift.y)
+            lyricsViewport.shift(interpolate(lyricsX, lyricsShift.x), lyricsTransitionY + lyricsShiftY)
+            val sx = interpolate(songX, songShift.x)
+            val sy = interpolate(songY, songShift.y)
+            titleView.shift(sx, sy)
+            artistView.shift(sx, sy)
+            minimalTrackRow?.shift(sx, sy)
+            val cx = interpolate(clockX, clockShift.x)
+            val cy = interpolate(clockY, clockShift.y)
+            clockTimeView.shift(cx, cy)
+            clockExtraView.shift(cx, cy)
+            minimalClockRow?.shift(cx, cy)
         }
+
+        if (!animate) {
+            applyFrame(1f)
+            return
+        }
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = StandbyPixelShift.DURATION_MS
+            interpolator = LinearInterpolator()
+            addUpdateListener { applyFrame(StandbyAodPolicy.smootherStep(it.animatedFraction)) }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (pixelShiftAnimator === animation) pixelShiftAnimator = null
+                }
+            })
+        }
+        pixelShiftAnimator = animator
+        acquireDrawWakeLock()
+        animator.start()
+    }
+
+    private val clockTickRunnable = Runnable {
+        clockTickScheduled = false
+        refreshClockAndPixelShifts()
     }
 
     private val clockBroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (released || isExiting || !lifetime.allowsUpdates) return
-            val style = clockStyle ?: return
-            if (!StandbyClockPolicy.isClockEnabled(style.standbyClockMode)) return
-            val changed = applyClockDisplay(style)
-            if (changed && !appliedPlaying && root.isShown) {
-                acquireDrawWakeLock()
-            }
-            scheduleNextClockTick(style.standbyClockShowSeconds)
+            refreshClockAndPixelShifts()
+        }
+    }
+
+    private fun refreshClockAndPixelShifts() {
+        if (released || isExiting || !lifetime.allowsUpdates) return
+        val style = clockStyle ?: return
+        if (updateClockAndPixelShifts(style) && !appliedPlaying && root.isShown) {
+            acquireDrawWakeLock()
         }
     }
 
@@ -1178,7 +1200,6 @@ internal class StandbyOverlay(
         prefsOverride: SharedPreferences? = null,
     ) {
         if (released || isExiting || !lifetime.allowsUpdates) return
-        setPixelShiftEnabled(style.standbyBurnInProtection)
         val activePlayback = playing && aodActive
         appliedPlaying = activePlayback
         val targetOrientationMode = StandbyAodPolicy.sanitizeOrientationMode(style.standbyOrientationMode)
@@ -1952,7 +1973,7 @@ internal class StandbyOverlay(
         artistRow.alpha = frame.normalHeaderAlpha
         lyricsViewport.alpha = frame.lyricsAlpha
         lyricsTransitionY = frame.lyricsTranslationY
-        lyricsViewport.translationY = lyricsTransitionY + lyricsShift.y
+        lyricsViewport.translationY = lyricsTransitionY + lyricsShiftY
 
         if (clamped <= 0f) {
             container.visibility = if (minimalModeActive) View.VISIBLE else View.GONE
@@ -2529,13 +2550,7 @@ internal class StandbyOverlay(
         isExiting = false
         enterAnimator?.cancel()
         enterAnimator = null
-        clockStyle?.let { activeStyle ->
-            if (StandbyClockPolicy.isClockEnabled(activeStyle.standbyClockMode)) {
-                applyClockDisplay(activeStyle)
-                registerClockReceiverIfNeeded()
-                scheduleNextClockTick(activeStyle.standbyClockShowSeconds)
-            }
-        }
+        clockStyle?.let { updateClockAndPixelShifts(it) }
         registerBatteryReceiverIfNeeded()
 
         applyMorphFrame(fromProgress, entering = true)
@@ -2723,6 +2738,7 @@ internal class StandbyOverlay(
         enterAnimator?.cancel()
         enterAnimator = null
         stopClockUpdates()
+        pixelShiftAnimator?.cancel()
         stopLyricAnimations()
         minimalTransitionAnimator?.cancel()
         minimalTransitionAnimator = null
@@ -3921,7 +3937,6 @@ internal class StandbyOverlay(
         cancelNotification()
         stopChargingUpdates()
         released = true
-        mainHandler.removeCallbacks(pixelShiftTick)
         syncOrientationListener()
         root.onAttachedToWindowCallback = null
         contentRowView?.beforePanelMeasure = null
@@ -3952,6 +3967,7 @@ internal class StandbyOverlay(
         lifetime.dispose()
         mainHandler.removeCallbacks(keepAliveRunnable)
         stopClockUpdates()
+        pixelShiftAnimator?.cancel()
         clearPendingEnterStart()
         waveGeneration++
         scrollAnimator?.cancel()
@@ -4439,11 +4455,8 @@ internal class StandbyOverlay(
         minimalDateView?.let { mv ->
             if (mv.typeface != resolvedSecondaryTypeface) mv.typeface = resolvedSecondaryTypeface
         }
-        if (!StandbyClockPolicy.isClockEnabled(style.standbyClockMode)) {
-            stopClockUpdates()
-            return applyClockDisplay(style)
-        }
-        val changed = applyClockDisplay(style)
+        val changed = updateClockAndPixelShifts(style)
+        if (!StandbyClockPolicy.isClockEnabled(style.standbyClockMode)) return changed
         if (titleView.visibility != View.VISIBLE && (changed || clockTypefaceChanged)) {
             syncClockTopGlyphAlignment()
         } else if (titleView.visibility == View.VISIBLE) {
@@ -4452,15 +4465,27 @@ internal class StandbyOverlay(
                 applyTopMargin(clockTimeView, titleTopMargin)
             }
         }
-        if (!released && !isExiting && lifetime.allowsUpdates) {
-            registerClockReceiverIfNeeded()
-            scheduleNextClockTick(style.standbyClockShowSeconds)
-        }
         return changed
     }
 
-    private fun applyClockDisplay(style: AodTextStyleConfig): Boolean {
+    private fun updateClockAndPixelShifts(style: AodTextStyleConfig): Boolean {
         val nowMillis = clockMillisProviderForTest?.invoke() ?: System.currentTimeMillis()
+        val clockEnabled = StandbyClockPolicy.isClockEnabled(style.standbyClockMode)
+        if (clockEnabled || style.standbyBurnInProtection) {
+            registerClockReceiverIfNeeded()
+            scheduleNextClockTick(
+                nowMillis = nowMillis,
+                showSeconds = clockEnabled && style.standbyClockShowSeconds,
+                shiftEnabled = style.standbyBurnInProtection,
+            )
+        } else {
+            stopClockUpdates()
+        }
+        val shifted = updatePixelShifts(style.standbyBurnInProtection, nowMillis)
+        return applyClockDisplay(style, nowMillis) || shifted
+    }
+
+    private fun applyClockDisplay(style: AodTextStyleConfig, nowMillis: Long): Boolean {
         val is24Hour = is24HourFormatOverrideForTest ?: DateFormat.is24HourFormat(root.context)
         val locale = localeOverrideForTest
             ?: root.resources.configuration.locales.takeIf { !it.isEmpty }?.get(0)
@@ -4531,12 +4556,16 @@ internal class StandbyOverlay(
         return builder
     }
 
-    private fun scheduleNextClockTick(showSeconds: Boolean) {
+    private fun scheduleNextClockTick(nowMillis: Long, showSeconds: Boolean, shiftEnabled: Boolean) {
         mainHandler.removeCallbacks(clockTickRunnable)
         clockTickScheduled = false
         if (released || isExiting || !lifetime.allowsUpdates) return
-        val nowMillis = clockMillisProviderForTest?.invoke() ?: System.currentTimeMillis()
-        val delayMs = StandbyClockPolicy.delayUntilNextTickMillis(nowMillis, showSeconds)
+        val clockDelay = StandbyClockPolicy.delayUntilNextTickMillis(nowMillis, showSeconds)
+        val delayMs = if (shiftEnabled) {
+            minOf(clockDelay, StandbyPixelShift.delayUntilNextMinute(nowMillis))
+        } else {
+            clockDelay
+        }
         clockTickScheduled = mainHandler.postDelayed(clockTickRunnable, delayMs)
     }
 

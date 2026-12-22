@@ -15,6 +15,12 @@ internal data class StandbyPixelShift(val x: Int = 0, val y: Int = 0) {
 
     companion object {
         val ZERO = StandbyPixelShift()
-        const val INTERVAL_MS = 60_000L
+        const val DURATION_MS = 800L
+        private const val INTERVAL_MS = 60_000L
+
+        fun minuteAt(nowMillis: Long): Long = Math.floorDiv(nowMillis, INTERVAL_MS)
+
+        fun delayUntilNextMinute(nowMillis: Long): Long =
+            INTERVAL_MS - Math.floorMod(nowMillis, INTERVAL_MS)
     }
 }

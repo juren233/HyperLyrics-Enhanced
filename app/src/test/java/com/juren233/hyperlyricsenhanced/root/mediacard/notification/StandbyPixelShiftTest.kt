@@ -19,8 +19,16 @@ class StandbyPixelShiftTest {
     }
 
     @Test
+    fun shiftsAlignToWallClockMinutesEvenAfterALateCallback() {
+        assertEquals(15_000L, StandbyPixelShift.delayUntilNextMinute(45_000L))
+        assertEquals(1L, StandbyPixelShift.delayUntilNextMinute(59_999L))
+        assertEquals(60_000L, StandbyPixelShift.delayUntilNextMinute(60_000L))
+        assertEquals(59_970L, StandbyPixelShift.delayUntilNextMinute(60_030L))
+        assertEquals(1L, StandbyPixelShift.minuteAt(60_030L))
+    }
+
+    @Test
     fun minuteShiftsAlwaysMoveWithoutAccumulatingDrift() {
-        assertEquals(60_000L, StandbyPixelShift.INTERVAL_MS)
         val random = Random(850)
         var current = StandbyPixelShift.ZERO
         repeat(10_000) {
