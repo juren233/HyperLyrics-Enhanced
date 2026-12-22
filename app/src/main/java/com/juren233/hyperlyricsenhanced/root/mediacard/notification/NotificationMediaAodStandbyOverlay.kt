@@ -353,6 +353,8 @@ internal class StandbyOverlay(
     private var batteryReceiverContext: Context? = null
     internal var onChargingPlaybackCompleted: (() -> Unit)? = null
     internal var onChargingCancelledByUnplug: (() -> Unit)? = null
+    private var hasAnimatedArtwork = false
+    private var portraitCoverLayout = false
     private var lastStaticCoverVisibleWidthPx: Float = 0f
     private var lastStaticCoverVisibleHeightPx: Float = 0f
     private var lastStaticCoverCoreExpandFraction: Float = 1f
@@ -3057,6 +3059,7 @@ internal class StandbyOverlay(
             albumAspectRatio = albumAspectRatio,
             coreHeightPx = resolvedCoreH,
         )
+        portraitCoverLayout = metrics.isPortraitLayout
         lastStaticCoverVisibleWidthPx = visibleCoreW
         lastStaticCoverVisibleHeightPx = visibleCoreH
         lastStaticCoverCoreExpandFraction = frame.coverCoreExpandFraction
@@ -4013,6 +4016,9 @@ internal class StandbyOverlay(
             useFullHeight && it.isFinite() && it >= 0.01f
         } ?: 1f
         val styleChanged = fullHeightCoverActive != useFullHeight || !hasBoundCoverStyle
+        // 同比例的动态封面到达或消失时，也需要刷新静态占位图。
+        val artworkChanged = hasAnimatedArtwork != (artwork != null)
+        hasAnimatedArtwork = artwork != null
         val aspectChanged = abs(currentCoverAspectRatio - targetAspectRatio) > 0.001f
         currentCoverAspectRatio = targetAspectRatio
         root.heroCoverLayer.setCoverAspectRatio(targetAspectRatio)
@@ -4022,12 +4028,12 @@ internal class StandbyOverlay(
             hasBoundCoverStyle = true
             fullHeightStyleAnimator?.cancel()
             fullHeightStyleAnimator = null
-            if (styleChanged || aspectChanged || abs(fullHeightCoverFraction - targetFraction) > 0.001f) {
+            if (styleChanged || artworkChanged || aspectChanged || abs(fullHeightCoverFraction - targetFraction) > 0.001f) {
                 applyFullHeightVisualState(targetFraction, requestRelayout = true)
             }
         } else if (styleChanged || abs(fullHeightCoverFraction - targetFraction) > 0.001f) {
             animateFullHeightStyleTo(targetFraction)
-        } else if (aspectChanged) {
+        } else if (aspectChanged || artworkChanged) {
             applyFullHeightVisualState(targetFraction, requestRelayout = true)
         }
 
@@ -4174,6 +4180,7 @@ internal class StandbyOverlay(
                 albumAspectRatio = null,
                 coreHeightPx = resolvedCoreH,
             )
+            portraitCoverLayout = metrics.isPortraitLayout
             lastStaticCoverVisibleWidthPx = visibleCoreW
             lastStaticCoverVisibleHeightPx = visibleCoreH
             lastStaticCoverCoreExpandFraction = coreExpandFraction
@@ -4693,6 +4700,7 @@ internal class StandbyOverlay(
     }
 
     /**
+     * 竖屏满铺且没有动态素材时，完整显示原图并镜像补边。其余情况下：
      * 将静态封面图片按可见核心区 `(visibleCoreWidthPx, visibleCoreHeightPx)` 居中等比裁剪，消除退场回到媒体卡片时的 `1.163x` 跳缩放：
      * - 稳态（`coreExpandFraction >= 0.999f`）、非全高模式或可见区已撑满容器时，一律切回原生 `ScaleType.CENTER_CROP`，杜绝变动态封面之前出现黑边；
      * - 仅飞行收缩段使用 `ScaleType.MATRIX`，且必须传入新 `Matrix` 实例（绝不原地修改 `imageView.imageMatrix`，避免 Android `setImageMatrix` 判定同对象相等而跳过 `configureBounds()` + `invalidate()`）。
@@ -4706,6 +4714,17 @@ internal class StandbyOverlay(
         val drawable = imageView.drawable
         val viewW = imageView.width.toFloat()
         val viewH = imageView.height.toFloat()
+        if (imageView is StandbyStaticCoverView) {
+            val fitFraction = if (portraitCoverLayout && !hasAnimatedArtwork) {
+                fullHeightCoverFraction * coreExpandFraction
+            } else 0f
+            if (imageView.updatePortraitFit(
+                    fitFraction,
+                    minOf(viewW, visibleCoreWidthPx + 2f),
+                    minOf(viewH, visibleCoreHeightPx + 2f),
+                )
+            ) return
+        }
         val dw = drawable?.intrinsicWidth?.toFloat() ?: 0f
         val dh = drawable?.intrinsicHeight?.toFloat() ?: 0f
         if (fullHeightCoverFraction <= 0.001f ||
@@ -8127,10 +8146,10 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         ),
     )
 
-    val coverImageView = ImageView(context).apply {
+    val coverImageView = StandbyStaticCoverView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
     }
-    val coverUnderlayView = ImageView(context).apply {
+    val coverUnderlayView = StandbyStaticCoverView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
     }
     val staticCoverContainer = FrameLayout(context).apply {
