@@ -67,6 +67,10 @@ internal data class AodSettingsSpec(
     val standbyAnimatedCoverKey: String? = null,
     val standbyLockScreenCoverTapKey: String? = null,
     val standbyPreventScreenOffKey: String? = null,
+    val standbyWordSyncEffectKey: String? = null,
+    val standbyInterludeDotsKey: String? = null,
+    val standbyLyricScrollKey: String? = null,
+    val standbyBurnInProtectionKey: String? = null,
     val standbyManualExitModeKey: String? = null,
     val standbyNotificationModeKey: String? = null,
     val standbyNotificationWhitelistKey: String? = null,
@@ -128,6 +132,14 @@ internal data class AodSettingsSpec(
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP,
             standbyPreventScreenOffKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF,
+            standbyWordSyncEffectKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
+            standbyInterludeDotsKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS,
+            standbyLyricScrollKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LYRIC_SCROLL,
+            standbyBurnInProtectionKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BURN_IN_PROTECTION,
             standbyManualExitModeKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
             standbyNotificationModeKey =
@@ -365,6 +377,30 @@ internal class AodSettingsState(
         } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF
     )
         private set
+    var standbyWordSyncEffect by mutableStateOf(
+        spec.standbyWordSyncEffectKey?.let {
+            prefs.getBoolean(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT)
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT
+    )
+        private set
+    var standbyInterludeDots by mutableStateOf(
+        spec.standbyInterludeDotsKey?.let {
+            prefs.getBoolean(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS)
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS
+    )
+        private set
+    var standbyLyricScroll by mutableStateOf(
+        spec.standbyLyricScrollKey?.let {
+            prefs.getBoolean(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LYRIC_SCROLL)
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LYRIC_SCROLL
+    )
+        private set
+    var standbyBurnInProtection by mutableStateOf(
+        spec.standbyBurnInProtectionKey?.let {
+            prefs.getBoolean(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BURN_IN_PROTECTION)
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BURN_IN_PROTECTION
+    )
+        private set
     var standbyManualExitMode by mutableIntStateOf(
         spec.standbyManualExitModeKey?.let {
             StandbyAodPolicy.sanitizeManualExitMode(
@@ -564,6 +600,26 @@ internal class AodSettingsState(
     fun updateStandbyPreventScreenOff(value: Boolean) {
         val key = spec.standbyPreventScreenOffKey ?: return
         standbyPreventScreenOff = value
+        save(key, value)
+    }
+    fun updateStandbyWordSyncEffect(value: Boolean) {
+        val key = spec.standbyWordSyncEffectKey ?: return
+        standbyWordSyncEffect = value
+        save(key, value)
+    }
+    fun updateStandbyInterludeDots(value: Boolean) {
+        val key = spec.standbyInterludeDotsKey ?: return
+        standbyInterludeDots = value
+        save(key, value)
+    }
+    fun updateStandbyLyricScroll(value: Boolean) {
+        val key = spec.standbyLyricScrollKey ?: return
+        standbyLyricScroll = value
+        save(key, value)
+    }
+    fun updateStandbyBurnInProtection(value: Boolean) {
+        val key = spec.standbyBurnInProtectionKey ?: return
+        standbyBurnInProtection = value
         save(key, value)
     }
     fun updateStandbyManualExitMode(value: Int) {

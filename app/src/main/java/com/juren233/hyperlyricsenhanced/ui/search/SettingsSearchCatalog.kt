@@ -403,6 +403,9 @@ object SettingsSearchCatalog {
                         setting(R.string.title_aod_word_sync_effect, R.string.summary_aod_word_sync_effect)
                         setting(R.string.title_aod_interlude_dots, R.string.summary_aod_interlude_dots)
                         setting(R.string.title_aod_lyric_scroll, R.string.summary_aod_lyric_scroll)
+                        if (spec.hasStyleSelector) {
+                            setting(R.string.title_aod_standby_burn_in_protection, R.string.summary_aod_standby_burn_in_protection)
+                        }
                     }
                     AodSettingsTab.LYRICS -> {
                         setting(R.string.title_translation_pronunciation_display) {

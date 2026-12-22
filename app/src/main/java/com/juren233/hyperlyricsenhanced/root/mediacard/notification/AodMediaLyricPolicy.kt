@@ -138,6 +138,14 @@ internal data class AodTextStyleConfig(
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP,
     val standbyPreventScreenOff: Boolean =
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF,
+    val standbyWordSyncEffect: Boolean =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
+    val standbyInterludeDots: Boolean =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS,
+    val standbyLyricScroll: Boolean =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LYRIC_SCROLL,
+    val standbyBurnInProtection: Boolean =
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BURN_IN_PROTECTION,
     val standbyManualExitMode: Int =
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
     val standbyNoLyricStyle: Int =

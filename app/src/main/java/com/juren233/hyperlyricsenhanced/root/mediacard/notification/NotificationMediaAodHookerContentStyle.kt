@@ -493,6 +493,22 @@ internal fun lockScreenAodTextStyle(prefs: SharedPreferences?): AodTextStyleConf
     standbyPreventScreenOff = readStandbyPreventScreenOff(
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF
     ),
+    standbyWordSyncEffect = prefs?.getBoolean(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
+    ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
+    standbyInterludeDots = prefs?.getBoolean(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS,
+    ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS,
+    standbyLyricScroll = prefs?.getBoolean(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LYRIC_SCROLL,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LYRIC_SCROLL,
+    ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LYRIC_SCROLL,
+    standbyBurnInProtection = prefs?.getBoolean(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_BURN_IN_PROTECTION,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BURN_IN_PROTECTION,
+    ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BURN_IN_PROTECTION,
     standbyManualExitMode = readStandbyManualExitMode(
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE
     ),

@@ -385,7 +385,7 @@ class AodSettingsPageUiTest {
     }
 
     @Test
-    fun `selecting standby hides card effects and next lyric option while switching preview`() {
+    fun `selecting standby shows lyric effects and hides next lyric option while switching preview`() {
         launch(nowPlaying = playing()) { LockScreenAodSettingsPage() }
         assertEquals(1, count("显示样式"))
         assertEquals(1, count("歌词卡片"))
@@ -402,9 +402,13 @@ class AodSettingsPageUiTest {
             RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
             prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, -1),
         )
-        assertEquals(0, count("逐字效果"))
-        assertEquals(0, count("灵动圆点"))
-        assertEquals(0, count("歌词滚动"))
+        compose.onNodeWithTag(aodTabListTestTag(AodSettingsTab.EFFECTS))
+            .performScrollToNode(hasText("减少烧屏可能性"))
+        assertEquals(1, count("歌词动效"))
+        assertEquals(1, count("减少烧屏可能性"))
+        assertEquals(1, count("逐字效果"))
+        assertEquals(1, count("灵动圆点"))
+        assertEquals(1, count("歌词滚动"))
         // 「动态效果」页在 Standby 模式下不再显示 3 项歌词模糊设置。
         assertEquals(0, count("歌词模糊效果"))
         assertEquals(0, count("模糊值自定义"))
@@ -442,6 +446,8 @@ class AodSettingsPageUiTest {
         // 切回歌词卡片样式后，「视觉」分组内的 Standby 模糊卡片收起，「非对唱歌曲恢复居中」恢复显示。
         compose.onNodeWithText("动态效果").performClick()
         compose.waitForIdle()
+        compose.onNodeWithTag(aodTabListTestTag(AodSettingsTab.EFFECTS))
+            .performScrollToNode(hasText("歌词卡片"))
         compose.onNodeWithText("歌词卡片").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("歌词").performClick()

@@ -1126,6 +1126,7 @@ private fun LockScreenStandbyScreen(
                         )
                     }
                     StandbyActivePreviewEntry(
+                        wordSync = state.standbyWordSyncEffect,
                         mainText = content.main.ifEmpty { song.lyric },
                         translationText = content.translation,
                         swapTranslation = state.swapTranslation,
@@ -2099,6 +2100,7 @@ private fun StandbyLyricsColumnLayout(
 
 @Composable
 private fun StandbyActivePreviewEntry(
+    wordSync: Boolean,
     mainText: String,
     translationText: String,
     swapTranslation: Boolean,
@@ -2114,7 +2116,7 @@ private fun StandbyActivePreviewEntry(
         bias = bias,
         mainStyle = mainStyle,
         translationStyle = translationStyle,
-        wordSync = true,
+        wordSync = wordSync,
         mainTestTag = AOD_STANDBY_ACTIVE_MAIN_TEST_TAG,
     )
 }

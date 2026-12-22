@@ -496,6 +496,56 @@ internal class StandbyOverlay(
         }
     }
 
+    private var pixelShiftEnabled = false
+    private var lyricsShift = StandbyPixelShift.ZERO
+    private var songShift = StandbyPixelShift.ZERO
+    private var clockShift = StandbyPixelShift.ZERO
+    private var lyricsTransitionY = 0f
+
+    private val pixelShiftTick = object : Runnable {
+        override fun run() {
+            if (!pixelShiftEnabled || released) return
+            if (!isExiting && lifetime.allowsUpdates && root.isShown) {
+                lyricsShift = lyricsShift.next()
+                songShift = songShift.next()
+                clockShift = clockShift.next()
+                applyPixelShifts()
+                if (!appliedPlaying) acquireDrawWakeLock()
+            }
+            mainHandler.postDelayed(this, StandbyPixelShift.INTERVAL_MS)
+        }
+    }
+
+    private fun setPixelShiftEnabled(enabled: Boolean) {
+        if (pixelShiftEnabled == enabled) return
+        pixelShiftEnabled = enabled
+        if (enabled) {
+            mainHandler.postDelayed(pixelShiftTick, StandbyPixelShift.INTERVAL_MS)
+        } else {
+            mainHandler.removeCallbacks(pixelShiftTick)
+            lyricsShift = StandbyPixelShift.ZERO
+            songShift = StandbyPixelShift.ZERO
+            clockShift = StandbyPixelShift.ZERO
+            applyPixelShifts()
+        }
+    }
+
+    private fun applyPixelShifts() {
+        fun View.shift(offset: StandbyPixelShift) {
+            translationX = offset.x.toFloat()
+            translationY = offset.y.toFloat()
+        }
+        // 滚动由歌词列负责，视窗只叠加无歌词过渡和防烧屏偏移。
+        lyricsViewport.translationX = lyricsShift.x.toFloat()
+        lyricsViewport.translationY = lyricsTransitionY + lyricsShift.y
+        titleView.shift(songShift)
+        artistView.shift(songShift)
+        minimalTrackRow?.shift(songShift)
+        clockTimeView.shift(clockShift)
+        clockExtraView.shift(clockShift)
+        minimalClockRow?.shift(clockShift)
+    }
+
     private val clockTickRunnable = object : Runnable {
         override fun run() {
             clockTickScheduled = false
@@ -1128,6 +1178,7 @@ internal class StandbyOverlay(
         prefsOverride: SharedPreferences? = null,
     ) {
         if (released || isExiting || !lifetime.allowsUpdates) return
+        setPixelShiftEnabled(style.standbyBurnInProtection)
         val activePlayback = playing && aodActive
         appliedPlaying = activePlayback
         val targetOrientationMode = StandbyAodPolicy.sanitizeOrientationMode(style.standbyOrientationMode)
@@ -1900,7 +1951,8 @@ internal class StandbyOverlay(
         titleRow.alpha = frame.normalHeaderAlpha
         artistRow.alpha = frame.normalHeaderAlpha
         lyricsViewport.alpha = frame.lyricsAlpha
-        lyricsViewport.translationY = frame.lyricsTranslationY
+        lyricsTransitionY = frame.lyricsTranslationY
+        lyricsViewport.translationY = lyricsTransitionY + lyricsShift.y
 
         if (clamped <= 0f) {
             container.visibility = if (minimalModeActive) View.VISIBLE else View.GONE
@@ -3869,6 +3921,7 @@ internal class StandbyOverlay(
         cancelNotification()
         stopChargingUpdates()
         released = true
+        mainHandler.removeCallbacks(pixelShiftTick)
         syncOrientationListener()
         root.onAttachedToWindowCallback = null
         contentRowView?.beforePanelMeasure = null
@@ -5107,7 +5160,11 @@ internal class StandbyOverlay(
                 acquireDrawWakeLock()
             }
         }
-        val standbyStyle = style.copy(wordSyncEffect = true, interludeDots = true)
+        val standbyStyle = style.copy(
+            wordSyncEffect = style.standbyWordSyncEffect &&
+                (style.standbyInterludeDots || AodWordProgress.interludeRange() == null),
+            interludeDots = style.standbyInterludeDots,
+        )
         itemViews.forEachIndexed { index, itemView ->
             if (index != activeIndex) {
                 itemView.unbindWordSync()
@@ -5383,7 +5440,7 @@ internal class StandbyOverlay(
             .orEmpty()
         val moves = abs(startColumnY - targetY) >= 0.5f ||
             (0 until count).any { abs(startVisual[it] - endVisual[it]) >= 0.5f }
-        if (!animate || !root.isShown || (!moves && activeInserts.isEmpty())) {
+        if (!animate || appliedStyle?.standbyLyricScroll == false || !root.isShown || (!moves && activeInserts.isEmpty())) {
             waveGeneration++
             scrollAnimator?.cancel()
             scrollAnimator = null
@@ -8255,6 +8312,8 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         )
     }
     val artistRow = LinearLayout(context).apply {
+        clipChildren = false
+        clipToPadding = false
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.END
         isBaselineAligned = true
@@ -8677,6 +8736,11 @@ internal fun NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
             val isTitle = metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true
             val isInterlude = metadata?.getBoolean(LyricMetadataKeys.INSTRUMENTAL) == true ||
                 LyriconDataBridge.isInterludeIndicatorText(line.text)
+            if (isInterlude && !style.standbyInterludeDots) {
+                // 间奏期间保持上一句的位置，前奏则等待首句。
+                if (index == timeline.currentIndex) mappedCurrentIndex = result.lastIndex
+                return@forEachIndexed
+            }
             val isOverlapping = metadata?.getBoolean(LyricMetadataKeys.OVERLAPPING_LYRICS_GROUP) == true
             val mainText = line.text?.trim().orEmpty()
             val mainAlignedRight = line.isAlignedRight

@@ -873,6 +873,9 @@
     <string name="option_aod_standby_animated_cover_always">始终</string>
     <string name="summary_aod_standby_animated_cover_always">非动态封面也使用该样式</string>
     <string name="title_aod_standby_lock_screen_cover_tap">锁屏封面点击进入Standby</string>
+    <string name="summary_aod_standby_lyric_scroll">换句时平滑滚动到当前歌词</string>
+    <string name="title_aod_standby_burn_in_protection">减少烧屏可能性</string>
+    <string name="summary_aod_standby_burn_in_protection">每分钟将歌词、歌曲信息和时间日期分别随机移动几个像素</string>
     <string name="title_aod_standby_prevent_screen_off">阻止锁屏状态下Standby息屏</string>
     <string name="title_aod_standby_manual_exit_mode">退出方式</string>
     <string name="option_aod_standby_manual_exit_cover_tap">点击封面</string>

@@ -100,14 +100,18 @@ internal fun LazyListScope.aodSettingsTabContent(
                 }
             }
             item(key = "aod_effects_group") {
-                AnimatedVisibility(
-                    visible = !state.isStandbyStyle,
-                    enter = SectionEnter,
-                    exit = SectionExit,
-                ) {
-                    Column {
-                        SmallTitle(text = stringResource(R.string.title_aod_section_lyric_motion))
-                        AodDynamicEffectsCard(state)
+                Column {
+                    SmallTitle(text = stringResource(R.string.title_aod_section_lyric_motion))
+                    AodDynamicEffectsCard(state)
+                    if (state.isStandbyStyle) {
+                        WorkspaceCard {
+                            SwitchPreference(
+                                title = stringResource(R.string.title_aod_standby_burn_in_protection),
+                                summary = stringResource(R.string.summary_aod_standby_burn_in_protection),
+                                checked = state.standbyBurnInProtection,
+                                onCheckedChange = state::updateStandbyBurnInProtection,
+                            )
+                        }
                     }
                 }
             }
@@ -702,24 +706,27 @@ private fun AodDynamicEffectsCard(state: AodSettingsState) {
             SwitchPreference(
                 title = stringResource(R.string.title_aod_word_sync_effect),
                 summary = stringResource(R.string.summary_aod_word_sync_effect),
-                checked = state.wordSyncEffect,
-                onCheckedChange = state::updateWordSyncEffect,
+                checked = if (state.isStandbyStyle) state.standbyWordSyncEffect else state.wordSyncEffect,
+                onCheckedChange = if (state.isStandbyStyle) state::updateStandbyWordSyncEffect else state::updateWordSyncEffect,
             )
         }
         if (state.spec.interludeDotsKey != null) {
             SwitchPreference(
                 title = stringResource(R.string.title_aod_interlude_dots),
                 summary = stringResource(R.string.summary_aod_interlude_dots),
-                checked = state.interludeDots,
-                onCheckedChange = state::updateInterludeDots,
+                checked = if (state.isStandbyStyle) state.standbyInterludeDots else state.interludeDots,
+                onCheckedChange = if (state.isStandbyStyle) state::updateStandbyInterludeDots else state::updateInterludeDots,
             )
         }
         if (state.spec.lyricScrollKey != null) {
             SwitchPreference(
                 title = stringResource(R.string.title_aod_lyric_scroll),
-                summary = stringResource(R.string.summary_aod_lyric_scroll),
-                checked = state.lyricScroll,
-                onCheckedChange = state::updateLyricScroll,
+                summary = stringResource(
+                    if (state.isStandbyStyle) R.string.summary_aod_standby_lyric_scroll
+                    else R.string.summary_aod_lyric_scroll,
+                ),
+                checked = if (state.isStandbyStyle) state.standbyLyricScroll else state.lyricScroll,
+                onCheckedChange = if (state.isStandbyStyle) state::updateStandbyLyricScroll else state::updateLyricScroll,
             )
         }
     }
