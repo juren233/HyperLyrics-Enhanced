@@ -127,6 +127,11 @@ internal class WordSyncRenderer(private val view: LyricLineView) : LineRenderer 
         val target = exactTargetWidth(posMs, model)
         cancelSwitchCatchUp()
         progressAnimator.jumpTo(target)
+        if (target < model.width) {
+            progressAnimator.hasFinished = false
+            state.isScrollFinished = false
+        }
+        if (target <= 0f) progressAnimator.hasStarted = false
         updateScrollState(model, state, viewWidth)
         lastPosition = posMs
         notifyProgress(model)
@@ -226,22 +231,17 @@ internal class WordSyncRenderer(private val view: LyricLineView) : LineRenderer 
 
     private fun exactTargetWidth(posMs: Long, model: LyricModel, word: WordModel? = null): Float {
         val w = word ?: model.wordTimingNavigator.first(posMs)
-        return when {
-            w != null -> interpolateWordWidth(posMs, w)
-            posMs >= model.end -> model.width
-            posMs <= model.begin -> 0f
-            else -> progressAnimator.currentWidth
-        }
+        return if (w != null) interpolateWordWidth(posMs, w) else gapWidth(posMs, model)
     }
 
-    private fun animationTargetWidth(posMs: Long, model: LyricModel, word: WordModel? = null): Float {
-        val w = word ?: model.wordTimingNavigator.first(posMs)
-        return when {
-            w != null -> w.endPosition
-            posMs >= model.end -> model.width
-            posMs <= model.begin -> 0f
-            else -> progressAnimator.currentWidth
-        }
+    private fun animationTargetWidth(posMs: Long, model: LyricModel, word: WordModel?): Float =
+        word?.endPosition ?: gapWidth(posMs, model)
+
+    // 右半句可能已唱完，但整行还在等伴唱结束。重绑或跳转后不能依赖动画器的旧宽度。
+    private fun gapWidth(posMs: Long, model: LyricModel): Float {
+        if (posMs >= model.end) return model.width
+        val previous = model.wordTimingNavigator.findPreviousEntry(posMs) ?: return 0f
+        return if (previous === model.words.last()) model.width else previous.endPosition
     }
 
     private fun interpolateWordWidth(posMs: Long, word: WordModel): Float =
