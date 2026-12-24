@@ -170,7 +170,12 @@ object NotificationMediaAodLyricHooker {
                     position = position ?: LyriconDataBridge.currentPosition,
                     controllerEntries = controllerEntries,
                 )
-                if (lyricChanged || refreshNextSongPreview) {
+                val refreshStandbyNoLyric = controllerEntries.any { (_, state) ->
+                    !state.noLyricPendingConfirmed &&
+                        state.noLyricPendingSinceUptimeMs > 0L &&
+                        (state.fullAod || state.manualLockScreenStandby || state.chargingWakeStandby)
+                }
+                if (lyricChanged || refreshNextSongPreview || refreshStandbyNoLyric) {
                     controllerEntries.forEach { (controller, state) ->
                         if (state.fullAod || state.manualLockScreenStandby || state.chargingWakeStandby) {
                             safeApply(controller, state)
@@ -552,6 +557,10 @@ object NotificationMediaAodLyricHooker {
             removeOverlay(state)
             removeStandbyOverlay(state)
             state.noLyricExitSuppressionKey = null
+            cancelNoLyricPendingTimeout(state)
+            state.noLyricPendingTrackKey = null
+            state.noLyricPendingSinceUptimeMs = 0L
+            state.noLyricPendingConfirmed = false
         }
         states.clear()
         if (lyricsAvailabilityListenerRegistered) {
@@ -613,6 +622,35 @@ object NotificationMediaAodLyricHooker {
         SystemClock.uptimeMillis()
     } catch (_: RuntimeException) {
         System.nanoTime() / 1_000_000L
+    }
+
+    internal fun cancelNoLyricPendingTimeout(state: ControllerState) {
+        state.noLyricPendingTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        state.noLyricPendingTimeoutRunnable = null
+    }
+
+    internal fun scheduleNoLyricPendingTimeout(
+        controller: Any,
+        state: ControllerState,
+        delayMs: Long,
+    ) {
+        cancelNoLyricPendingTimeout(state)
+        val controllerRef = WeakReference(controller)
+        val stateRef = WeakReference(state)
+        val runnable = object : Runnable {
+            override fun run() {
+                val currentController = controllerRef.get() ?: return
+                val currentState = stateRef.get() ?: return
+                if (currentState.noLyricPendingTimeoutRunnable !== this) return
+                currentState.noLyricPendingTimeoutRunnable = null
+                if (currentState.noLyricPendingConfirmed) return
+                val tracked = synchronized(states) { states[currentController] === currentState }
+                if (!tracked) return
+                safeApply(currentController, currentState)
+            }
+        }
+        state.noLyricPendingTimeoutRunnable = runnable
+        mainHandler.postDelayed(runnable, delayMs.coerceAtLeast(1L))
     }
 
     /** 息屏复位直进解锁抑制态，并将亮屏手动 Standby 无缝移交给即将到来的息屏 AOD。 */
@@ -1288,6 +1326,28 @@ object NotificationMediaAodLyricHooker {
                 )
             }
             if (becomesVisible) {
+                val context = state.standbyOverlay?.root?.context
+                    ?: state.overlay?.root?.context
+                    ?: header.context
+                val interactive = runCatching {
+                    context.getSystemService(PowerManager::class.java)?.isInteractive
+                }.getOrNull() != false
+                val inNonInteractiveFullAod = !interactive && (
+                    state.fullAod ||
+                        (state.pendingFullAodGraceUntilMs > 0L && monotonicUptimeMs() < state.pendingFullAodGraceUntilMs)
+                )
+                if (inNonInteractiveFullAod) {
+                    if (BuildConfig.DEBUG) {
+                        HookLogger.i(
+                            TAG,
+                            "AOD_HEADER_VIS_IGNORED header=0x" +
+                                System.identityHashCode(header).toString(16) +
+                                ", fullAod=${state.fullAod}, " +
+                                "graceRemainingMs=${(state.pendingFullAodGraceUntilMs - monotonicUptimeMs()).coerceAtLeast(0L)}",
+                        )
+                    }
+                    return@forEach
+                }
                 if (overlay != null && overlay.root.isShown) {
                     overlay.root.visibility = View.GONE
                     hiddenCount++
@@ -1298,7 +1358,6 @@ object NotificationMediaAodLyricHooker {
                 ) {
                     state.enteringFromDesktop = false
                     state.pendingFullAodGraceUntilMs = 0L
-                    val context = state.standbyOverlay?.root?.context ?: header.context
                     val animateExit = shouldAnimateStandbyExit(context)
                     dismissStandbyOverlay(
                         state = state,
@@ -1470,6 +1529,10 @@ object NotificationMediaAodLyricHooker {
     /** 硬销毁：同步立即释放并摘除（detach / releaseAll / 切换样式 / 宿主变更）。 */
     internal fun removeStandbyOverlay(state: ControllerState) {
         clearChargingWakeState(state)
+        cancelNoLyricPendingTimeout(state)
+        state.noLyricPendingTrackKey = null
+        state.noLyricPendingSinceUptimeMs = 0L
+        state.noLyricPendingConfirmed = false
         state.manualLockScreenStandby = false
         val standby = state.standbyOverlay ?: return
         state.standbyOverlay = null

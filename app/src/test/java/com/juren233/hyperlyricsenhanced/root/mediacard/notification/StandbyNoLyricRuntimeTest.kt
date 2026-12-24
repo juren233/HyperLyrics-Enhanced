@@ -836,4 +836,138 @@ class StandbyNoLyricRuntimeTest {
             session.release()
         }
     }
+
+    @Test
+    fun `resolveStandbyAvailability keeps lyrics and clean title artist under NetEase car lyrics pollution`() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("test_netease_car_lyrics", Context.MODE_PRIVATE)
+        prefs.edit(commit = true) {
+            clear()
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+        }
+        val pkg = "com.netease.cloudmusic"
+        val session = android.media.session.MediaSession(context, "netease-car-lyrics").apply { isActive = true }
+        shadowOf(session.controller).setPackageName(pkg)
+        val pollutedMeta = android.media.MediaMetadata.Builder()
+            .putString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID, "1382576173")
+            .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, "It's new, the shape of your body")
+            .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, "Cruel Summer - Taylor Swift")
+            .putString(android.media.MediaMetadata.METADATA_KEY_DISPLAY_TITLE, "Cruel Summer")
+            .putString(android.media.MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, "Taylor Swift")
+            .putString(android.media.MediaMetadata.METADATA_KEY_ALBUM, "Lover")
+            .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, 178_000L)
+            .build()
+        session.setMetadata(pollutedMeta)
+        shadowOf(session.controller).setMetadata(pollutedMeta)
+        shadowOf(session.controller).setPlaybackState(
+            android.media.session.PlaybackState.Builder()
+                .setState(android.media.session.PlaybackState.STATE_PLAYING, 25_000L, 1f)
+                .build(),
+        )
+
+        class FakeMediaData(
+            @JvmField val isPlaying: Boolean,
+            @JvmField val packageName: String,
+            @JvmField val song: String,
+            @JvmField val artist: String,
+        )
+        class FakeHolder(
+            @JvmField val player: android.view.ViewGroup,
+            @JvmField val titleText: android.widget.TextView,
+            @JvmField val artistText: android.widget.TextView,
+        )
+        class FakeController(
+            @JvmField val holder: FakeHolder,
+            @JvmField val mediaData: FakeMediaData,
+            @JvmField val mediaController: android.media.session.MediaController,
+        )
+
+        val player = FrameLayout(activity)
+        val titleView = android.widget.TextView(activity).apply { text = "It's new, the shape of your body" }
+        val artistView = android.widget.TextView(activity).apply { text = "Cruel Summer - Taylor Swift" }
+        val holder = FakeHolder(player, titleView, artistView)
+        val mediaData = FakeMediaData(
+            isPlaying = true,
+            packageName = pkg,
+            song = "It's new, the shape of your body",
+            artist = "Cruel Summer - Taylor Swift",
+        )
+        val controller = FakeController(holder, mediaData, session.controller)
+        val api = NativeApi.createForTest(FakeHolder::class.java, FakeController::class.java, FakeMediaData::class.java)
+        val state = ControllerState(mediaData = mediaData, holder = holder)
+
+        LyriconDataBridge.updateLyricPackage(pkg)
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "1382576173",
+                name = "Cruel Summer",
+                artist = "Taylor Swift",
+                duration = 178_000L,
+                lyrics = listOf(
+                    RichLyricLine(begin = 0L, end = 20_000L, text = "Fever dream high"),
+                    RichLyricLine(begin = 20_000L, end = 40_000L, text = "It's new, the shape of your body"),
+                ),
+            ),
+        )
+        LyriconDataBridge.updatePosition(25_000L)
+        com.juren233.hyperlyricsenhanced.common.media.MediaSessionMetadataAdapter.resetProcessState()
+        NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
+
+        try {
+            val availability = NotificationMediaAodLyricHooker.resolveStandbyAvailability(
+                controller = controller,
+                state = state,
+                api = api,
+                holder = holder,
+                player = player,
+                mediaData = mediaData,
+                textStyle = lockScreenAodTextStyle(prefs),
+            )
+            assertTrue("车载歌词污染不得导致 lyricMatchesCurrentTrack=false", availability.lyricMatchesCurrentTrack)
+            assertEquals(StandbyNoLyricState.HAS_LYRICS, availability.noLyricState)
+            assertTrue("Standby 必须产出完整歌词行", availability.preparedLines.isNotEmpty())
+            assertEquals("Cruel Summer", availability.title)
+            assertEquals("Taylor Swift", availability.artist)
+            assertFalse(availability.isUntimedLyrics)
+
+            // 切到 Apple Music 正常路径不受影响（processVerdict 对 Apple Music 返回 null，保留原始差异歌名）
+            val applePkg = OfficialProviderCatalog.APPLE_MUSIC_PACKAGE_NAME
+            val appleMeta = android.media.MediaMetadata.Builder()
+                .putString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID, "am-1")
+                .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, "Original Title")
+                .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, "Artist AM")
+                .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, 180_000L)
+                .build()
+            session.setMetadata(appleMeta)
+            shadowOf(session.controller).setMetadata(appleMeta)
+            shadowOf(session.controller).setPackageName(applePkg)
+            val appleMediaData = FakeMediaData(true, applePkg, "Original Title", "Artist AM")
+            LyriconDataBridge.updateLyricPackage(applePkg)
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "am-1",
+                    name = "中文译名",
+                    artist = "Artist AM",
+                    duration = 180_000L,
+                    lyrics = listOf(RichLyricLine(begin = 0L, end = 20_000L, text = "Apple line")),
+                ),
+            )
+            val appleAvailability = NotificationMediaAodLyricHooker.resolveStandbyAvailability(
+                controller = FakeController(holder, appleMediaData, session.controller),
+                state = ControllerState(mediaData = appleMediaData, holder = holder),
+                api = api,
+                holder = holder,
+                player = player,
+                mediaData = appleMediaData,
+                textStyle = lockScreenAodTextStyle(prefs),
+            )
+            assertTrue(appleAvailability.lyricMatchesCurrentTrack)
+            assertEquals("Original Title", appleAvailability.title)
+            assertEquals("Artist AM", appleAvailability.artist)
+        } finally {
+            NotificationMediaAodLyricHooker.prefsOverrideForTest = null
+            com.juren233.hyperlyricsenhanced.common.media.MediaSessionMetadataAdapter.resetProcessState()
+            session.release()
+        }
+    }
 }

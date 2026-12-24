@@ -373,4 +373,190 @@ class StandbyNoLyricPolicyTest {
         // 同名不同歌手 → 不匹配
         assertFalse(StandbyNoLyricPolicy.doesLyricMatchMediaTrack("Canon", "Artist B", "Canon", "Artist A"))
     }
+
+    @Test
+    fun `doesLyricMatchMediaTrack handles car lyrics pollution, mediaId, album subtitle, and rejects mismatch`() {
+        // 1. 网易云车载歌词：TITLE 为当前歌词句、ARTIST 为「歌名 - 歌手」、MEDIA_ID 匹配
+        assertTrue(
+            StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+                mediaTitle = "It's new, the shape of your body",
+                mediaArtist = "Cruel Summer - Taylor Swift",
+                lyricTitle = "Cruel Summer",
+                lyricArtist = "Taylor Swift",
+                mediaId = "1382576173",
+                lyricSongId = "1382576173",
+                mediaAlbum = "Lover",
+            ),
+        )
+        // 跨命名空间 mediaId 不等时不得误杀，继续按组合歌手串匹配成功
+        assertTrue(
+            StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+                mediaTitle = "It's new, the shape of your body",
+                mediaArtist = "Cruel Summer - Taylor Swift",
+                lyricTitle = "Cruel Summer",
+                lyricArtist = "Taylor Swift",
+                mediaId = "1382576173",
+                lyricSongId = "netease_other_key",
+            ),
+        )
+
+        // 2. 无 mediaId 车载歌词：Salt Player（歌手 - 歌名）与酷狗（歌手-歌名）
+        assertTrue(
+            StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+                mediaTitle = "教佢揸车揾戏嚟做",
+                mediaArtist = "许冠杰 - 跟佢做个 FRIEND",
+                lyricTitle = "跟佢做个 FRIEND",
+                lyricArtist = "许冠杰",
+            ),
+        )
+        assertTrue(
+            StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+                mediaTitle = "某个歌词句",
+                mediaArtist = "Taylor Swift-Cruel Summer",
+                lyricTitle = "Cruel Summer",
+                lyricArtist = "Taylor Swift",
+            ),
+        )
+
+        // 3. 仅污染标题 + 干净歌手（小米音乐形态）：时长误差 <= 5s 匹配，相差大拒绝，未确认污染拒绝
+        assertTrue(
+            StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+                mediaTitle = "当前歌词行",
+                mediaArtist = "LAUV",
+                lyricTitle = "Love Somebody",
+                lyricArtist = "LAUV",
+                sessionPolluted = true,
+                mediaDurationMs = 180_000L,
+                lyricDurationMs = 184_500L,
+            ),
+        )
+        assertFalse(
+            StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+                mediaTitle = "当前歌词行",
+                mediaArtist = "LAUV",
+                lyricTitle = "Love Somebody",
+                lyricArtist = "LAUV",
+                sessionPolluted = true,
+                mediaDurationMs = 180_000L,
+                lyricDurationMs = 195_000L,
+            ),
+        )
+        assertFalse(
+            StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+                mediaTitle = "另一首歌名",
+                mediaArtist = "LAUV",
+                lyricTitle = "Love Somebody",
+                lyricArtist = "LAUV",
+                sessionPolluted = false,
+                mediaDurationMs = 180_000L,
+                lyricDurationMs = 180_000L,
+            ),
+        )
+
+        // 4. 通知副标题「歌手 - 专辑」：TITLE=歌名, ARTIST=歌手 - 专辑, ALBUM=专辑
+        assertTrue(
+            StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+                mediaTitle = "Fun",
+                mediaArtist = "Sasha Alex Sloan - Fun",
+                lyricTitle = "Fun",
+                lyricArtist = "Sasha Alex Sloan",
+                mediaAlbum = "Fun",
+            ),
+        )
+
+        // 5. 防回归：切歌旧歌词（组合串拼不出新歌）与同名不同歌手仍严格返回 false
+        assertFalse(
+            StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+                mediaTitle = "New Song Lyric",
+                mediaArtist = "New Song - Artist B",
+                lyricTitle = "Old Song",
+                lyricArtist = "Artist A",
+            ),
+        )
+        assertFalse(
+            StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
+                mediaTitle = "Canon",
+                mediaArtist = "Artist B",
+                lyricTitle = "Canon",
+                lyricArtist = "Artist A",
+                mediaAlbum = "Album B",
+            ),
+        )
+    }
+    @Test
+    fun `no body standby fallback waits for settled sources and respects untimed marker and pure music priority`() {
+        assertEquals(
+            StandbyNoLyricState.LOADING_OR_PENDING,
+            StandbyNoLyricPolicy.evaluateNoLyricState(
+                isTextMode = false,
+                hasActualLyrics = false,
+                pureMusicKeywordMatch = false,
+                finalUnavailable = false,
+                untimedMarkerWithoutBody = false,
+                hasPendingThirdPartyProbe = false,
+                noLyricWaitMs = StandbyNoLyricPolicy.NO_LYRIC_SAFE_WAIT_MS - 1L,
+            ),
+        )
+        assertEquals(
+            StandbyNoLyricState.CONFIRMED_NO_LYRICS,
+            StandbyNoLyricPolicy.evaluateNoLyricState(
+                isTextMode = false,
+                hasActualLyrics = false,
+                pureMusicKeywordMatch = false,
+                finalUnavailable = false,
+                untimedMarkerWithoutBody = false,
+                hasPendingThirdPartyProbe = false,
+                noLyricWaitMs = StandbyNoLyricPolicy.NO_LYRIC_SAFE_WAIT_MS,
+            ),
+        )
+        assertEquals(
+            StandbyNoLyricState.LOADING_OR_PENDING,
+            StandbyNoLyricPolicy.evaluateNoLyricState(
+                isTextMode = false,
+                hasActualLyrics = false,
+                pureMusicKeywordMatch = false,
+                finalUnavailable = false,
+                untimedMarkerWithoutBody = false,
+                hasPendingThirdPartyProbe = true,
+                noLyricWaitMs = 99_999L,
+            ),
+        )
+        assertEquals(
+            StandbyNoLyricState.LOADING_OR_PENDING,
+            StandbyNoLyricPolicy.evaluateNoLyricState(
+                isTextMode = false,
+                hasActualLyrics = false,
+                pureMusicKeywordMatch = false,
+                finalUnavailable = false,
+                untimedMarkerWithoutBody = true,
+                hasPendingThirdPartyProbe = true,
+                noLyricWaitMs = 0L,
+            ),
+        )
+        assertEquals(
+            StandbyNoLyricState.CONFIRMED_NO_LYRICS,
+            StandbyNoLyricPolicy.evaluateNoLyricState(
+                isTextMode = false,
+                hasActualLyrics = false,
+                pureMusicKeywordMatch = false,
+                finalUnavailable = false,
+                untimedMarkerWithoutBody = true,
+                hasPendingThirdPartyProbe = false,
+                noLyricWaitMs = 0L,
+            ),
+        )
+        assertEquals(
+            StandbyNoLyricState.HAS_LYRICS,
+            StandbyNoLyricPolicy.evaluateNoLyricState(
+                isTextMode = false,
+                hasActualLyrics = true,
+                pureMusicKeywordMatch = false,
+                finalUnavailable = false,
+                untimedMarkerWithoutBody = false,
+                hasPendingThirdPartyProbe = false,
+                noLyricWaitMs = 99_999L,
+            ),
+        )
+    }
+
 }

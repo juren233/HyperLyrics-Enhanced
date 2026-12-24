@@ -50,17 +50,15 @@ class StandbyAnimatedCoverTest {
         assertEquals(0f, fullHeight.coverLeft, 0.001f)
         assertEquals(0f, fullHeight.coverTop, 0.001f)
         assertEquals(340f, fullHeight.coverSide, 0.001f)
-        val expectedCoreOffset = minOf(
-            42f * StandbyAodPolicy.FULL_HEIGHT_CORE_LEFT_OFFSET_CUTOUT_MULTIPLIER,
-            340f * StandbyAodPolicy.FULL_HEIGHT_CORE_LEFT_OFFSET_MAX_HEIGHT_RATIO,
-        )
-        assertEquals(expectedCoreOffset, fullHeight.coverCoreLeftOffset, 0.001f)
-        assertTrue("动态封面核心应充分右移以扩大左侧模糊区、缩短右侧镜像区", fullHeight.coverCoreLeftOffset > 35f)
+        assertEquals(0f, fullHeight.coverCoreLeftOffset, 0.001f)
+        assertTrue("1:1 静态封面应标记为 isStaticFullHeightCover", fullHeight.isStaticFullHeightCover)
         val expectedRightPanel = 340f * StandbyAodPolicy.FULL_HEIGHT_RIGHT_PANEL_LEFT_HEIGHT_RATIO
-        val expectedCoreWidth = minOf(
-            340f,
-            maxOf(expectedRightPanel - 340f * 0.04f - expectedCoreOffset, 340f * 0.86f),
+        val maxSquareCoreWidth = maxOf(
+            760f * StandbyAodPolicy.FULL_HEIGHT_COVER_MAX_CANVAS_FRACTION,
+            340f * StandbyAodPolicy.FULL_HEIGHT_TALL_CORE_WIDTH_HEIGHT_RATIO,
         )
+        val expectedCoreWidth = minOf(340f, maxSquareCoreWidth)
+        assertEquals(340f, expectedCoreWidth, 0.001f)
         assertEquals(expectedCoreWidth, fullHeight.coverCoreWidth, 0.001f)
         assertEquals(
             minOf(340f * StandbyAodPolicy.FULL_HEIGHT_COVER_WIDTH_HEIGHT_RATIO, 760f * StandbyAodPolicy.FULL_HEIGHT_COVER_MAX_CANVAS_FRACTION),
@@ -68,10 +66,27 @@ class StandbyAnimatedCoverTest {
             0.001f,
         )
         assertTrue(fullHeight.coverWidth > fullHeight.coverCoreLeftOffset + fullHeight.coverCoreWidth)
-        assertEquals(maxOf(standard.coverLeft * 1.45f, expectedCoreOffset + 340f * 0.10f), fullHeight.leftBlurWidth, 0.001f)
+        assertEquals(0f, fullHeight.leftBlurWidth, 0.001f)
         assertEquals(standard.rightPanelTop, fullHeight.rightPanelTop, 0.001f)
         assertEquals(expectedRightPanel, fullHeight.rightPanelLeft, 0.001f)
         assertTrue(fullHeight.rightPanelWidth >= 300f)
+
+        val tallFullHeight = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 760f,
+            canvasHeight = 340f,
+            cutoutLeft = 42f,
+            cutoutRight = 0f,
+            density = 1f,
+            fullHeightCover = true,
+            coverAspectRatio = 0.75f,
+        )
+        val expectedCoreOffset = minOf(
+            42f * StandbyAodPolicy.FULL_HEIGHT_CORE_LEFT_OFFSET_CUTOUT_MULTIPLIER,
+            340f * StandbyAodPolicy.FULL_HEIGHT_CORE_LEFT_OFFSET_MAX_HEIGHT_RATIO,
+        )
+        assertFalse("3:4 动态封面不得标记为静态", tallFullHeight.isStaticFullHeightCover)
+        assertEquals(expectedCoreOffset, tallFullHeight.coverCoreLeftOffset, 0.001f)
+        assertEquals(maxOf(standard.coverLeft * 1.45f, expectedCoreOffset + 340f * 0.10f), tallFullHeight.leftBlurWidth, 0.001f)
     }
 
     @Test
@@ -286,7 +301,7 @@ class StandbyAnimatedCoverTest {
         assertTrue(leftOuter.sigmaLeftPx > leftMid.sigmaLeftPx && leftMid.sigmaLeftPx > 0f)
 
         // 2. 封面中心清晰区零模糊且全不透明
-        for (centerX in listOf(leftBlurWidthPx, 450f, coreWidthPx * 0.79f)) {
+        for (centerX in listOf(leftBlurWidthPx, 450f, coreWidthPx * 0.71f)) {
             val sample = StandbyAodPolicy.evaluateProgressiveBlurSample(
                 xPx = centerX,
                 totalWidthPx = totalWidthPx,
@@ -299,9 +314,9 @@ class StandbyAnimatedCoverTest {
             assertEquals(1f, sample.alpha, 0.0001f)
         }
 
-        // 3. 右侧宽幅解耦曲线：模糊于 0.80*core 先起步，透明于 0.84*core 后起步（0.83*core 处已明显模糊但仍全不透明）
+        // 3. 右侧宽幅解耦曲线：模糊于 0.72*core 先起步，透明于 0.77*core 后起步（0.75*core 处已明显模糊但仍全不透明）
         val rightLead = StandbyAodPolicy.evaluateProgressiveBlurSample(
-            xPx = coreWidthPx * 0.83f,
+            xPx = coreWidthPx * 0.75f,
             totalWidthPx = totalWidthPx,
             heightPx = heightPx,
             coreWidthPx = coreWidthPx,
@@ -374,20 +389,36 @@ class StandbyAnimatedCoverTest {
             coverAspectRatio = 0.75f,
         )
 
-        assertTrue(square.coverCoreLeftOffset > 70f)
-        assertEquals(square.coverCoreLeftOffset, tall.coverCoreLeftOffset, 0.001f)
+        assertEquals(0f, square.coverCoreLeftOffset, 0.001f)
+        assertEquals(0f, square.leftBlurWidth, 0.001f)
+        assertTrue(square.isStaticFullHeightCover)
+        assertTrue(tall.coverCoreLeftOffset > 70f)
+        assertFalse(tall.isStaticFullHeightCover)
+        assertEquals(1200f, square.coverCoreWidth, 0.01f)
         assertEquals(1200f * StandbyAodPolicy.FULL_HEIGHT_TALL_CORE_WIDTH_HEIGHT_RATIO, tall.coverCoreWidth, 0.01f)
-        assertTrue(
-            "1:1 核心画面右移后仍应在歌词栏前留足缓冲",
-            square.coverCoreLeftOffset + square.coverCoreWidth <= square.rightPanelLeft - 40f,
+        assertEquals(
+            "1:1 静态封面左移后应与右栏歌词左缘保留 0.115H 呼吸带",
+            1200f * 0.115f,
+            square.rightPanelLeft - (square.coverCoreLeftOffset + square.coverCoreWidth),
+            0.5f,
         )
         assertEquals("切换 1:1 与 3:4 时总宽度必须恒定", square.coverWidth, tall.coverWidth, 0.001f)
         assertEquals("切换 1:1 与 3:4 时右栏歌词左缘必须恒定", square.rightPanelLeft, tall.rightPanelLeft, 0.001f)
         assertTrue(tall.leftBlurWidth >= 140f * 1.45f)
 
-        // 右移后的核心区配合 coreLeftPx，核心清晰区零模糊，右缘 0.80*coreW..0.84*coreW 仍满足模糊先于透明
+        val (sqScaleX, sqScaleY, _) = StandbyAodPolicy.computeCropTransformSpec(
+            viewWidth = square.coverCoreWidth,
+            viewHeight = square.coverSide,
+            contentWidth = 1000,
+            contentHeight = 1000,
+            fallbackAspectRatio = 1f,
+        )
+        assertEquals("横屏 1:1 封面必须零裁切 (scaleX=1f)", 1f, sqScaleX, 0.001f)
+        assertEquals("横屏 1:1 封面必须零裁切 (scaleY=1f)", 1f, sqScaleY, 0.001f)
+
+        // 右移后的核心区配合 coreLeftPx，核心清晰区零模糊，右缘 0.72*coreW..0.77*coreW 仍满足模糊先于透明
         val shiftedLead = StandbyAodPolicy.evaluateProgressiveBlurSample(
-            xPx = tall.coverCoreLeftOffset + tall.coverCoreWidth * 0.82f,
+            xPx = tall.coverCoreLeftOffset + tall.coverCoreWidth * 0.75f,
             totalWidthPx = tall.coverWidth,
             heightPx = tall.coverSide,
             coreWidthPx = tall.coverCoreWidth,
@@ -398,8 +429,9 @@ class StandbyAnimatedCoverTest {
         assertTrue(shiftedLead.sigmaRightPx > 0.1f)
         assertEquals(1f, shiftedLead.alpha, 0.0001f)
 
-        // 右侧渐进模糊起点右移至 0.80*coreW 且终点外扩至 1.32H 后，封面右缘内部模糊更轻柔
-        val maxRightSigma = square.coverSide * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
+        // 静态 1:1 封面采用 0.74/0.80/0.048/1.3/0.45 档位，3:4 动态保持 0.72/0.77/0.042/1.5/0.38。
+        val maxStaticRightSigma = square.coverSide * StandbyAodPolicy.FULL_HEIGHT_STATIC_RIGHT_BLUR_MAX_SIGMA_FRACTION
+        val maxDynamicRightSigma = tall.coverSide * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
         val squareAtCoreRight = StandbyAodPolicy.evaluateProgressiveBlurSample(
             xPx = square.coverCoreLeftOffset + square.coverCoreWidth,
             totalWidthPx = square.coverWidth,
@@ -408,10 +440,11 @@ class StandbyAnimatedCoverTest {
             leftBlurWidthPx = square.leftBlurWidth,
             fadeFraction = 1f,
             coreLeftPx = square.coverCoreLeftOffset,
+            isStaticCover = square.isStaticFullHeightCover,
         )
         assertTrue(
-            "1:1 封面右缘内部模糊应更轻柔（<30% maxSigma）: ${squareAtCoreRight.sigmaRightPx}/$maxRightSigma",
-            squareAtCoreRight.sigmaRightPx < maxRightSigma * 0.30f,
+            "1:1 静态封面右缘内部模糊应保持柔和（<40% maxSigma）: ${squareAtCoreRight.sigmaRightPx}/$maxStaticRightSigma",
+            squareAtCoreRight.sigmaRightPx < maxStaticRightSigma * 0.40f,
         )
         val tallAtCoreRight = StandbyAodPolicy.evaluateProgressiveBlurSample(
             xPx = tall.coverCoreLeftOffset + tall.coverCoreWidth,
@@ -421,10 +454,11 @@ class StandbyAnimatedCoverTest {
             leftBlurWidthPx = tall.leftBlurWidth,
             fadeFraction = 1f,
             coreLeftPx = tall.coverCoreLeftOffset,
+            isStaticCover = tall.isStaticFullHeightCover,
         )
         assertTrue(
-            "3:4 封面右缘内部模糊应更轻柔（<20% maxSigma）: ${tallAtCoreRight.sigmaRightPx}/$maxRightSigma",
-            tallAtCoreRight.sigmaRightPx < maxRightSigma * 0.20f,
+            "3:4 动态封面右缘内部模糊应保持柔和（<30% maxSigma）: ${tallAtCoreRight.sigmaRightPx}/$maxDynamicRightSigma",
+            tallAtCoreRight.sigmaRightPx < maxDynamicRightSigma * 0.30f,
         )
         val previewFull = StandbyAodPolicy.resolveLayoutMetrics(
             canvasWidth = StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP,
@@ -435,7 +469,10 @@ class StandbyAnimatedCoverTest {
             fullHeightCover = true,
         )
         assertEquals(
-            StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP * StandbyAodPolicy.FULL_HEIGHT_COVER_WIDTH_HEIGHT_RATIO,
+            minOf(
+                StandbyAodPolicy.REFERENCE_LANDSCAPE_HEIGHT_DP * StandbyAodPolicy.FULL_HEIGHT_COVER_WIDTH_HEIGHT_RATIO,
+                StandbyAodPolicy.REFERENCE_LANDSCAPE_WIDTH_DP * StandbyAodPolicy.FULL_HEIGHT_COVER_MAX_CANVAS_FRACTION,
+            ),
             previewFull.coverWidth,
             0.01f,
         )
@@ -552,7 +589,7 @@ class StandbyAnimatedCoverTest {
     }
 
     @Test
-    fun `mirror edge sigma boost enhances overflow by 8 percent while preserving core clarity and boundary continuity`() {
+    fun `mirror edge sigma boost enhances overflow by 38 percent while preserving core clarity and boundary continuity`() {
         val totalW = 1584f
         val height = 1200f
         val coreLeft = 180f
@@ -563,7 +600,7 @@ class StandbyAnimatedCoverTest {
         val baseRightMax = height * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION // 50.4f
 
         // 1. 中心清晰区保持零模糊、100% 不透明（不因全局抬高 sigma 而变糊）
-        for (x in listOf(leftBlur, (coreLeft + coreRight) * 0.5f, coreLeft + coreWidth * 0.79f)) {
+        for (x in listOf(leftBlur, (coreLeft + coreRight) * 0.5f, coreLeft + coreWidth * 0.71f)) {
             val s = StandbyAodPolicy.evaluateProgressiveBlurSample(
                 xPx = x,
                 totalWidthPx = totalW,
@@ -577,7 +614,7 @@ class StandbyAnimatedCoverTest {
             assertEquals(1f, s.alpha, 0.0001f)
         }
 
-        // 2. 真实画面内部渐进区（coreLeft <= x <= coreRight）与原公式完全一致（未加 8%）
+        // 2. 真实画面内部渐进区（coreLeft <= x <= coreRight）与原公式完全一致（未加 38%）
         val innerLeft = StandbyAodPolicy.evaluateProgressiveBlurSample(
             xPx = coreLeft,
             totalWidthPx = totalW,
@@ -605,7 +642,8 @@ class StandbyAnimatedCoverTest {
         val expectedBaseAtCoreRight = baseRightMax * expectedDRightAtBoundary * kotlin.math.sqrt(expectedDRightAtBoundary)
         assertEquals(expectedBaseAtCoreRight, innerRight.sigmaRightPx, 0.001f)
 
-        // 3. 左右镜像外缘局部增强 8%（左侧 x=0 -> 36*1.08=38.88；右侧 x=1584 -> 50.4*1.08=54.432）
+        // 3. 左右外扩边缘局部增强 38%（左侧 x=0 -> 36*1.38=49.68；右侧 x=1584 -> 50.4*1.38=69.552）
+        val expectedBoostFactor = 1f + StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION
         val leftOuter = StandbyAodPolicy.evaluateProgressiveBlurSample(
             xPx = 0f,
             totalWidthPx = totalW,
@@ -615,7 +653,7 @@ class StandbyAnimatedCoverTest {
             fadeFraction = 1f,
             coreLeftPx = coreLeft,
         )
-        assertEquals(baseLeftMax * 1.08f, leftOuter.sigmaLeftPx, 0.001f)
+        assertEquals(baseLeftMax * expectedBoostFactor, leftOuter.sigmaLeftPx, 0.001f)
         assertEquals(1f, leftOuter.alpha, 0.0001f)
 
         val rightOuter = StandbyAodPolicy.evaluateProgressiveBlurSample(
@@ -627,7 +665,7 @@ class StandbyAnimatedCoverTest {
             fadeFraction = 1f,
             coreLeftPx = coreLeft,
         )
-        assertEquals(baseRightMax * 1.08f, rightOuter.sigmaRightPx, 0.001f)
+        assertEquals(baseRightMax * expectedBoostFactor, rightOuter.sigmaRightPx, 0.001f)
         assertEquals(0f, rightOuter.alpha, 0.0001f)
 
         // 4. 边界 C⁰ 连续 + 外扩方向严格单调递增（±0.5px 内无突变跳变）
@@ -675,9 +713,30 @@ class StandbyAnimatedCoverTest {
         assertTrue(abs(justOutsideRight.sigmaRightPx - innerRight.sigmaRightPx) < 0.25f)
         assertTrue(rightOuter.sigmaRightPx > justOutsideRight.sigmaRightPx && justOutsideRight.sigmaRightPx > innerRight.sigmaRightPx)
 
-        // 5. AGSL 着色器源码与 CPU 公式同源包含 0.08 局部镜像增强、无额外 pass
+        // 5. AGSL 着色器源码与 CPU 公式同源包含渐近浅色带、0.38 早起势糊度增强、无额外 pass
         val agslSource = StandbyCoverFadeEffect.agslPassH1SourceForTest()
+        val vertAgslSource = StandbyCoverFadeEffect.agslVertPassH1SourceForTest()
         assertTrue(agslSource.contains("${StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION}"))
+        assertTrue(agslSource.contains("${StandbyAodPolicy.MIRROR_REACH_INITIAL_SLOPE}"))
+        assertTrue(agslSource.contains("${StandbyAodPolicy.MIRROR_REACH_KNEE_PX}"))
+        assertTrue(agslSource.contains("1.0 - invMLeft * invMLeft"))
+        assertTrue(agslSource.contains("1.0 - invMRight * invMRight"))
+        assertTrue(vertAgslSource.contains("${StandbyAodPolicy.MIRROR_REACH_INITIAL_SLOPE}"))
+        assertTrue(vertAgslSource.contains("1.0 - invMBottom * invMBottom"))
+        assertTrue(agslSource.contains("resolveBleedExpand"))
+        assertTrue(agslSource.contains("bleedSigmaFactor"))
+        assertTrue(vertAgslSource.contains("resolveBleedExpand"))
+        assertTrue(vertAgslSource.contains("bleedSigmaFactor"))
+        assertTrue(agslSource.contains("uBlurStartFrac"))
+        assertTrue(agslSource.contains("uAlphaStartFrac"))
+        assertTrue(agslSource.contains("uMirrorBoost"))
+        assertTrue(agslSource.contains("uSigmaPower"))
+        assertTrue(agslSource.contains("dRightBlur > 0.0 ? pow(dRightBlur, uSigmaPower) : 0.0"))
+        assertTrue(vertAgslSource.contains("uBlurStartFrac"))
+        assertTrue(vertAgslSource.contains("uAlphaStartFrac"))
+        assertTrue(vertAgslSource.contains("uMirrorBoost"))
+        assertTrue(vertAgslSource.contains("uSigmaPower"))
+        assertTrue(vertAgslSource.contains("dBottom > 0.0 ? pow(dBottom, uSigmaPower) : 0.0"))
         assertTrue(agslSource.contains("boostLeft"))
         assertTrue(agslSource.contains("boostRight"))
     }

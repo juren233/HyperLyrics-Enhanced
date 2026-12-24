@@ -69,6 +69,38 @@ class ModuleUpdatePrefs(private val prefs: SharedPreferences) {
         get() = prefs.getLong(KEY_PENDING_VERSION, 0L)
         set(value) = prefs.edit(commit = true) { putLong(KEY_PENDING_VERSION, value) }
 
+    /** 前台发起自更新安装时写入待重拉标记与编码后的导航栈，新进程启动后消费一次。 */
+    var pendingRelaunch: Boolean
+        get() = prefs.getBoolean(KEY_PENDING_RELAUNCH, false)
+        set(value) = prefs.edit(commit = true) { putBoolean(KEY_PENDING_RELAUNCH, value) }
+
+    var pendingRelaunchRoutes: String?
+        get() = prefs.getString(KEY_PENDING_RELAUNCH_ROUTES, null)
+        set(value) = prefs.edit(commit = true) {
+            if (value == null) remove(KEY_PENDING_RELAUNCH_ROUTES) else putString(KEY_PENDING_RELAUNCH_ROUTES, value)
+        }
+
+    fun savePendingRelaunch(routes: String?) {
+        prefs.edit(commit = true) {
+            putBoolean(KEY_PENDING_RELAUNCH, true)
+            if (routes == null) remove(KEY_PENDING_RELAUNCH_ROUTES) else putString(KEY_PENDING_RELAUNCH_ROUTES, routes)
+        }
+    }
+
+    fun consumePendingRelaunchRoutes(): String? {
+        if (!prefs.getBoolean(KEY_PENDING_RELAUNCH, false)) return null
+        val routes = prefs.getString(KEY_PENDING_RELAUNCH_ROUTES, null)
+        clearPendingRelaunch()
+        return routes
+    }
+
+    fun clearPendingRelaunch() {
+        prefs.edit(commit = true) {
+            remove(KEY_PENDING_RELAUNCH)
+            remove(KEY_PENDING_RELAUNCH_ROUTES)
+        }
+    }
+
     /** 「自动更新已开启」通知发过没有；只在首次开启时发一次。 */
     var enabledNoticeShown: Boolean
         get() = prefs.getBoolean(KEY_ENABLED_NOTICE_SHOWN, false)
@@ -86,6 +118,8 @@ class ModuleUpdatePrefs(private val prefs: SharedPreferences) {
         private const val KEY_DEBUG = "debug_variant"
         private const val KEY_LAST_CHECK = "last_check_ms"
         private const val KEY_PENDING_VERSION = "pending_version_code"
+        private const val KEY_PENDING_RELAUNCH = "pending_relaunch"
+        private const val KEY_PENDING_RELAUNCH_ROUTES = "pending_relaunch_routes"
         private const val KEY_ENABLED_NOTICE_SHOWN = "enabled_notice_shown"
 
         /** 下拉里的预设选项；不在其中的值（含升级前选的 2、6 小时）显示为「自定义」。 */

@@ -18,6 +18,7 @@ import com.juren233.hyperlyricsenhanced.provider.auto.ProviderAutoUpdateSchedule
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateProgressNotifier
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateScheduler
 import com.juren233.hyperlyricsenhanced.update.ModuleUpdateSession
+import com.juren233.hyperlyricsenhanced.update.RootPackageInstaller
 import com.juren233.hyperlyricsenhanced.ui.page.ModuleUpdateSessionDialog
 import com.juren233.hyperlyricsenhanced.ui.navigation.AppNavigation
 import com.juren233.hyperlyricsenhanced.ui.navigation.Navigator
@@ -35,6 +36,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 
 class MainActivity : ComponentActivity() {
     private val updateCheckScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -89,10 +91,20 @@ class MainActivity : ComponentActivity() {
         // 模块自动更新：按用户选的频率注册周期任务，到点时补一次检查。
         ModuleUpdateScheduler.refresh(this)
 
-        // 从插件更新通知进入：首页据此打开一键刷新面板（重建时不重复处理）。
-        if (savedInstanceState == null && persistedRoutes == null) OneTapRefreshRequest.handle(intent)
+        // 从插件更新通知进入：首页据此打开一键刷新面板（重建时不重复处理，不被持久化路由跳过）。
+        if (savedInstanceState == null) OneTapRefreshRequest.handle(intent)
         // 从模块更新的进度通知进入：重新显示进度弹窗；没有更新在跑就收起上次留下的进度通知。
-        if (savedInstanceState == null && persistedRoutes == null) ModuleUpdateSession.handleIntent(intent)
+        if (savedInstanceState == null) ModuleUpdateSession.handleIntent(intent)
+        // 前台发起的自更新安装成功后被 root 拉回前台：恢复原导航栈（与 MY_PACKAGE_REPLACED 收尾互不干扰）。
+        if (savedInstanceState == null &&
+            intent?.getBooleanExtra(RootPackageInstaller.EXTRA_MODULE_UPDATE_RELAUNCH, false) == true
+        ) {
+            intent.removeExtra(RootPackageInstaller.EXTRA_MODULE_UPDATE_RELAUNCH)
+            val savedRelaunchRoutes = ModuleUpdatePrefs(this).consumePendingRelaunchRoutes()
+            if (persistedRoutes == null && savedRelaunchRoutes != null) {
+                persistedRoutes = savedRelaunchRoutes
+            }
+        }
         ModuleUpdateProgressNotifier.clearStale(this)
 
         enableEdgeToEdge()
@@ -133,8 +145,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        resumedActivityRef = WeakReference(this)
+        isForegroundResumed = true
+        lastResumedRoutes = navigator?.backStack?.let(PersistentRoutes::encode)
+    }
+
+    override fun onPause() {
+        lastResumedRoutes = navigator?.backStack?.let(PersistentRoutes::encode)
+        if (resumedActivityRef?.get() === this) {
+            resumedActivityRef = null
+            isForegroundResumed = false
+        }
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        if (resumedActivityRef?.get() === this) {
+            resumedActivityRef = null
+            isForegroundResumed = false
+        }
         updateCheckScope.cancel()
         super.onDestroy()
+    }
+
+    companion object {
+        @Volatile
+        private var isForegroundResumed: Boolean = false
+
+        @Volatile
+        private var lastResumedRoutes: String? = null
+
+        @Volatile
+        private var resumedActivityRef: WeakReference<MainActivity>? = null
+
+        /** 供自更新安装瞬间查询当前是否处于前台 resumed 状态以及最新编码后的导航栈。 */
+        internal fun foregroundInstallState(): Pair<Boolean, String?> {
+            val activity = resumedActivityRef?.get()
+            val resumed = isForegroundResumed && activity != null && !activity.isFinishing && !activity.isDestroyed
+            if (!resumed) return false to null
+            val liveRoutes = activity.navigator?.backStack?.let(PersistentRoutes::encode)
+            return true to (liveRoutes ?: lastResumedRoutes)
+        }
     }
 }

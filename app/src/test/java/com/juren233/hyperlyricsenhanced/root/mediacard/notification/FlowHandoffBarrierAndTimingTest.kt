@@ -585,4 +585,231 @@ class FlowHandoffBarrierAndTimingTest {
         cardBmp.recycle()
         standbyBmp.recycle()
     }
+
+    @Test
+    fun `handoff exit after async song switch never flashes previous song cached in syncCurrBitmap`() {
+        val w = 180
+        val h = 320
+        val cardFlow = MediaFlowBackgroundView(activity, appleMusicStyle = true)
+        val standbyFlow = MediaFlowBackgroundView(activity, appleMusicStyle = true)
+        val altArtworkCopy = requireNotNull(MediaFlowArtwork.prepare(altArtworkBmp))
+        val songARefRenderer = AppleLyricsFlowRenderer(activity, artwork)
+        val songARefBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val cardBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val standbyBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val postBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            rootContainer.addView(cardFlow, FrameLayout.LayoutParams(w, h))
+            rootContainer.addView(standbyFlow, FrameLayout.LayoutParams(w, h))
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1080, 2400)
+            cardFlow.layout(0, 0, w, h)
+            standbyFlow.layout(0, 0, w, h)
+
+            // 1. cardFlow 首帧冷绘制 songA（将 songA 缓存进 syncCurrBitmap）。
+            cardFlow.update(artwork = artwork, tone = MediaFlowTone.DARK, playing = true)
+            cardFlow.draw(Canvas(cardBmp))
+            val cardRenderer = requireNotNull(cardFlow.appleRendererForTest)
+            assertEquals(artwork, cardRenderer.currentArtworkForTest)
+
+            // 2. 播放中切到 songB，经异步 worker 完成切换（仅更新 workerCurrBitmap，syncCurrBitmap 仍残留 songA）。
+            cardFlow.update(artwork = altArtwork, tone = MediaFlowTone.DARK, playing = true)
+            advanceFrames(950L)
+            cardFlow.draw(Canvas(cardBmp))
+            awaitWorkerIdle(cardRenderer)
+            advanceFrames(32L)
+            cardFlow.draw(Canvas(cardBmp))
+            assertEquals(altArtwork, cardRenderer.currentArtworkForTest)
+
+            // 3. 退场交接：Standby 与 cardFlow 同步同一个独立实例 altArtworkCopy（模拟 1024px vs 156px 解码）。
+            val handoffSec = 14.5f
+            standbyFlow.syncToHandoffFrame(seconds = handoffSec, tone = MediaFlowTone.DARK, artwork = altArtworkCopy)
+            standbyFlow.draw(Canvas(standbyBmp))
+
+            cardFlow.syncToHandoffFrame(seconds = handoffSec, tone = MediaFlowTone.DARK, artwork = altArtworkCopy)
+            cardFlow.setHandoffFrozen(true)
+            cardFlow.draw(Canvas(cardBmp))
+
+            songARefRenderer.draw(Canvas(songARefBmp), w, h, seconds = handoffSec, fraction = 1f, tone = MediaFlowTone.DARK)
+            val (vsStandbyMax, _) = rgbDiffStats(cardBmp, standbyBmp)
+            val (vsSongAMax, _) = rgbDiffStats(cardBmp, songARefBmp)
+            assertTrue("handoff must not revert to songA (maxDiff vs songA=$vsSongAMax)", vsSongAMax > 25)
+            assertTrue("frozen card handoff frame must match standby songB (maxDiff=$vsStandbyMax)", vsStandbyMax <= 5)
+
+            // 4. 解冻后继续渲染也必须保持平滑无跳变。
+            cardFlow.setHandoffFrozen(false)
+            cardFlow.draw(Canvas(postBmp))
+            awaitWorkerIdle(cardRenderer)
+            advanceFrames(32L)
+            cardFlow.draw(Canvas(postBmp))
+            val (postDiffMax, _) = rgbDiffStats(cardBmp, postBmp)
+            assertTrue("unfreezing after handoff must not jump (maxDiff=$postDiffMax)", postDiffMax <= 8)
+        } finally {
+            songARefRenderer.release()
+            cardFlow.release()
+            standbyFlow.release()
+            rootContainer.removeView(cardFlow)
+            rootContainer.removeView(standbyFlow)
+            songARefBmp.recycle()
+            cardBmp.recycle()
+            standbyBmp.recycle()
+            postBmp.recycle()
+        }
+    }
+
+    @Test
+    fun `renderer sync and async paths both resolve new artwork when paused switching songs`() {
+        val w = 160
+        val h = 240
+        val songARenderer = AppleLyricsFlowRenderer(activity, artwork)
+        val expectedBRenderer = AppleLyricsFlowRenderer(activity, altArtwork)
+        val syncRenderer = AppleLyricsFlowRenderer(activity, artwork)
+        val asyncRenderer = AppleLyricsFlowRenderer(activity, artwork)
+        val bmpA = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val expectedB = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bmpSyncB = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bmpAsyncB = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            val sec = 9.0f
+            songARenderer.draw(Canvas(bmpA), w, h, seconds = sec, fraction = 1f, tone = MediaFlowTone.DARK)
+            expectedBRenderer.draw(Canvas(expectedB), w, h, seconds = sec, fraction = 1f, tone = MediaFlowTone.DARK)
+
+            // 路径 1：sync（markFrameStale + renderSyncFrame）
+            syncRenderer.draw(Canvas(bmpSyncB), w, h, seconds = sec, fraction = 1f, tone = MediaFlowTone.DARK)
+            syncRenderer.updateArtwork(altArtwork, playing = false)
+            syncRenderer.markFrameStale()
+            syncRenderer.draw(Canvas(bmpSyncB), w, h, seconds = sec, fraction = 1f, tone = MediaFlowTone.DARK)
+            val (syncVsA, _) = rgbDiffStats(bmpSyncB, bmpA)
+            val (syncVsB, _) = rgbDiffStats(bmpSyncB, expectedB)
+            assertTrue("sync path must leave songA (diff=$syncVsA)", syncVsA > 25)
+            assertTrue("sync path must match songB (diff=$syncVsB)", syncVsB <= 3)
+
+            // 路径 2：async（processWorkerRequest）
+            asyncRenderer.draw(Canvas(bmpAsyncB), w, h, seconds = sec, fraction = 1f, tone = MediaFlowTone.DARK)
+            asyncRenderer.updateArtwork(altArtwork, playing = false)
+            asyncRenderer.draw(Canvas(bmpAsyncB), w, h, seconds = sec, fraction = 1f, tone = MediaFlowTone.DARK)
+            awaitWorkerIdle(asyncRenderer)
+            asyncRenderer.draw(Canvas(bmpAsyncB), w, h, seconds = sec, fraction = 1f, tone = MediaFlowTone.DARK)
+            val (asyncVsA, _) = rgbDiffStats(bmpAsyncB, bmpA)
+            val (asyncVsB, _) = rgbDiffStats(bmpAsyncB, expectedB)
+            assertTrue("async path must leave songA (diff=$asyncVsA)", asyncVsA > 25)
+            assertTrue("async path must match songB (diff=$asyncVsB)", asyncVsB <= 3)
+        } finally {
+            songARenderer.release()
+            expectedBRenderer.release()
+            syncRenderer.release()
+            asyncRenderer.release()
+            bmpA.recycle()
+            expectedB.recycle()
+            bmpSyncB.recycle()
+            bmpAsyncB.recycle()
+        }
+    }
+
+    @Test
+    fun `syncToHandoffFrame snaps crossfade cleanly without triggering fake crossfade or paused loop`() {
+        val flow = MediaFlowBackgroundView(activity, appleMusicStyle = true)
+        val altArtworkCopy = requireNotNull(MediaFlowArtwork.prepare(altArtworkBmp))
+        val bmp = Bitmap.createBitmap(160, 240, Bitmap.Config.ARGB_8888)
+        try {
+            rootContainer.addView(flow, FrameLayout.LayoutParams(160, 240))
+            flow.layout(0, 0, 160, 240)
+            flow.update(artwork = artwork, tone = MediaFlowTone.DARK, playing = false)
+            flow.draw(Canvas(bmp))
+            // 触发一次进行中的跨曲 crossfade
+            flow.update(artwork = altArtwork, tone = MediaFlowTone.DARK, playing = false)
+            assertTrue("crossfade should be active before handoff snap", flow.isCrossfadeActiveForTest)
+
+            // 交接独立实例 altArtworkCopy：立即瞬切、清除 crossfade、暂停态不调度帧循环。
+            flow.syncToHandoffFrame(seconds = 5.0f, tone = MediaFlowTone.DARK, artwork = altArtworkCopy)
+            assertFalse("syncToHandoffFrame must clear crossfade", flow.isCrossfadeActiveForTest)
+            assertFalse("paused handoff must not keep frame loop scheduled", flow.isFrameScheduledForTest)
+            assertEquals(altArtworkCopy, flow.displayedArtwork)
+            assertEquals(altArtworkCopy, flow.appleRendererForTest?.currentArtworkForTest)
+        } finally {
+            flow.release()
+            rootContainer.removeView(flow)
+            bmp.recycle()
+        }
+    }
+
+    @Test
+    fun `standby enter handoff ignores delayed same-token commitArtwork overwrite but allows new song`() {
+        val (cardContainer, cardView, albumView) = createCard(left = 48, top = 920, width = 180, height = 320)
+        val cardArtwork = requireNotNull(MediaFlowArtwork.prepare(altArtworkBmp))
+        val delayedStandbyArt = requireNotNull(MediaFlowArtwork.prepare(artworkBmp))
+        val nextSongArt = requireNotNull(MediaFlowArtwork.prepare(altArtworkBmp))
+        val cardBmp = Bitmap.createBitmap(180, 320, Bitmap.Config.ARGB_8888)
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            cardView.update(artwork = cardArtwork, tone = MediaFlowTone.DARK, playing = false)
+            cardView.syncToHandoffFrame(12.0f, MediaFlowTone.DARK, cardArtwork)
+            cardView.draw(Canvas(cardBmp))
+            registerCardState("card_key", cardView, hasColors = true)
+
+            val prefs = activity.getSharedPreferences("handoff_same_token", Context.MODE_PRIVATE)
+            prefs.edit().putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE,
+                RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+            ).commit()
+            val style = lockScreenAodTextStyle(prefs)
+            val timelineA = LyriconDataBridge.LyricTimelineSnapshot(
+                version = 1, songVersion = 1, isTextMode = false,
+                lines = listOf(RichLyricLine(begin = 0L, end = 5000L, text = "Line A")),
+                currentIndex = 0,
+            )
+            standby.bind(
+                title = "Song A", artist = "Artist A", packageName = "com.example.music",
+                artworkIcon = null, fallbackAlbumDrawable = null,
+                timeline = timelineA, preparedLines = emptyList(), activeIndex = 0,
+                style = style, simplifyTraditional = false, removeCjkSpaces = false,
+                playing = false, aodActive = true, mainTypeface = null, secondaryTypeface = null,
+                prefsOverride = prefs,
+            )
+            val anchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(48f, 920f, 228f, 1240f),
+                albumRect = StandbyRect(68f, 940f, 148f, 1020f),
+                cardCornerRadiusPx = 28f,
+            )
+            standby.animateEnter(anchor = anchor, nativeAlbumView = albumView)
+            assertEquals(
+                "animateEnter should hand off cardView artwork",
+                cardArtwork,
+                standby.flowBackground.displayedArtwork,
+            )
+
+            // 同曲延迟 commitArtwork 回写不得覆盖交接过来的 cardArtwork。
+            standby.commitArtworkForTest(bitmap = artworkBmp.copy(Bitmap.Config.ARGB_8888, false), flowArtwork = delayedStandbyArt)
+            assertEquals(
+                "delayed same-token commitArtwork must not overwrite handoff artwork",
+                cardArtwork,
+                standby.flowBackground.displayedArtwork,
+            )
+
+            // 切新歌后正常放行更新。
+            val timelineB = timelineA.copy(version = 2, songVersion = 2)
+            standby.bind(
+                title = "Song B", artist = "Artist B", packageName = "com.example.music",
+                artworkIcon = null, fallbackAlbumDrawable = null,
+                timeline = timelineB, preparedLines = emptyList(), activeIndex = 0,
+                style = style, simplifyTraditional = false, removeCjkSpaces = false,
+                playing = false, aodActive = true, mainTypeface = null, secondaryTypeface = null,
+                prefsOverride = prefs,
+            )
+            standby.commitArtworkForTest(bitmap = altArtworkBmp.copy(Bitmap.Config.ARGB_8888, false), flowArtwork = nextSongArt)
+            assertEquals(
+                "new song commitArtwork must update flowBackground artwork",
+                nextSongArt,
+                standby.flowBackground.displayedArtwork,
+            )
+        } finally {
+            standby.release()
+            cardView.release()
+            rootContainer.removeView(cardContainer)
+            cardBmp.recycle()
+        }
+    }
 }

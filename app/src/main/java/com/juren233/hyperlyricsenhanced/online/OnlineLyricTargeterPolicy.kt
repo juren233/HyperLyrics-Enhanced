@@ -296,6 +296,22 @@ internal fun OnlineLyricTargeter.toWordLines(lyricsResult: LyricsResult): List<L
         line.words.joinToString("") { it.text }.trim().isNotEmpty()
     }
 
+/**
+ * 来源是否给出可驱动时间轴的歌词（至少两行不同起点，或单行带明确起点/时长）。
+ * 全部共享同一起点（如无时间戳纯文本回退）不算有时间轴。
+ */
+internal fun OnlineLyricTargeter.hasTimedOnlineLyrics(
+    lines: List<LrcLine>?,
+    wordLines: List<LyricsLine>? = null,
+): Boolean {
+    if (isWordTimedOnlineLyrics(wordLines)) return true
+    val usable = lines.orEmpty().filter { it.startTimeMs >= 0L && it.content.isNotBlank() }
+    if (usable.isEmpty()) return false
+    if (usable.map { it.startTimeMs }.distinct().size >= 2) return true
+    val single = usable.singleOrNull() ?: return false
+    return single.startTimeMs > 0L || (single.endTimeMs ?: 0L) > single.startTimeMs
+}
+
 internal fun OnlineLyricTargeter.toLrcLines(lyricsResult: LyricsResult): List<LrcLine> {
     val translationsByStart = lyricsResult.translated.orEmpty().associate { line ->
         line.start to line.words.joinToString("") { it.text }.trim()

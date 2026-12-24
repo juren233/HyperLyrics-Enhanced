@@ -48,18 +48,45 @@ internal object AppleMissingLyricsSongMapper {
         val fetchedTranslationLines = lrcLines.orEmpty()
         val preserveSourceWhitespace = Source.isTtmlCatalogName(sourceInfo?.selectedSource)
         val previousTranslationLines = baseSong.lyrics.orEmpty()
-        val normalizedLines = inputLines
+        val filteredWordLines = inputLines
             .asSequence()
             .filter { line ->
                 line.start >= 0L &&
                     line.words.joinToString("") { it.text }.trim().isNotEmpty()
             }
             .sortedBy(LyricsLine::start)
-            // Distinct TTML paragraphs may start together and carry different voices.
-            .let { if (preserveSourceWhitespace) it else it.distinctBy(LyricsLine::start) }
             .toList()
+        val wordStarts = filteredWordLines.map(LyricsLine::start).distinct()
+        val sharedWordStart = wordStarts.singleOrNull()
+        val filteredWordTimed = isWordTimedOnlineLyrics(filteredWordLines)
+        val appleNativeUntimed = baseSong.metadata
+            ?.getString(LyricMetadataKeys.APPLE_NATIVE_LYRICS_UNTIMED)
+            ?.toBoolean() == true
+        val allWordEndsSame = filteredWordLines.map { it.end }.distinct().size == 1
+        val preserveUntimedWordMultiLine = !preserveSourceWhitespace &&
+            !filteredWordTimed &&
+            filteredWordLines.size >= 2 &&
+            wordStarts.size == 1 &&
+            sharedWordStart != null &&
+            (
+                sharedWordStart == 0L ||
+                    (baseSong.duration > 0L && sharedWordStart >= baseSong.duration) ||
+                    (filteredWordLines.size >= 3 && allWordEndsSame) ||
+                    appleNativeUntimed
+                )
+        val normalizedLines = if (preserveSourceWhitespace || preserveUntimedWordMultiLine) {
+            filteredWordLines
+        } else {
+            // Distinct TTML paragraphs may start together and carry different voices.
+            filteredWordLines.distinctBy(LyricsLine::start)
+        }
         val wordTimed = isWordTimedOnlineLyrics(normalizedLines)
         val richLines = if (normalizedLines.isNotEmpty()) {
+            val singleUntimedPlain = normalizedLines.size == 1 &&
+                !wordTimed &&
+                normalizedLines.single().start == 0L &&
+                normalizedLines.single().end <= normalizedLines.single().start &&
+                normalizedLines.single().words.none { it.end > it.start }
             normalizedLines.mapIndexed { index, line ->
                 val words = line.words.map { word ->
                     LyricWord(
@@ -90,6 +117,8 @@ internal object AppleMissingLyricsSongMapper {
                 ).maxOrNull()
                 val end = when {
                     preserveSourceWhitespace -> explicitEnd
+                    preserveUntimedWordMultiLine -> explicitEnd ?: line.start
+                    singleUntimedPlain -> line.start
                     nextStart != null -> explicitEnd?.coerceAtMost(nextStart)
                     wordTimed -> explicitEnd
                     else -> null
@@ -118,22 +147,42 @@ internal object AppleMissingLyricsSongMapper {
                 )
             }
         } else {
-            val normalizedLrcLines = lrcLines.orEmpty()
+            val filteredLrcLines = lrcLines.orEmpty()
                 .asSequence()
                 .filter { it.startTimeMs >= 0L && it.content.trim().isNotEmpty() }
                 .sortedBy(LrcLine::startTimeMs)
-                .distinctBy(LrcLine::startTimeMs)
                 .toList()
+            val lrcStarts = filteredLrcLines.map(LrcLine::startTimeMs).distinct()
+            val sharedLrcStart = lrcStarts.singleOrNull()
+            val allLrcEndsSame = filteredLrcLines.map { it.endTimeMs }.distinct().size == 1
+            val preserveUntimedLrcMultiLine = filteredLrcLines.size >= 2 &&
+                lrcStarts.size == 1 &&
+                sharedLrcStart != null &&
+                (
+                    sharedLrcStart == 0L ||
+                        (baseSong.duration > 0L && sharedLrcStart >= baseSong.duration) ||
+                        (filteredLrcLines.size >= 3 && allLrcEndsSame) ||
+                        appleNativeUntimed
+                    )
+            val normalizedLrcLines = if (preserveUntimedLrcMultiLine) {
+                filteredLrcLines
+            } else {
+                filteredLrcLines.distinctBy(LrcLine::startTimeMs)
+            }
+            val singleUntimedPlainLrc = normalizedLrcLines.size == 1 &&
+                normalizedLrcLines.single().startTimeMs == 0L &&
+                normalizedLrcLines.single().endTimeMs == null
             normalizedLrcLines.mapIndexed { index, line ->
                 val nextStart = normalizedLrcLines
                     .getOrNull(index + 1)
                     ?.startTimeMs
                     ?.takeIf { it > line.startTimeMs }
                 val sourceEnd = line.endTimeMs?.takeIf { it > line.startTimeMs }
-                val end = if (nextStart != null) {
-                    sourceEnd?.coerceAtMost(nextStart) ?: nextStart
-                } else {
-                    baseSong.duration.takeIf { it > line.startTimeMs }
+                val end = when {
+                    preserveUntimedLrcMultiLine -> sourceEnd ?: line.startTimeMs
+                    singleUntimedPlainLrc -> line.startTimeMs
+                    nextStart != null -> sourceEnd?.coerceAtMost(nextStart) ?: nextStart
+                    else -> baseSong.duration.takeIf { it > line.startTimeMs }
                         ?: sourceEnd
                         ?: (line.startTimeMs + DEFAULT_LAST_LINE_DURATION_MS)
                 }

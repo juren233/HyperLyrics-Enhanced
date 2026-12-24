@@ -669,6 +669,8 @@ internal class MediaFlowBackgroundView(
     internal val isRotationFrozenForTest: Boolean get() = rotationFrozen
     internal val isHandoffFrozenForTest: Boolean get() = handoffFrozen
     internal val isFrozenForTest: Boolean get() = isFlowFrozen
+    internal val isCrossfadeActiveForTest: Boolean get() = crossfade.active
+    internal val isFrameScheduledForTest: Boolean get() = frameScheduled
     private val isFlowFrozen: Boolean
         get() = morphFrozen || scrollFrozen || notificationFrozen || rotationFrozen || handoffFrozen
     private var tone = MediaFlowTone.DARK
@@ -797,11 +799,25 @@ internal class MediaFlowBackgroundView(
         timeline.syncPhaseSeconds(seconds)
         animationTime = seconds
         this.tone = tone
-        if (artwork != null && artwork !== currentArtworkRef) {
+        if (artwork != null) {
+            val wasCrossfading = crossfade.active
+            val artworkChanged = artwork !== currentArtworkRef
+            val rendererChanged = appleRenderer?.currentArtworkForTest !== artwork
+            crossfade.snapTo(artwork)
             currentArtworkRef = artwork
-            crossfade.offer(artwork)
-            appleRenderer?.updateArtwork(artwork, playing = false)
             artworkFraction = 1f
+            if (wasCrossfading || artworkChanged || rendererChanged) {
+                appleRenderer?.updateArtwork(artwork, playing = false)
+                if (runtimeShader != null) {
+                    val nextTexture = createTexture(artwork)
+                    fromTexture = nextTexture
+                    targetTexture = nextTexture
+                    updateShaderArtwork()
+                }
+            }
+            if (wasCrossfading && !shouldScheduleFrames()) {
+                stopFrames()
+            }
         }
         appleRenderer?.markFrameStale()
         invalidate()

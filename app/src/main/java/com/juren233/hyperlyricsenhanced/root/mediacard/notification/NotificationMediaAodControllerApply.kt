@@ -18,6 +18,7 @@ import android.content.SharedPreferences
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Rect
+import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.PlaybackState
 import android.os.Handler
@@ -41,6 +42,10 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWhitespacePolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
+import com.juren233.hyperlyricsenhanced.common.media.MediaSessionMetadataAdapter
+import com.juren233.hyperlyricsenhanced.common.media.MediaSessionMetadataSanitizer
+import com.juren233.hyperlyricsenhanced.common.media.SanitizedTrack
+import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
 import com.juren233.hyperlyricsenhanced.lyric.view.hasLyricLineAdvanced
 import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationRecovery
@@ -371,7 +376,7 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
     }
 }
 
-private data class StandbyAvailabilitySnapshot(
+internal data class StandbyAvailabilitySnapshot(
     val activePlayerPackage: String?,
     val mediaPackage: String?,
     val packageMatches: Boolean,
@@ -387,9 +392,10 @@ private data class StandbyAvailabilitySnapshot(
     val nextSongPreviewText: String,
     val playbackSnapshot: StandbyPlaybackSnapshot,
     val lyricMatchesCurrentTrack: Boolean,
+    val isUntimedLyrics: Boolean,
 )
 
-private fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
+internal fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
     controller: Any,
     state: ControllerState,
     api: NativeApi,
@@ -404,19 +410,51 @@ private fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
     val packageMatches = lyricPackage.isNullOrBlank() ||
         mediaPackage.isNullOrBlank() || lyricPackage == mediaPackage
 
-    val mediaTitle = api.songTitle(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
+    val rawMediaTitle = api.songTitle(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
         ?: api.getTitleText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
-    val mediaArtist = api.artistName(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
+    val rawMediaArtist = api.artistName(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
         ?: api.getArtistText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+    val sessionMetadata = api.mediaMetadata(controller)
+    val sessionPlaybackState = api.playbackState(controller)
+    val sessionMediaId = sessionMetadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
+        ?.trim().takeUnless { it.isNullOrBlank() }
+    val sessionAlbum = sessionMetadata?.getString(MediaMetadata.METADATA_KEY_ALBUM)
+        ?.trim().takeUnless { it.isNullOrBlank() }
+    val sessionDurationMs = sessionMetadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: -1L
+    val sessionDisplayTitle = sessionMetadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        ?.trim().takeUnless { it.isNullOrBlank() }
+    val sessionDisplaySubtitle = sessionMetadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+        ?.trim().takeUnless { it.isNullOrBlank() }
+    val sessionPackage = mediaPackage ?: activePlayerPackage
+    val sanitizedTrack = if (sessionMetadata != null && !sessionPackage.isNullOrBlank()) {
+        MediaSessionMetadataAdapter.processVerdict(sessionPackage, sessionMetadata, sessionPlaybackState)
+    } else {
+        null
+    }
+    val recoveredTitle = sanitizedTrack
+        ?.takeIf { it.status == SanitizedTrack.Status.RECOVERED }
+        ?.title?.trim().takeUnless { it.isNullOrBlank() }
+    val recoveredArtist = sanitizedTrack
+        ?.takeIf { it.status == SanitizedTrack.Status.RECOVERED }
+        ?.artist?.trim().takeUnless { it.isNullOrBlank() }
+    val effectiveMediaTitle = recoveredTitle ?: rawMediaTitle
+    val effectiveMediaArtist = recoveredArtist ?: rawMediaArtist
+    val sessionPolluted = sanitizedTrack?.isPolluted == true
     val lyricSong = LyriconDataBridge.currentSong
     val lyricMatchesCurrentTrack = if (lyricSong == null) {
         true
     } else {
         StandbyNoLyricPolicy.doesLyricMatchMediaTrack(
-            mediaTitle = mediaTitle,
-            mediaArtist = mediaArtist,
+            mediaTitle = effectiveMediaTitle,
+            mediaArtist = effectiveMediaArtist,
             lyricTitle = lyricSong.name,
             lyricArtist = lyricSong.artist,
+            mediaId = sessionMediaId,
+            lyricSongId = lyricSong.id,
+            mediaAlbum = sessionAlbum,
+            sessionPolluted = sessionPolluted,
+            mediaDurationMs = sessionDurationMs,
+            lyricDurationMs = lyricSong.duration,
         )
     }
 
@@ -437,15 +475,105 @@ private fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
     } else {
         false
     }
+    val lyricSongName = lyricSong?.name?.trim().takeUnless { it.isNullOrBlank() }
+    val lyricSongArtist = lyricSong?.artist?.trim().takeUnless { it.isNullOrBlank() }
+    val lyricSongId = lyricSong?.id?.trim().takeUnless { it.isNullOrBlank() }
+    val mediaIdMatches = !sessionMediaId.isNullOrBlank() &&
+        !lyricSongId.isNullOrBlank() &&
+        sessionMediaId == lyricSongId
+    val hasCarLyricsPollution = sessionPackage != OfficialProviderCatalog.APPLE_MUSIC_PACKAGE_NAME &&
+        lyricMatchesCurrentTrack &&
+        lyricSong != null && (
+            sessionPolluted ||
+                MediaSessionMetadataSanitizer.combinedExplains(rawMediaArtist, lyricSongName, lyricSongArtist) ||
+                (!sessionAlbum.isNullOrBlank() &&
+                    MediaSessionMetadataSanitizer.combinedExplains(rawMediaArtist, sessionAlbum, lyricSongArtist)) ||
+                (mediaIdMatches && rawMediaTitle != lyricSongName)
+            )
+    val title = if (hasCarLyricsPollution) {
+        recoveredTitle ?: lyricSongName ?: sessionDisplayTitle ?: effectiveMediaTitle.orEmpty()
+    } else {
+        effectiveMediaTitle ?: lyricSongName.orEmpty()
+    }
+    val artist = if (hasCarLyricsPollution) {
+        recoveredArtist ?: lyricSongArtist ?: sessionDisplaySubtitle ?: effectiveMediaArtist.orEmpty()
+    } else {
+        effectiveMediaArtist ?: lyricSongArtist.orEmpty()
+    }
+    val hasTextModeLyric = lyricMatchesCurrentTrack &&
+        timeline.isTextMode &&
+        timeline.lines.isNotEmpty()
+    val noLyricBody = lyricMatchesCurrentTrack &&
+        actualLyrics.isEmpty() &&
+        !hasTextModeLyric
+    val pendingTrackKey = StandbyNoLyricPolicy.buildSuppressionKey(
+        songVersion = timeline.songVersion,
+        packageName = mediaPackage ?: activePlayerPackage,
+        title = title,
+        artist = artist,
+    )
+    val hasPendingThirdPartyProbe = LyricsAvailability.hasPendingThirdPartyProbes()
+    var noLyricWaitMs = 0L
+    if (noLyricBody) {
+        val now = NotificationMediaAodLyricHooker.monotonicUptimeMs()
+        if (state.noLyricPendingTrackKey != pendingTrackKey) {
+            NotificationMediaAodLyricHooker.cancelNoLyricPendingTimeout(state)
+            state.noLyricPendingTrackKey = pendingTrackKey
+            state.noLyricPendingSinceUptimeMs = now
+            state.noLyricPendingConfirmed = false
+        } else if (hasPendingThirdPartyProbe) {
+            // 同曲重新发起三方搜词：撤销确认态并重新建立安全等待基准。
+            NotificationMediaAodLyricHooker.cancelNoLyricPendingTimeout(state)
+            state.noLyricPendingConfirmed = false
+            state.noLyricPendingSinceUptimeMs = now
+        }
+        noLyricWaitMs = (now - state.noLyricPendingSinceUptimeMs).coerceAtLeast(0L)
+    } else {
+        NotificationMediaAodLyricHooker.cancelNoLyricPendingTimeout(state)
+        state.noLyricPendingTrackKey = null
+        state.noLyricPendingSinceUptimeMs = 0L
+        state.noLyricPendingConfirmed = false
+    }
+    val untimedMarkerWithoutBody = lyricMatchesCurrentTrack &&
+        lyricSong?.metadata
+            ?.getString(LyricMetadataKeys.APPLE_NATIVE_LYRICS_UNTIMED)
+            ?.toBoolean() == true &&
+        lyricSong.lyrics.orEmpty().none { line ->
+            com.juren233.hyperlyricsenhanced.lyric.view.UntimedLyricPolicy.isRealLyricLine(line)
+        }
     val noLyricState = StandbyNoLyricPolicy.evaluateNoLyricState(
-        isTextMode = lyricMatchesCurrentTrack && timeline.isTextMode,
+        isTextMode = hasTextModeLyric,
         hasActualLyrics = actualLyrics.isNotEmpty(),
         pureMusicKeywordMatch = pureMusicKeywordMatch,
         finalUnavailable = lyricMatchesCurrentTrack && LyricsAvailability.finalUnavailable,
+        untimedMarkerWithoutBody = untimedMarkerWithoutBody,
+        hasPendingThirdPartyProbe = hasPendingThirdPartyProbe,
+        noLyricWaitMs = noLyricWaitMs,
     )
+    if (noLyricBody && noLyricState == StandbyNoLyricState.CONFIRMED_NO_LYRICS) {
+        state.noLyricPendingConfirmed = true
+        NotificationMediaAodLyricHooker.cancelNoLyricPendingTimeout(state)
+    } else if (noLyricBody &&
+        noLyricState == StandbyNoLyricState.LOADING_OR_PENDING &&
+        !hasPendingThirdPartyProbe
+    ) {
+        val remainingMs = (StandbyNoLyricPolicy.NO_LYRIC_SAFE_WAIT_MS - noLyricWaitMs)
+            .coerceAtLeast(1L)
+        NotificationMediaAodLyricHooker.scheduleNoLyricPendingTimeout(
+            controller = controller,
+            state = state,
+            delayMs = remainingMs,
+        )
+    } else {
+        NotificationMediaAodLyricHooker.cancelNoLyricPendingTimeout(state)
+    }
+    val isUntimedLyrics = lyricMatchesCurrentTrack &&
+        timeline.isUntimed &&
+        !pureMusicKeywordMatch &&
+        noLyricState == StandbyNoLyricState.HAS_LYRICS
     val suppressAllLyrics = !lyricMatchesCurrentTrack ||
         noLyricState == StandbyNoLyricState.CONFIRMED_NO_LYRICS ||
-        (!timeline.isTextMode && actualLyrics.isEmpty())
+        (!hasTextModeLyric && actualLyrics.isEmpty())
     val (preparedLines, activeIndex) = buildStandbyPreparedLines(
         timeline = timeline,
         style = textStyle,
@@ -462,8 +590,6 @@ private fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
     } else {
         ""
     }
-    val title = mediaTitle ?: lyricSong?.name?.trim().orEmpty()
-    val artist = mediaArtist ?: lyricSong?.artist?.trim().orEmpty()
     val artworkIcon = api.artworkIcon(mediaData)
     val albumDrawable = api.getAlbumImageView(holder)?.drawable
         ?: (api.getAlbumView(holder) as? ImageView)?.drawable
@@ -487,6 +613,7 @@ private fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
         nextSongPreviewText = nextSongPreviewText,
         playbackSnapshot = playbackSnapshot,
         lyricMatchesCurrentTrack = lyricMatchesCurrentTrack,
+        isUntimedLyrics = isUntimedLyrics,
     )
 }
 
@@ -880,6 +1007,22 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
             val currentState = stateRef.get() ?: return@setManualLockScreenMode
             NotificationMediaAodLyricHooker.exitManualLockScreenStandby(currentController, currentState)
         },
+        onSeekRequested = { posMs ->
+            val currentController = controllerRef.get() ?: return@setManualLockScreenMode
+            api.seekTo(currentController, posMs)
+        },
+        onSkipToNextRequested = {
+            val currentController = controllerRef.get() ?: return@setManualLockScreenMode
+            api.skipToNext(currentController)
+        },
+        onSkipToPreviousRequested = {
+            val currentController = controllerRef.get() ?: return@setManualLockScreenMode
+            api.skipToPrevious(currentController)
+        },
+        onTogglePlayPauseRequested = {
+            val currentController = controllerRef.get() ?: return@setManualLockScreenMode
+            api.togglePlayPause(currentController)
+        },
     )
     val useMinimalMode = noLyricStyle == RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL &&
         noLyricState == StandbyNoLyricState.CONFIRMED_NO_LYRICS
@@ -910,6 +1053,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         nextSongPreviewText = availability.nextSongPreviewText,
         explicitNextSongPreview = true,
         prefsOverride = prefs,
+        isUntimedLyrics = availability.isUntimedLyrics,
     )
     if (reusedStandby == null && standbyActive) {
         standby.animateEnter(

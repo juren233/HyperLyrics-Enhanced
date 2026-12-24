@@ -382,6 +382,10 @@ internal data class ControllerState(
     var chargingWakeTimeoutRunnable: Runnable? = null,
     var pendingFullAodGraceUntilMs: Long = 0L,
     var noLyricExitSuppressionKey: String? = null,
+    var noLyricPendingTrackKey: String? = null,
+    var noLyricPendingSinceUptimeMs: Long = 0L,
+    var noLyricPendingConfirmed: Boolean = false,
+    var noLyricPendingTimeoutRunnable: Runnable? = null,
     var coverTapHookedViewRef: WeakReference<View>? = null,
     var coverTapOriginalClickable: Boolean? = null,
     var overlay: LyricOverlay? = null,
@@ -474,6 +478,10 @@ internal class NativeApi private constructor(
     fun getMediaData(controller: Any): Any? = mediaDataField.get(controller)
     fun mediaSessionToken(controller: Any) =
         (mediaControllerField.get(controller) as? MediaController)?.sessionToken
+    fun mediaMetadata(controller: Any): MediaMetadata? =
+        runCatching { (mediaControllerField.get(controller) as? MediaController)?.metadata }.getOrNull()
+    fun playbackState(controller: Any): PlaybackState? =
+        runCatching { (mediaControllerField.get(controller) as? MediaController)?.playbackState }.getOrNull()
     fun getPlayer(holder: Any): ViewGroup = playerField.get(holder) as ViewGroup
     fun getMediaBackground(holder: Any): View? =
         runCatching { mediaBackgroundField?.get(holder) as? View }.getOrNull()
@@ -491,6 +499,32 @@ internal class NativeApi private constructor(
         val playbackState = (mediaControllerField.get(controller) as? MediaController)
             ?.playbackState ?: return null
         return playbackState.state == PlaybackState.STATE_PLAYING
+    }
+    fun seekTo(controller: Any, positionMs: Long): Boolean {
+        val controls = (mediaControllerField.get(controller) as? MediaController)?.transportControls ?: return false
+        controls.seekTo(positionMs.coerceAtLeast(0L))
+        return true
+    }
+    fun skipToNext(controller: Any): Boolean {
+        val controls = (mediaControllerField.get(controller) as? MediaController)?.transportControls ?: return false
+        controls.skipToNext()
+        return true
+    }
+    fun skipToPrevious(controller: Any): Boolean {
+        val controls = (mediaControllerField.get(controller) as? MediaController)?.transportControls ?: return false
+        controls.skipToPrevious()
+        return true
+    }
+    fun togglePlayPause(controller: Any): Boolean {
+        val mediaController = mediaControllerField.get(controller) as? MediaController ?: return false
+        val controls = mediaController.transportControls
+        val isPlayingNow = mediaController.playbackState?.state == PlaybackState.STATE_PLAYING
+        if (isPlayingNow) {
+            controls.pause()
+        } else {
+            controls.play()
+        }
+        return true
     }
     fun packageName(mediaData: Any?): String? =
         mediaData?.let { mediaDataPackageNameField.get(it) as? String }

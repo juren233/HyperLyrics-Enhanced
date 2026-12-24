@@ -296,9 +296,11 @@ open class LyricLineView(context: Context, attrs: AttributeSet? = null) :
             !isInterludeIndicator && !interludeDotsRenderer.isIndicator(nextModel) &&
             previousModel.begin == nextModel.begin && previousModel.text == nextModel.text &&
             previousModel.words == nextModel.words
-        if (!keepProgress) reset()
-        scrollUnlocked = false
-        scrollStarted = false
+        if (!keepProgress) {
+            reset()
+            scrollUnlocked = false
+            scrollStarted = false
+        }
 
         _model = nextModel
         geometryReuse.bind(_model)

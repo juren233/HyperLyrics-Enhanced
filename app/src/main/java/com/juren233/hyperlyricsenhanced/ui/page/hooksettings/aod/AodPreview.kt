@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -113,6 +114,7 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClock
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyCoverFadeEffect
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyClockTimeText
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNoLyricPolicy
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.portraitCoverFit
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationCandidate
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationFrame
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyNotificationLayout
@@ -492,6 +494,13 @@ private fun LockScreenStandbyScreen(
         ),
         label = "standby_preview_full_height",
     )
+    val previewCoverAspectRatio = if (
+        !coverBitmap.isRecycled && coverBitmap.width > 0 && coverBitmap.height > 0
+    ) {
+        coverBitmap.width.toFloat() / coverBitmap.height.toFloat()
+    } else {
+        1f
+    }
     val landscapeMetrics = StandbyAodPolicy.resolveLayoutMetrics(
         canvasWidth = landscapeW,
         canvasHeight = landscapeH,
@@ -499,6 +508,7 @@ private fun LockScreenStandbyScreen(
         cutoutRight = 0f,
         density = 1f,
         fullHeightFraction = fullHeightFraction,
+        coverAspectRatio = previewCoverAspectRatio,
     )
     val portraitMetrics = StandbyAodPolicy.resolveLayoutMetrics(
         canvasWidth = landscapeH,
@@ -507,6 +517,7 @@ private fun LockScreenStandbyScreen(
         cutoutRight = 0f,
         density = 1f,
         fullHeightFraction = fullHeightFraction,
+        coverAspectRatio = previewCoverAspectRatio,
     )
     val metrics = when {
         p <= 0.0001f -> landscapeMetrics
@@ -526,17 +537,66 @@ private fun LockScreenStandbyScreen(
             coverCoreHeight = StandbyAodPolicy.lerp(landscapeMetrics.coverCoreHeight, portraitMetrics.coverCoreHeight, p),
             bottomBlurHeight = StandbyAodPolicy.lerp(landscapeMetrics.bottomBlurHeight, portraitMetrics.bottomBlurHeight, p),
             isPortraitLayout = p >= 0.5f,
+            isStaticFullHeightCover = if (p >= 0.5f) {
+                portraitMetrics.isStaticFullHeightCover
+            } else {
+                landscapeMetrics.isStaticFullHeightCover
+            },
         )
     }
-    val coverSide = metrics.coverSide.dp
-    val coverCoreHeight = metrics.coverCoreHeight.coerceIn(1f, metrics.coverSide).dp
+    val noLyricSample = LocalStandbyNoLyricPreviewSample.current
+    val isMinimalTarget = noLyricSample?.enabled == true &&
+        StandbyNoLyricPolicy.sanitizeStyle(state.standbyNoLyricStyle) ==
+        RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL
+    val transitionP = when {
+        noLyricSample?.transitionProgress != null -> noLyricSample.transitionProgress.coerceIn(0f, 1f)
+        isMinimalTarget -> 1f
+        else -> 0f
+    }
+    val transitionFrame = StandbyNoLyricPolicy.evaluateTransitionFrame(
+        progress = transitionP,
+        density = 1f,
+    )
+    var portraitMinimalInfoHeightDp by remember { mutableFloatStateOf(0f) }
+    val portraitNoLyricPlan = if (noLyricSample != null && transitionFrame.progress > 0f) {
+        val estimatedInfoH = if (portraitMinimalInfoHeightDp > 0f) {
+            portraitMinimalInfoHeightDp
+        } else {
+            estimatePortraitPlanAInfoHeightDp(
+                clockEnabled = StandbyClockPolicy.isClockEnabled(state.standbyClockMode),
+                hasDate = state.standbyClockExtraFlags != 0,
+                widgets = state.standbyNoLyricWidgets,
+                hasIcons = noLyricSample.notificationCount > 0,
+                hasNextPreview = noLyricSample.nextSongPreviewText.isNotBlank(),
+            )
+        }
+        StandbyNoLyricPolicy.resolvePortraitNoLyricPlanA(
+            metrics = metrics,
+            canvasHeight = canvasHeight.value,
+            density = 1f,
+            fullHeightFraction = fullHeightFraction,
+            planFraction = transitionFrame.progress,
+            infoHeightPx = estimatedInfoH,
+        )
+    } else {
+        null
+    }
+    val coverLeftDp = portraitNoLyricPlan?.coverLeft ?: metrics.coverLeft
+    val coverTopDp = portraitNoLyricPlan?.coverTop ?: metrics.coverTop
+    val coverWidthDp = portraitNoLyricPlan?.coverWidth ?: metrics.coverWidth
+    val coverSideDp = portraitNoLyricPlan?.coverHeight ?: metrics.coverSide
+    val coverCoreWidthDp = portraitNoLyricPlan?.coverWidth ?: metrics.coverCoreWidth
+    val coverCoreHeightDp = portraitNoLyricPlan?.coverHeight ?: metrics.coverCoreHeight
+    val coverCoreLeftOffsetDp = if (portraitNoLyricPlan != null) 0f else metrics.coverCoreLeftOffset
+    val coverSide = coverSideDp.dp
+    val coverCoreHeight = coverCoreHeightDp.coerceIn(1f, coverSideDp).dp
     val landscapeCornerPx = StandbyAodPolicy.resolveCoverCornerRadiusPx(
         coverSidePx = minOf(landscapeMetrics.coverCoreWidth, landscapeMetrics.coverCoreHeight),
         fullHeightFraction = fullHeightFraction,
         isPortraitLayout = false,
     )
     val portraitCornerPx = StandbyAodPolicy.resolveCoverCornerRadiusPx(
-        coverSidePx = minOf(portraitMetrics.coverCoreWidth, portraitMetrics.coverCoreHeight),
+        coverSidePx = minOf(coverCoreWidthDp, coverCoreHeightDp),
         fullHeightFraction = fullHeightFraction,
         isPortraitLayout = true,
     )
@@ -555,11 +615,11 @@ private fun LockScreenStandbyScreen(
     val orientationContentAlpha = 1f - 0.65f * orientationContentPulse
     val orientationContentScale = 1f - 0.04f * orientationContentPulse
     val density = LocalDensity.current
-    val coverWidthPx = with(density) { metrics.coverWidth.dp.toPx() }
-    val coverHeightPx = with(density) { metrics.coverSide.dp.toPx() }
-    val coverCoreLeftPx = with(density) { metrics.coverCoreLeftOffset.dp.toPx() }
-    val coverCoreWidthPx = with(density) { metrics.coverCoreWidth.dp.toPx() }
-    val coverCoreHeightPx = with(density) { metrics.coverCoreHeight.dp.toPx() }
+    val coverWidthPx = with(density) { coverWidthDp.dp.toPx() }
+    val coverHeightPx = with(density) { coverSideDp.dp.toPx() }
+    val coverCoreLeftPx = with(density) { coverCoreLeftOffsetDp.dp.toPx() }
+    val coverCoreWidthPx = with(density) { coverCoreWidthDp.dp.toPx() }
+    val coverCoreHeightPx = with(density) { coverCoreHeightDp.dp.toPx() }
     val coverCornerPx = with(density) { coverCorner.toPx() }
     val leftBlurWidthPx = with(density) { metrics.leftBlurWidth.dp.toPx() }
     val quantizedFade = StandbyCoverFadeEffect.quantizeFadeFraction(fadeFraction)
@@ -573,6 +633,7 @@ private fun LockScreenStandbyScreen(
         leftBlurWidthPx,
         quantizedFade,
         metrics.isPortraitLayout,
+        metrics.isStaticFullHeightCover,
     ) {
         StandbyCoverFadeEffect.buildHardwareProgressiveFadeEffect(
             widthPx = coverWidthPx,
@@ -584,6 +645,7 @@ private fun LockScreenStandbyScreen(
             clipCornerRadiusPx = coverCornerPx,
             verticalFade = metrics.isPortraitLayout,
             coreBottomPx = coverCoreHeightPx,
+            isStaticCover = metrics.isStaticFullHeightCover,
         )?.asComposeRenderEffect()
     }
 
@@ -827,8 +889,8 @@ private fun LockScreenStandbyScreen(
         ) {
             val coverShape = RoundedCornerShape(coverCorner)
             val coverOuterModifier = Modifier
-                .offset(x = metrics.coverLeft.dp, y = metrics.coverTop.dp)
-                .size(width = metrics.coverWidth.dp, height = coverSide)
+                .offset(x = coverLeftDp.dp, y = coverTopDp.dp)
+                .size(width = coverWidthDp.dp, height = coverSide)
                 .let { base ->
                     if (coverElevation > 0.1.dp) {
                         base.shadow(coverElevation, coverShape)
@@ -853,6 +915,8 @@ private fun LockScreenStandbyScreen(
                                     fadeFraction = fadeFraction,
                                     totalHeightPx = coverHeightPx,
                                     coreHeightPx = coverCoreHeightPx,
+                                    hasStaticOutwardBleed = coverHeightPx > coverCoreHeightPx + 0.5f ||
+                                        metrics.isStaticFullHeightCover,
                                 )
                             } else {
                                 StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
@@ -860,6 +924,7 @@ private fun LockScreenStandbyScreen(
                                     totalWidthPx = coverWidthPx,
                                     coreWidthPx = coverCoreWidthPx,
                                     coreLeftPx = coverCoreLeftPx,
+                                    isStaticCover = metrics.isStaticFullHeightCover,
                                 )
                             }
                             val fallbackStops = Array(positions.size) { index ->
@@ -898,42 +963,82 @@ private fun LockScreenStandbyScreen(
                     }
                 }
             Box(modifier = coverOuterModifier) {
-                if (progressiveRenderEffect == null &&
-                    metrics.isPortraitLayout &&
-                    fadeFraction > 0.001f
-                ) {
-                    Image(
-                        bitmap = coverImage,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .offset(x = metrics.coverCoreLeftOffset.dp)
-                            .size(width = metrics.coverCoreWidth.dp, height = coverCoreHeight)
-                            .blur(18.dp, BlurredEdgeTreatment.Rectangle),
-                    )
-                    Image(
-                        bitmap = coverImage,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .offset(x = metrics.coverCoreLeftOffset.dp)
-                            .size(width = metrics.coverCoreWidth.dp, height = coverCoreHeight)
-                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0f to Color.Black,
-                                        StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION to Color.Black,
-                                        0.86f to Color.Transparent,
-                                        1f to Color.Transparent,
-                                    ),
-                                    blendMode = BlendMode.DstIn,
-                                )
-                            },
-                    )
+                val usePortraitMirror = metrics.isPortraitLayout &&
+                    fullHeightFraction > 0.001f &&
+                    !coverBitmap.isRecycled &&
+                    coverBitmap.width > 0 &&
+                    coverBitmap.height > 0
+                if (usePortraitMirror) {
+                    val mirrorPaint = remember(coverBitmap) {
+                        android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                    }
+                    val mirrorShader = remember(coverBitmap) {
+                        android.graphics.BitmapShader(
+                            coverBitmap,
+                            android.graphics.Shader.TileMode.CLAMP,
+                            android.graphics.Shader.TileMode.CLAMP,
+                        )
+                    }
+                    val mirrorMatrix = remember { android.graphics.Matrix() }
+                    val fitFraction = fullHeightFraction *
+                        StandbyAodPolicy.resolveCoverCoreExpandFraction(1f, fullHeightFraction)
+                    val drawMirroredCover: DrawScope.() -> Unit = {
+                        val fit = portraitCoverFit(
+                            width = size.width,
+                            height = size.height,
+                            bitmapWidth = coverBitmap.width.toFloat(),
+                            bitmapHeight = coverBitmap.height.toFloat(),
+                            visibleWidth = coverCoreWidthPx.coerceAtMost(size.width),
+                            visibleHeight = coverCoreHeightPx.coerceAtMost(size.height),
+                            fraction = fitFraction,
+                        )
+                        mirrorMatrix.setScale(fit.scale, fit.scale)
+                        mirrorMatrix.postTranslate(fit.left, fit.top)
+                        mirrorShader.setLocalMatrix(mirrorMatrix)
+                        mirrorPaint.shader = mirrorShader
+                        drawIntoCanvas { canvas ->
+                            canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, mirrorPaint)
+                        }
+                    }
+                    if (progressiveRenderEffect == null && fadeFraction > 0.001f) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .blur(18.dp, BlurredEdgeTreatment.Rectangle),
+                            onDraw = drawMirroredCover,
+                        )
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                                .drawWithContent {
+                                    drawContent()
+                                    val (positions, alphas) = StandbyAodPolicy.resolveVerticalBottomFadeEffectiveAlphas(
+                                        fadeFraction = fadeFraction,
+                                        totalHeightPx = size.height,
+                                        coreHeightPx = coverCoreHeightPx.coerceAtMost(size.height),
+                                        hasStaticOutwardBleed = size.height > coverCoreHeightPx + 0.5f ||
+                                            metrics.isStaticFullHeightCover,
+                                    )
+                                    val stops = Array(positions.size) { index ->
+                                        positions[index] to Color.Black.copy(alpha = alphas[index])
+                                    }
+                                    drawRect(
+                                        brush = Brush.verticalGradient(*stops),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                },
+                            onDraw = drawMirroredCover,
+                        )
+                    } else {
+                        Canvas(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .offset(x = coverCoreLeftOffsetDp.dp)
+                                .size(width = coverCoreWidthDp.dp, height = coverCoreHeight),
+                            onDraw = drawMirroredCover,
+                        )
+                    }
                 } else {
                     Image(
                         bitmap = coverImage,
@@ -941,26 +1046,13 @@ private fun LockScreenStandbyScreen(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .offset(x = metrics.coverCoreLeftOffset.dp)
-                            .size(width = metrics.coverCoreWidth.dp, height = coverCoreHeight),
+                            .offset(x = coverCoreLeftOffsetDp.dp)
+                            .size(width = coverCoreWidthDp.dp, height = coverCoreHeight),
                     )
                 }
             }
         }
         // 右侧信息区前景层：通知激活时围绕画布中心做景深退远并应用无边界模糊
-        val noLyricSample = LocalStandbyNoLyricPreviewSample.current
-        val isMinimalTarget = noLyricSample?.enabled == true &&
-            StandbyNoLyricPolicy.sanitizeStyle(state.standbyNoLyricStyle) ==
-            RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL
-        val transitionP = when {
-            noLyricSample?.transitionProgress != null -> noLyricSample.transitionProgress.coerceIn(0f, 1f)
-            isMinimalTarget -> 1f
-            else -> 0f
-        }
-        val transitionFrame = StandbyNoLyricPolicy.evaluateTransitionFrame(
-            progress = transitionP,
-            density = 1f,
-        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1186,24 +1278,44 @@ private fun LockScreenStandbyScreen(
                                 Modifier
                             },
                         ),
-                    contentAlignment = if (metrics.isPortraitLayout) {
-                        Alignment.CenterStart
-                    } else {
-                        Alignment.TopStart
+                    contentAlignment = when {
+                        portraitNoLyricPlan != null -> Alignment.TopStart
+                        metrics.isPortraitLayout -> Alignment.CenterStart
+                        else -> Alignment.TopStart
                     },
                 ) {
-                    StandbyMinimalProposalBPreview(
-                        isPortrait = metrics.isPortraitLayout,
-                        title = song.title,
-                        artist = song.artist,
-                        clockDisplay = clockDisplay,
-                        widgets = state.standbyNoLyricWidgets,
-                        sample = noLyricSample,
-                        transitionFrame = transitionFrame,
-                        panelHeightDp = metrics.rightPanelHeight,
-                        safeTopDp = safeBounds.topOffsetPx,
-                        safeBottomDp = safeBounds.bottomOffsetPx,
-                    )
+                    val infoTopOffsetDp = portraitNoLyricPlan?.let {
+                        (it.infoTop - metrics.rightPanelTop).dp
+                    } ?: 0.dp
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (portraitNoLyricPlan != null) {
+                                    Modifier.offset(y = infoTopOffsetDp)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .onSizeChanged { size ->
+                                if (metrics.isPortraitLayout && size.height > 0 && density.density > 0f) {
+                                    portraitMinimalInfoHeightDp = size.height / density.density
+                                }
+                            },
+                    ) {
+                        StandbyMinimalProposalBPreview(
+                            isPortrait = metrics.isPortraitLayout,
+                            title = song.title,
+                            artist = song.artist,
+                            clockDisplay = clockDisplay,
+                            widgets = state.standbyNoLyricWidgets,
+                            sample = noLyricSample,
+                            transitionFrame = transitionFrame,
+                            panelHeightDp = metrics.rightPanelHeight,
+                            safeTopDp = safeBounds.topOffsetPx,
+                            safeBottomDp = safeBounds.bottomOffsetPx,
+                        )
+                    }
                 }
             }
         }
@@ -1568,70 +1680,74 @@ private fun StandbyMinimalProposalBPreview(
         return
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.Start,
+    ) {
         if (hasClockRow) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (clockDisplay.visible) {
-                    val annotatedTime = remember(clockDisplay.time) {
-                        buildStandbyClockAnnotatedString(clockDisplay.time)
+            // 竖屏方案 A：日期（及其右侧通知图标）位于大时钟正上方，整体左对齐。
+            if (hasDate || showIcons) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(
+                        StandbyNoLyricPolicy.PORTRAIT_NO_LYRIC_DATE_TO_ICONS_GAP_DP.dp,
+                    ),
+                    modifier = Modifier.graphicsLayer {
+                        translationY = heroOffsetYDp.dp.toPx()
+                    },
+                ) {
+                    if (hasDate) {
+                        Text(
+                            text = clockDisplay.extraText,
+                            color = dateColor,
+                            fontSize = StandbyNoLyricPolicy.MINIMAL_DATE_TEXT_SIZE_SP.sp,
+                            fontFamily = ArtistFont,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(
+                                fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
+                            ),
+                            modifier = Modifier.graphicsLayer {
+                                alpha = transitionFrame.heroSecondaryAlpha
+                            },
+                        )
                     }
-                    Text(
-                        text = annotatedTime,
-                        color = clockColor,
-                        fontSize = m.bigClockTextSizeSp.sp,
-                        fontFamily = TitleFont,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        style = TextStyle(
-                            fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
-                            letterSpacing = (m.bigClockTextSizeSp * StandbyNoLyricPolicy.MINIMAL_BIG_CLOCK_LETTER_SPACING_EM).sp,
+                    if (showIcons) {
+                        iconsRowContent()
+                    }
+                }
+                if (clockDisplay.visible) {
+                    Spacer(
+                        modifier = Modifier.height(
+                            StandbyNoLyricPolicy.PORTRAIT_NO_LYRIC_DATE_TO_CLOCK_GAP_DP.dp,
                         ),
-                        modifier = Modifier.graphicsLayer {
-                            alpha = transitionFrame.heroAlpha
-                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
-                            scaleX = heroScale
-                            scaleY = heroScale
-                            translationY = heroOffsetYDp.dp.toPx()
-                        },
                     )
                 }
-                if (hasDate || showIcons) {
-                    if (clockDisplay.visible) {
-                        Spacer(modifier = Modifier.width(StandbyNoLyricPolicy.MINIMAL_CLOCK_TO_META_GAP_DP.dp))
-                    }
-                    Column(
-                        modifier = Modifier.padding(bottom = m.metaBottomPaddingDp.dp),
-                        horizontalAlignment = Alignment.Start,
-                        verticalArrangement = Arrangement.spacedBy(StandbyNoLyricPolicy.MINIMAL_DATE_TO_ICONS_GAP_DP.dp),
-                    ) {
-                        if (hasDate) {
-                            Text(
-                                text = clockDisplay.extraText,
-                                color = dateColor,
-                                fontSize = StandbyNoLyricPolicy.MINIMAL_DATE_TEXT_SIZE_SP.sp,
-                                fontFamily = ArtistFont,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = TextStyle(
-                                    fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
-                                ),
-                                modifier = Modifier.graphicsLayer {
-                                    alpha = transitionFrame.heroSecondaryAlpha
-                                    translationY = heroOffsetYDp.dp.toPx()
-                                },
-                            )
-                        }
-                        if (showIcons) {
-                            iconsRowContent()
-                        } else if (hasDate) {
-                            Spacer(Modifier.height(StandbyNoLyricPolicy.NOTIFICATION_ICON_SIZE_DP.dp))
-                        }
-                    }
+            }
+            if (clockDisplay.visible) {
+                val annotatedTime = remember(clockDisplay.time) {
+                    buildStandbyClockAnnotatedString(clockDisplay.time)
                 }
+                Text(
+                    text = annotatedTime,
+                    color = clockColor,
+                    fontSize = m.bigClockTextSizeSp.sp,
+                    fontFamily = TitleFont,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    style = TextStyle(
+                        fontFeatureSettings = StandbyAodPolicy.CLOCK_FONT_FEATURE_SETTINGS,
+                        letterSpacing = (m.bigClockTextSizeSp * StandbyNoLyricPolicy.MINIMAL_BIG_CLOCK_LETTER_SPACING_EM).sp,
+                    ),
+                    modifier = Modifier.graphicsLayer {
+                        alpha = transitionFrame.heroAlpha
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                        scaleX = heroScale
+                        scaleY = heroScale
+                        translationY = heroOffsetYDp.dp.toPx()
+                    },
+                )
             }
         }
         if (hasTrackRow || showProgress || nextPreview.isNotEmpty()) {
@@ -1641,6 +1757,45 @@ private fun StandbyMinimalProposalBPreview(
             trackAndWidgetsContent()
         }
     }
+}
+
+private fun estimatePortraitPlanAInfoHeightDp(
+    clockEnabled: Boolean,
+    hasDate: Boolean,
+    widgets: Int,
+    hasIcons: Boolean,
+    hasNextPreview: Boolean,
+): Float {
+    val clean = StandbyNoLyricPolicy.sanitizeWidgets(widgets)
+    val showIcons = StandbyNoLyricPolicy.hasNotificationIcons(clean) && hasIcons
+    val showProgress = StandbyNoLyricPolicy.hasProgressBar(clean)
+    val hasClockRow = clockEnabled || hasDate || showIcons
+    var total = 0f
+    if (hasDate || showIcons) {
+        total += maxOf(
+            if (hasDate) StandbyNoLyricPolicy.MINIMAL_DATE_TEXT_SIZE_SP * 1.25f else 0f,
+            if (showIcons) StandbyNoLyricPolicy.NOTIFICATION_ICON_SIZE_DP else 0f,
+        )
+        if (clockEnabled) total += StandbyNoLyricPolicy.PORTRAIT_NO_LYRIC_DATE_TO_CLOCK_GAP_DP
+    }
+    if (clockEnabled) {
+        total += StandbyNoLyricPolicy.MINIMAL_BIG_CLOCK_TEXT_SIZE_PORTRAIT_SP * 1.15f
+    }
+    if (hasClockRow) total += StandbyNoLyricPolicy.MINIMAL_CLOCK_TO_TRACK_GAP_PORTRAIT_DP
+    // 歌名 + 歌手行
+    total += StandbyNoLyricPolicy.MINIMAL_TITLE_TEXT_SIZE_PORTRAIT_SP * 1.25f +
+        StandbyNoLyricPolicy.MINIMAL_TITLE_TO_ARTIST_GAP_DP +
+        StandbyNoLyricPolicy.MINIMAL_ARTIST_TEXT_SIZE_SP * 1.25f
+    if (showProgress) {
+        total += StandbyNoLyricPolicy.MINIMAL_TRACK_TO_PROGRESS_GAP_DP +
+            StandbyNoLyricPolicy.PROGRESS_BAR_HEIGHT_DP +
+            StandbyNoLyricPolicy.PROGRESS_TIME_TOP_GAP_DP +
+            StandbyNoLyricPolicy.PROGRESS_TIME_TEXT_SIZE_SP * 1.3f
+    } else if (hasNextPreview) {
+        total += StandbyNoLyricPolicy.NEXT_SONG_PREVIEW_TOP_GAP_DP +
+            StandbyNoLyricPolicy.NEXT_SONG_PREVIEW_TEXT_SIZE_SP * 1.3f
+    }
+    return total
 }
 
 @Composable

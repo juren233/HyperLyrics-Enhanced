@@ -54,4 +54,18 @@ class SearchSourceRaceSelectionTest {
         assertTrue(race.offer(Result("KUWO", wordTimed = false, score = 125)))
         assertEquals("KUWO", race.selected?.source)
     }
+    @Test
+    fun `timed line result replaces earlier untimed plain text fallback`() {
+        data class TimedResult(val source: String, val wordTimed: Boolean, val timed: Boolean, val score: Int)
+        val race = SearchSourceRaceSelection<TimedResult>(
+            wordTimed = TimedResult::wordTimed,
+            score = TimedResult::score,
+            timed = TimedResult::timed,
+        )
+        assertTrue(race.offer(TimedResult("NE", wordTimed = false, timed = false, score = 100)))
+        assertTrue(race.offer(TimedResult("QM", wordTimed = false, timed = true, score = 90)))
+        assertFalse(race.offer(TimedResult("KUWO", wordTimed = false, timed = false, score = 120)))
+        assertEquals("QM", race.selected?.source)
+    }
+
 }

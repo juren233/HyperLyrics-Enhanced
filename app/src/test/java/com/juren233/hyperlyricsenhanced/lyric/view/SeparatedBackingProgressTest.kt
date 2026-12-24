@@ -92,4 +92,54 @@ class SeparatedBackingProgressTest {
             words = listOf(LyricWord(begin = 8000, end = 9000, text = "丙丁")))
         assertFalse(view.main.isStarted)
     }
+
+    @Test
+    fun `lyric line view preserves scroll flags on backing update and resets on new line`() {
+        val view = com.juren233.hyperlyricsenhanced.lyric.view.line.LyricLineView(RuntimeEnvironment.getApplication())
+        val base = com.juren233.hyperlyricsenhanced.lyric.model.LyricLine(
+            begin = 1000, end = 5000, duration = 4000, text = "甲乙丙丁",
+            words = listOf(
+                LyricWord(begin = 1000, end = 2000, duration = 1000, text = "甲乙"),
+                LyricWord(begin = 2000, end = 5000, duration = 3000, text = "丙丁"),
+            ),
+        )
+        view.setLyric(base)
+        val unlockedField = view.javaClass.getDeclaredField("scrollUnlocked").apply { isAccessible = true }
+        val startedField = view.javaClass.getDeclaredField("scrollStarted").apply { isAccessible = true }
+        unlockedField.setBoolean(view, true)
+        startedField.setBoolean(view, true)
+
+        view.setLyric(base.copy(end = 7000, duration = 6000))
+        assertTrue(unlockedField.getBoolean(view))
+        assertTrue(startedField.getBoolean(view))
+
+        view.setLyric(base.copy(begin = 8000, end = 9000, duration = 1000, words = listOf(LyricWord(begin = 8000, end = 9000, duration = 1000, text = "甲乙丙丁"))))
+        assertFalse(unlockedField.getBoolean(view))
+        assertFalse(startedField.getBoolean(view))
+    }
+
+    @Test
+    fun `space gate lyric line view preserves scroll flags on backing update and resets on new line`() {
+        val view = com.juren233.hyperlyricsenhanced.lyric.view.line.SpaceGateLyricLineView(RuntimeEnvironment.getApplication())
+        val base = com.juren233.hyperlyricsenhanced.lyric.model.LyricLine(
+            begin = 1000, end = 5000, duration = 4000, text = "甲乙丙丁",
+            words = listOf(
+                LyricWord(begin = 1000, end = 2000, duration = 1000, text = "甲乙"),
+                LyricWord(begin = 2000, end = 5000, duration = 3000, text = "丙丁"),
+            ),
+        )
+        view.setLyric(base)
+        val unlockedField = view.javaClass.getDeclaredField("scrollUnlocked").apply { isAccessible = true }
+        val startedField = view.javaClass.getDeclaredField("scrollStarted").apply { isAccessible = true }
+        unlockedField.setBoolean(view, true)
+        startedField.setBoolean(view, true)
+
+        view.setLyric(base.copy(end = 7000, duration = 6000))
+        assertTrue(unlockedField.getBoolean(view))
+        assertTrue(startedField.getBoolean(view))
+
+        view.setLyric(base.copy(begin = 8000, end = 9000, duration = 1000, words = listOf(LyricWord(begin = 8000, end = 9000, duration = 1000, text = "甲乙丙丁"))))
+        assertFalse(unlockedField.getBoolean(view))
+        assertFalse(startedField.getBoolean(view))
+    }
 }

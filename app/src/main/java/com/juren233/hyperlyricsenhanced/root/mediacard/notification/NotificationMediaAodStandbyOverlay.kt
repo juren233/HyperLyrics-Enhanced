@@ -44,10 +44,12 @@ import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.OrientationEventListener
 import android.view.RoundedCorner
 import android.view.TextureView
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -55,11 +57,14 @@ import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.OverScroller
 import android.widget.TextView
 import java.util.Locale
 import java.util.TimeZone
@@ -177,6 +182,7 @@ internal class StandbyOverlay(
     }
 
     private var appliedLinesSignature: List<StandbyLineIdentity> = emptyList()
+    private var appliedPreparedLines: List<StandbyPreparedLine> = emptyList()
     private var appliedStyle: AodTextStyleConfig? = null
     private var appliedSimplify: Boolean = false
     private var appliedRemoveSpaces: Boolean = false
@@ -185,6 +191,58 @@ internal class StandbyOverlay(
     private var appliedCurrentIndex: Int = -1
     private var appliedPlaying: Boolean = false
     private var minimalModeActive: Boolean = false
+    private var appliedUntimedLyrics: Boolean = false
+    private var untimedLyricsScrollY: Float = 0f
+    private var timedReviewActive: Boolean = false
+    private var timedReviewScrollY: Float = 0f
+    private val timedReviewExitRunnable = Runnable { exitTimedLyricsReview(animate = true) }
+    private var pendingSeekFromIndex: Int = -1
+    private var pendingSeekTargetIndex: Int = -1
+    private var pendingSeekUntilUptimeMs: Long = 0L
+    private var trackSwipeOffsetX: Float = 0f
+    private var trackSwipeReboundAnimator: ValueAnimator? = null
+    private var trackPressScaleAnimator: ValueAnimator? = null
+    private var currentTrackPressScale: Float = 1f
+    private val lyricsOverScroller = OverScroller(root.context)
+    private var lyricsFlingRunning: Boolean = false
+    private val minimumFlingVelocityPx: Int = ViewConfiguration.get(root.context).scaledMinimumFlingVelocity
+    private val lyricsFlingFrameRunnable = object : Runnable {
+        override fun run() {
+            if (!lyricsFlingRunning || released || isExiting || minimalModeActive ||
+                isTopOverlayBlocking() || !root.manualTouchExitEnabled
+            ) {
+                stopLyricsFling()
+                return
+            }
+            val hasMore = lyricsOverScroller.computeScrollOffset()
+            setActiveScrollY(lyricsOverScroller.currY.toFloat())
+            if (hasMore && !lyricsOverScroller.isFinished) {
+                lyricsViewport.postOnAnimation(this)
+            } else {
+                lyricsFlingRunning = false
+                val (minY, maxY) = computeActiveScrollRange()
+                val clamped = currentActiveScrollY().coerceIn(minY, maxY)
+                if (abs(clamped - currentActiveScrollY()) > 0.01f) {
+                    setActiveScrollY(clamped)
+                }
+                scheduleTimedReviewAutoExitIfActive()
+            }
+        }
+    }
+    private var onSeekRequestedCallback: ((Long) -> Unit)? = null
+    private var onSkipToNextRequestedCallback: (() -> Unit)? = null
+    private var onSkipToPreviousRequestedCallback: (() -> Unit)? = null
+    private var onTogglePlayPauseRequestedCallback: (() -> Unit)? = null
+    internal val isUntimedLyricsActiveForTest: Boolean get() = appliedUntimedLyrics
+    internal val untimedLyricsScrollYForTest: Float get() = untimedLyricsScrollY
+    internal val isTimedLyricsReviewActiveForTest: Boolean get() = timedReviewActive
+    internal val timedReviewScrollYForTest: Float get() = timedReviewScrollY
+    internal val appliedCurrentIndexForTest: Int get() = appliedCurrentIndex
+    internal val trackSwipeOffsetXForTest: Float get() = trackSwipeOffsetX
+    internal val trackPressScaleForTest: Float get() = currentTrackPressScale
+    internal val isLyricsFlingActiveForTest: Boolean get() = lyricsFlingRunning
+    internal val minimalExtrasTransitionYForTest: Float get() = minimalExtrasTransitionY
+    internal val songShiftYForTest: Float get() = songShiftY
     /** 进退场变形写入 rightPanel 的面板透明度/缩放/位移，同步施加到无词极简层 minimalContainer。 */
     private var morphPanelAlpha: Float = 1f
     private var morphPanelScale: Float = 1f
@@ -268,6 +326,7 @@ internal class StandbyOverlay(
     private val exitingInterludeGhosts = ArrayList<ExitingInterludeGhost>()
 
     private var lastArtworkToken: String? = null
+    private var handoffFlowArtworkToken: String? = null
     private var artworkRequestSeq: Int = 0
     private var currentCoverMaxSide: Int = 0
     private var ownedCoverBitmap: Bitmap? = null
@@ -503,6 +562,9 @@ internal class StandbyOverlay(
     private var pixelShiftAnimator: ValueAnimator? = null
     private var lyricsShiftY = 0f
     private var lyricsTransitionY = 0f
+    private var songShiftX = 0f
+    private var songShiftY = 0f
+    private var minimalExtrasTransitionY = 0f
 
     // 首次开启只记录当前分钟。时钟回调、系统广播和歌词重绑共用同一个分钟标记。
     private fun updatePixelShifts(enabled: Boolean, nowMillis: Long): Boolean {
@@ -530,28 +592,35 @@ internal class StandbyOverlay(
         // 校时可能打断上一次位移，从当前画面继续，避免跳到旧目标。
         val lyricsX = lyricsViewport.translationX
         val lyricsY = lyricsShiftY
-        val songX = titleView.translationX
-        val songY = titleView.translationY
+        val songX = songShiftX
+        val songY = songShiftY
         val clockX = clockTimeView.translationX
         val clockY = clockTimeView.translationY
 
         fun applyFrame(progress: Float) {
-            fun interpolate(start: Float, end: Int) = start + (end - start) * progress
+            fun interpolate(start: Float, end: Float) = start + (end - start) * progress
             fun View.shift(x: Float, y: Float) {
                 translationX = x
                 translationY = y
             }
 
             // 歌词列负责滚动，视窗上的防烧屏位移与无歌词过渡独立叠加。
-            lyricsShiftY = interpolate(lyricsY, lyricsShift.y)
-            lyricsViewport.shift(interpolate(lyricsX, lyricsShift.x), lyricsTransitionY + lyricsShiftY)
-            val sx = interpolate(songX, songShift.x)
-            val sy = interpolate(songY, songShift.y)
-            titleView.shift(sx, sy)
-            artistView.shift(sx, sy)
-            minimalTrackRow?.shift(sx, sy)
-            val cx = interpolate(clockX, clockShift.x)
-            val cy = interpolate(clockY, clockShift.y)
+            lyricsShiftY = interpolate(lyricsY, lyricsShift.yPx(density))
+            lyricsViewport.shift(
+                interpolate(lyricsX, lyricsShift.xPx(density)),
+                lyricsTransitionY + lyricsShiftY,
+            )
+            val sx = interpolate(songX, songShift.xPx(density))
+            val sy = interpolate(songY, songShift.yPx(density))
+            songShiftX = sx
+            songShiftY = sy
+            titleView.shift(sx + trackSwipeOffsetX, sy)
+            artistView.shift(sx + trackSwipeOffsetX, sy)
+            minimalTrackRow?.shift(sx + trackSwipeOffsetX, sy)
+            minimalProgressView?.shift(sx, minimalExtrasTransitionY + sy)
+            minimalNextSongView?.shift(sx, minimalExtrasTransitionY + sy)
+            val cx = interpolate(clockX, clockShift.xPx(density))
+            val cy = interpolate(clockY, clockShift.yPx(density))
             clockTimeView.shift(cx, cy)
             clockExtraView.shift(cx, cy)
             minimalClockRow?.shift(cx, cy)
@@ -605,6 +674,24 @@ internal class StandbyOverlay(
 
     init {
         root.coverHitTargetProvider = { coverCard }
+        root.topOverlayBlockingProvider = { currentNotificationFrame.active || currentChargingFrame.active }
+        root.notificationActiveProvider = { currentNotificationFrame.active }
+        root.chargingActiveProvider = { currentChargingFrame.active }
+        root.onNotificationTapDismiss = { dismissNotificationEarly() }
+        root.untimedScrollCanStartProvider = { x, y -> canStartLyricsScroll(x, y) }
+        root.onUntimedScrollDrag = { deltaY -> handleLyricsScrollDrag(deltaY) }
+        root.onLyricsScrollRelease = { velocityY -> handleLyricsScrollRelease(velocityY) }
+        root.isLyricsFlingActiveProvider = { lyricsFlingRunning }
+        root.onLyricsFlingStop = { stopLyricsFling() }
+        root.onLyricsFlingStopTapUp = { scheduleTimedReviewAutoExitIfActive() }
+        root.onTimedLyricTap = { x, y -> handleTimedLyricLineTap(x, y) }
+        root.trackInfoHitProvider = { x, y -> isPointInTrackInfoArea(x, y) }
+        root.onTrackPressDown = { handleTrackPressDown() }
+        root.onTrackPressRelease = { handleTrackPressRelease() }
+        root.onTrackSwipeDrag = { offsetX -> applyTrackSwipeOffset(offsetX) }
+        root.onTrackSwipeRelease = { dx -> handleTrackSwipeRelease(dx) }
+        root.onTrackSwipeCancel = { animateTrackSwipeRebound() }
+        root.onTrackDoubleTap = { handleTrackDoubleTap() }
         root.onAttachedToWindowCallback = {
             root.refreshDisplayRotationAndState()
             syncOrientationListener()
@@ -976,21 +1063,63 @@ internal class StandbyOverlay(
             coverCard.rotation = startRelRotation * inv
 
             val frameCorner = StandbyAodPolicy.lerp(from.cornerRadiusPx, targetCornerPx, eased)
-            if (coverOutlineProvider != null && nullableFloatChanged(coverOutlineProvider.cornerRadiusPx, frameCorner)) {
-                coverOutlineProvider.cornerRadiusPx = frameCorner
-                coverCard.invalidateOutline()
-            }
             if (crossDirectionFade) {
                 val frameFade = if (p < 0.35f) {
                     StandbyAodPolicy.lerp(from.fadeFraction, 0f, (p / 0.35f).coerceIn(0f, 1f))
                 } else {
                     StandbyAodPolicy.lerp(0f, targetFade, ((p - 0.35f) / 0.65f).coerceIn(0f, 1f))
                 }
+                val totalW = coverCard.width.toFloat().coerceAtLeast(1f)
+                val totalH = coverCard.height.toFloat().coerceAtLeast(1f)
+                val outlineBounds = StandbyAodPolicy.resolveDynamicCoverMorphOutlineBounds(
+                    totalWidthPx = totalW,
+                    totalHeightPx = totalH,
+                    coreLeftPx = newCoreLeft,
+                    coreWidthPx = newCoreW,
+                    fullHeightFraction = fullHeightCoverFraction,
+                    fadeFraction = frameFade,
+                    albumAspectRatio = null,
+                    coreExpandFraction = 1f,
+                    coreHeightPx = newCoreH,
+                )
+                val outlineLeftPx = outlineBounds?.left
+                val outlineTopPx = outlineBounds?.top
+                val outlineWidthPx = outlineBounds?.width
+                val outlineHeightPx = outlineBounds?.height
+                val hasSubBoundsOutline = outlineBounds != null && (
+                    outlineBounds.left > 0.5f ||
+                        outlineBounds.top > 0.5f ||
+                        outlineBounds.width < totalW - 0.5f ||
+                        outlineBounds.height < totalH - 0.5f
+                    )
+                if (coverOutlineProvider != null) {
+                    val cornerChanged = nullableFloatChanged(coverOutlineProvider.cornerRadiusPx, frameCorner)
+                    val leftChanged = nullableFloatChanged(coverOutlineProvider.outlineLeftPx, outlineLeftPx)
+                    val topChanged = nullableFloatChanged(coverOutlineProvider.outlineTopPx, outlineTopPx)
+                    val widthChanged = nullableFloatChanged(coverOutlineProvider.outlineWidthPx, outlineWidthPx)
+                    val heightChanged = nullableFloatChanged(coverOutlineProvider.outlineHeightPx, outlineHeightPx)
+                    if (cornerChanged || leftChanged || topChanged || widthChanged || heightChanged) {
+                        coverOutlineProvider.cornerRadiusPx = frameCorner
+                        coverOutlineProvider.outlineLeftPx = outlineLeftPx
+                        coverOutlineProvider.outlineTopPx = outlineTopPx
+                        coverOutlineProvider.outlineWidthPx = outlineWidthPx
+                        coverOutlineProvider.outlineHeightPx = outlineHeightPx
+                        coverCard.invalidateOutline()
+                    }
+                }
                 fadeLayout?.setFullHeightAppearance(
                     fullHeightFraction = fullHeightCoverFraction,
                     fadeFraction = frameFade,
                     morphCornerRadiusPx = frameCorner,
+                    hasSubBoundsOutline = hasSubBoundsOutline,
+                    outlineLeftPx = outlineLeftPx,
+                    outlineTopPx = outlineTopPx,
+                    outlineWidthPx = outlineWidthPx,
+                    outlineHeightPx = outlineHeightPx,
                 )
+            } else if (coverOutlineProvider != null && nullableFloatChanged(coverOutlineProvider.cornerRadiusPx, frameCorner)) {
+                coverOutlineProvider.cornerRadiusPx = frameCorner
+                coverCard.invalidateOutline()
             }
 
             // 文字内容层双相旋转交叉过渡：幽灵快照 0..0.35 淡出，新内容 0.25..1.0 转正淡入。
@@ -1198,6 +1327,7 @@ internal class StandbyOverlay(
         nextSongPreviewText: String = "",
         explicitNextSongPreview: Boolean = false,
         prefsOverride: SharedPreferences? = null,
+        isUntimedLyrics: Boolean = false,
     ) {
         if (released || isExiting || !lifetime.allowsUpdates) return
         val activePlayback = playing && aodActive
@@ -1220,6 +1350,25 @@ internal class StandbyOverlay(
         val isSongVersionChanged = appliedSongVersion != -1 &&
             appliedSongVersion != timeline.songVersion
         val trackChanged = isTrackIdentityChanged || isSongVersionChanged
+        val untimedMode = isUntimedLyrics && !minimalMode
+        val untimedModeChanged = appliedUntimedLyrics != untimedMode
+        if (trackChanged || isSongVersionChanged || (untimedModeChanged && untimedMode) || !untimedMode) {
+            untimedLyricsScrollY = 0f
+        }
+        if (trackChanged || isSongVersionChanged || minimalMode || !root.manualTouchExitEnabled) {
+            cancelTimedLyricsReview()
+        }
+        if (trackChanged || isSongVersionChanged || minimalMode || untimedMode) {
+            clearPendingSeekGuard()
+        }
+        if (trackChanged || isSongVersionChanged || minimalMode) {
+            stopLyricsFling()
+        }
+        appliedUntimedLyrics = untimedMode
+        if (lyricsColumn.untimedLyricsMode != untimedMode) {
+            lyricsColumn.untimedLyricsMode = untimedMode
+            lyricsColumn.requestLayout()
+        }
 
         lastBindTitle = title
         lastBindArtist = artist
@@ -1264,7 +1413,29 @@ internal class StandbyOverlay(
         } else {
             preparedLines
         }
-        val effectiveActiveIndex = if (minimalMode) -1 else activeIndex
+        val effectiveActiveIndex = if (minimalMode) {
+            -1
+        } else if (untimedMode) {
+            0
+        } else {
+            val nowUptime = SystemClock.uptimeMillis()
+            when {
+                pendingSeekTargetIndex >= 0 && activeIndex == pendingSeekTargetIndex -> {
+                    clearPendingSeekGuard()
+                    activeIndex
+                }
+                pendingSeekTargetIndex >= 0 &&
+                    nowUptime < pendingSeekUntilUptimeMs &&
+                    activeIndex == pendingSeekFromIndex -> {
+                    pendingSeekTargetIndex.coerceIn(0, preparedLines.lastIndex.coerceAtLeast(0))
+                }
+                pendingSeekTargetIndex >= 0 -> {
+                    clearPendingSeekGuard()
+                    activeIndex
+                }
+                else -> activeIndex
+            }
+        }
         updateMinimalMode(
             active = minimalMode,
             widgets = style.standbyNoLyricWidgets,
@@ -1283,7 +1454,8 @@ internal class StandbyOverlay(
             appliedSimplify != simplifyTraditional ||
             appliedRemoveSpaces != removeCjkSpaces
         val isNewSong = appliedSongVersion != timeline.songVersion
-        var structureChanged = newSignature != appliedLinesSignature || styleChanged || isNewSong
+        var structureChanged = newSignature != appliedLinesSignature || styleChanged || isNewSong ||
+            untimedModeChanged
         var diff: StandbyLineDiff? = null
         if (structureChanged && !styleChanged && !isNewSong) {
             // 仅前奏/间奏/下一首预告动态行增删：原地增量处理，不重建其他歌词行。
@@ -1462,6 +1634,7 @@ internal class StandbyOverlay(
                 }
             }
             appliedLinesSignature = newSignature
+            appliedPreparedLines = updateLines
             appliedStyle = style
             appliedSimplify = simplifyTraditional
             appliedRemoveSpaces = removeCjkSpaces
@@ -1476,6 +1649,7 @@ internal class StandbyOverlay(
                 secondaryTypeface = secondaryTypeface,
             )
             appliedLinesSignature = newSignature
+            appliedPreparedLines = updateLines
             appliedTimelineVersion = timeline.version
             appliedSongVersion = timeline.songVersion
         } else if (appliedTimelineVersion != timeline.version || appliedSongVersion != timeline.songVersion) {
@@ -1492,6 +1666,21 @@ internal class StandbyOverlay(
             scrollAnimator?.cancel()
             scrollAnimator = null
             hasInitializedFocus = true
+        } else if (untimedMode) {
+            itemViews.forEach { it.unbindWordSync() }
+            scrollAnimator?.cancel()
+            scrollAnimator = null
+            if (indexChanged || structureChanged || untimedModeChanged) {
+                updateItemVisuals(
+                    activeIndex = effectiveActiveIndex,
+                    style = style,
+                    animate = false,
+                    insertedViews = emptyList(),
+                )
+            }
+            resetItemTranslations()
+            applyUntimedScrollTranslation()
+            hasInitializedFocus = true
         } else {
             bindWordSyncForActiveLine(
                 preparedLines = updateLines,
@@ -1501,7 +1690,7 @@ internal class StandbyOverlay(
                 playing = activePlayback,
             )
 
-            if (indexChanged) {
+            if (indexChanged && !timedReviewActive) {
                 val animate = (hasInitializedFocus && (!structureChanged || sameSongUpdated)) || liveSongSwitchIntroBloom
                 updateItemVisuals(
                     activeIndex = effectiveActiveIndex,
@@ -1516,12 +1705,18 @@ internal class StandbyOverlay(
                     scrollToActiveLine(activeIndex = effectiveActiveIndex, animate = animate)
                 }
                 hasInitializedFocus = true
+            } else if (indexChanged && timedReviewActive) {
+                hasInitializedFocus = true
+                if (structureChanged || incrementalEdited) applyTimedReviewVisuals()
+            } else if (timedReviewActive && (structureChanged || incrementalEdited)) {
+                applyTimedReviewVisuals()
             }
         }
 
         syncKeepAlive(
             playing = activePlayback,
-            needsStaticFrame = structureChanged || indexChanged || artworkChanged || clockChanged,
+            needsStaticFrame = structureChanged || indexChanged || artworkChanged || clockChanged ||
+                untimedModeChanged,
         )
     }
 
@@ -1621,7 +1816,7 @@ internal class StandbyOverlay(
                 } else {
                     0
                 }
-                val targetGravity = if (isPortrait) Gravity.CENTER_VERTICAL else lp.gravity
+                val targetGravity = if (isPortrait) Gravity.CENTER_VERTICAL else Gravity.END
                 if (lp.topMargin != targetTop || lp.marginStart != targetStart || lp.gravity != targetGravity) {
                     lp.topMargin = targetTop
                     lp.marginStart = targetStart
@@ -1974,6 +2169,7 @@ internal class StandbyOverlay(
         lyricsViewport.alpha = frame.lyricsAlpha
         lyricsTransitionY = frame.lyricsTranslationY
         lyricsViewport.translationY = lyricsTransitionY + lyricsShiftY
+        minimalExtrasTransitionY = frame.extrasTranslationY
 
         if (clamped <= 0f) {
             container.visibility = if (minimalModeActive) View.VISIBLE else View.GONE
@@ -1991,10 +2187,10 @@ internal class StandbyOverlay(
             minimalArtistView?.apply {
                 alpha = 0f; translationX = 0f; translationY = 0f; scaleX = 1f; scaleY = 1f
             }
-            minimalNotificationIconsView?.apply { alpha = 0f; translationY = frame.extrasTranslationY }
-            minimalRhythmView?.apply { alpha = 0f; translationY = frame.extrasTranslationY }
-            minimalProgressView?.apply { alpha = 0f; translationY = frame.extrasTranslationY }
-            minimalNextSongView?.apply { alpha = 0f; translationY = frame.extrasTranslationY }
+            minimalNotificationIconsView?.apply { alpha = 0f; translationY = minimalExtrasTransitionY }
+            minimalRhythmView?.apply { alpha = 0f; translationY = minimalExtrasTransitionY }
+            minimalProgressView?.apply { alpha = 0f; translationY = minimalExtrasTransitionY + songShiftY }
+            minimalNextSongView?.apply { alpha = 0f; translationY = minimalExtrasTransitionY + songShiftY }
             return
         }
         container.visibility = View.VISIBLE
@@ -2048,19 +2244,19 @@ internal class StandbyOverlay(
 
         minimalNotificationIconsView?.apply {
             alpha = frame.extrasAlpha
-            translationY = frame.extrasTranslationY
+            translationY = minimalExtrasTransitionY
         }
         minimalRhythmView?.apply {
             alpha = frame.extrasAlpha
-            translationY = frame.extrasTranslationY
+            translationY = minimalExtrasTransitionY
         }
         minimalProgressView?.apply {
             alpha = frame.extrasAlpha
-            translationY = frame.extrasTranslationY
+            translationY = minimalExtrasTransitionY + songShiftY
         }
         minimalNextSongView?.apply {
             alpha = frame.extrasAlpha
-            translationY = frame.extrasTranslationY
+            translationY = minimalExtrasTransitionY + songShiftY
         }
     }
 
@@ -2155,6 +2351,9 @@ internal class StandbyOverlay(
                 itemViews.removeAt(idx)
                 if (idx < appliedLinesSignature.size) {
                     appliedLinesSignature = appliedLinesSignature.toMutableList().also { it.removeAt(idx) }
+                }
+                if (idx < appliedPreparedLines.size) {
+                    appliedPreparedLines = appliedPreparedLines.toMutableList().also { it.removeAt(idx) }
                 }
                 if (appliedCurrentIndex > idx) {
                     appliedCurrentIndex -= 1
@@ -2389,6 +2588,7 @@ internal class StandbyOverlay(
             )
             handoffCardTone = cardSnapshot?.tone
             if (cardSnapshot != null) {
+                handoffFlowArtworkToken = if (cardSnapshot.artwork != null) lastArtworkToken else null
                 flowBackground.syncToHandoffFrame(
                     seconds = cardSnapshot.seconds,
                     tone = MediaFlowTone.DARK,
@@ -2407,10 +2607,12 @@ internal class StandbyOverlay(
                     )
                 }
             } else {
+                handoffFlowArtworkToken = null
                 releaseHandoffCardFreeze()
             }
         } else {
             handoffCardTone = null
+            handoffFlowArtworkToken = null
             releaseHandoffCardFreeze()
         }
         setNativeAlbumView(nativeAlbumView)
@@ -2667,12 +2869,27 @@ internal class StandbyOverlay(
         preventScreenOffEnabled: Boolean,
         exitMode: Int,
         onManualExitRequested: (() -> Unit)?,
+        onSeekRequested: ((Long) -> Unit)? = null,
+        onSkipToNextRequested: (() -> Unit)? = null,
+        onSkipToPreviousRequested: (() -> Unit)? = null,
+        onTogglePlayPauseRequested: (() -> Unit)? = null,
     ) {
         val active = !released && !isExiting && lifetime.allowsUpdates
+        val interactive = active && touchExitEnabled
+        onSeekRequestedCallback = if (interactive) onSeekRequested else null
+        onSkipToNextRequestedCallback = if (interactive) onSkipToNextRequested else null
+        onSkipToPreviousRequestedCallback = if (interactive) onSkipToPreviousRequested else null
+        onTogglePlayPauseRequestedCallback = if (interactive) onTogglePlayPauseRequested else null
+        if (!interactive) {
+            cancelTimedLyricsReview()
+            clearPendingSeekGuard()
+            resetTrackSwipeOffsetImmediate()
+            resetTrackPressScaleImmediate()
+        }
         root.configureManualTouchExit(
-            enabled = active && touchExitEnabled,
+            enabled = interactive,
             exitMode = StandbyAodPolicy.sanitizeManualExitMode(exitMode),
-            onExitRequested = if (active && touchExitEnabled) onManualExitRequested else null,
+            onExitRequested = if (interactive) onManualExitRequested else null,
         )
         setPreventScreenOffEnabled(active && preventScreenOffEnabled)
     }
@@ -3277,6 +3494,9 @@ internal class StandbyOverlay(
         root.notificationLayer.visibility = View.VISIBLE
         root.notificationLayer.bringToFront()
         flowBackground.setNotificationFrozen(true)
+        root.resetPendingTouchGestures()
+        cancelTimedLyricsReview()
+        resetTrackPressScaleImmediate()
 
         evaluateAndApplyNotificationFrame(
             elapsedMs = 0f,
@@ -3330,6 +3550,52 @@ internal class StandbyOverlay(
 
     fun cancelNotification() {
         cancelNotificationInternal(preserveUnderlay = false)
+    }
+
+    /** 点击通知提醒时提前无缝切入退场动画；若已处于退场中或无活跃通知则忽略。 */
+    internal fun dismissNotificationEarly() {
+        if (released || isExiting) return
+        if (!currentNotificationFrame.active ||
+            currentNotificationFrame.phase == StandbyNotificationPhase.EXITING
+        ) {
+            return
+        }
+        val fromFrame = currentNotificationFrame
+        notificationAnimator?.cancel()
+        notificationAnimator = null
+        val animator = ValueAnimator.ofFloat(0f, 1f)
+        animator.duration = StandbyNotificationPolicy.EXIT_DURATION_MS
+        animator.interpolator = LinearInterpolator()
+        acquireDrawWakeLock()
+        animator.addUpdateListener { anim ->
+            if (released || isExiting || notificationAnimator !== anim) return@addUpdateListener
+            val progress = anim.animatedValue as Float
+            val frame = StandbyNotificationPolicy.evaluateEarlyExitFrame(
+                fromFrame = fromFrame,
+                exitProgress = progress,
+                density = density,
+            )
+            currentNotificationFrame = frame
+            applyStandbyOverlayUnderlayEffects()
+            root.notificationLayer.applyFrame(frame)
+            runCatching { notificationFrameRefresh?.invoke() }
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var canceled = false
+
+            override fun onAnimationCancel(animation: Animator) {
+                canceled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                if (notificationAnimator === animation) notificationAnimator = null
+                if (!canceled && !released) {
+                    finishNotificationPlayback()
+                }
+            }
+        })
+        notificationAnimator = animator
+        animator.start()
     }
 
     private fun cancelNotificationInternal(preserveUnderlay: Boolean) {
@@ -3421,6 +3687,9 @@ internal class StandbyOverlay(
         root.chargingLayer.requestLayout()
         root.chargingLayer.invalidate()
         flowBackground.setNotificationFrozen(true)
+        root.resetPendingTouchGestures()
+        cancelTimedLyricsReview()
+        resetTrackPressScaleImmediate()
 
         evaluateAndApplyChargingFrame(
             elapsedMs = 0f,
@@ -3952,7 +4221,33 @@ internal class StandbyOverlay(
         root.keepScreenOn = false
         isPreventScreenOffActive = false
         root.coverHitTargetProvider = null
+        root.topOverlayBlockingProvider = null
+        root.notificationActiveProvider = null
+        root.chargingActiveProvider = null
+        root.onNotificationTapDismiss = null
+        root.untimedScrollCanStartProvider = null
+        root.onUntimedScrollDrag = null
+        root.onLyricsScrollRelease = null
+        root.isLyricsFlingActiveProvider = null
+        root.onLyricsFlingStop = null
+        root.onLyricsFlingStopTapUp = null
+        root.onTimedLyricTap = null
+        root.trackInfoHitProvider = null
+        root.onTrackPressDown = null
+        root.onTrackPressRelease = null
+        root.onTrackSwipeDrag = null
+        root.onTrackSwipeRelease = null
+        root.onTrackSwipeCancel = null
+        root.onTrackDoubleTap = null
         root.onDetachedFromWindowCallback = null
+        cancelTimedLyricsReview()
+        clearPendingSeekGuard()
+        resetTrackSwipeOffsetImmediate()
+        resetTrackPressScaleImmediate()
+        onSeekRequestedCallback = null
+        onSkipToNextRequestedCallback = null
+        onSkipToPreviousRequestedCallback = null
+        onTogglePlayPauseRequestedCallback = null
         releasePreventScreenOffWakeLockIfHeld()
         unregisterAnimatedArtworkListener()
         fullHeightStyleAnimator?.cancel()
@@ -3965,6 +4260,7 @@ internal class StandbyOverlay(
         root.onOverlayVisibilityChanged = null
         animatedCoverPlayer?.release()
         lifetime.dispose()
+        handoffFlowArtworkToken = null
         mainHandler.removeCallbacks(keepAliveRunnable)
         stopClockUpdates()
         pixelShiftAnimator?.cancel()
@@ -4288,6 +4584,7 @@ internal class StandbyOverlay(
                     leftBlurWidthPx = metrics.leftBlurWidth,
                     coreHeightPx = resolvedCoreH,
                     verticalFade = metrics.isPortraitLayout,
+                    isStaticCover = metrics.isStaticFullHeightCover,
                 )
                 setFullHeightAppearance(
                     fullHeightFraction = clamped,
@@ -4627,6 +4924,7 @@ internal class StandbyOverlay(
             }
         } else {
             lastArtworkToken = token
+            handoffFlowArtworkToken = null
             // 1 槽位最近曲目缓存命中：同步提交封面与流光，进场首帧不再黑闪；
             // 若命中为低分图且 MediaMetadataHelper 已有更高清版本，仍放行一次热升级加载。
             val hit = StandbyArtworkCache.obtain(token)
@@ -4724,8 +5022,11 @@ internal class StandbyOverlay(
             }
             ownedCoverBitmap = null
         }
+        val keepHandoffFlowArtwork = handoffFlowArtworkToken != null &&
+            handoffFlowArtworkToken == lastArtworkToken &&
+            flowBackground.displayedArtwork != null
         flowBackground.update(
-            artwork = flowArtwork,
+            artwork = if (keepHandoffFlowArtwork) null else flowArtwork,
             tone = MediaFlowTone.DARK,
             playing = appliedPlaying,
         )
@@ -5236,6 +5537,44 @@ internal class StandbyOverlay(
         val animateBlur = animate && style.standbyBlurAnimation
         itemViews.forEachIndexed { index, item ->
             val distance = StandbyAodPolicy.lineDistance(index = index, currentIndex = activeIndex)
+            if (appliedUntimedLyrics) {
+                if (item.isNextSongPreviewRow) {
+                    val targetAlpha = StandbyAodPolicy.alphaForDistance(distance)
+                    val targetScale = StandbyAodPolicy.scaleForDistance(distance)
+                    val targetRadiusPx = StandbyAodPolicy.blurRadiusPx(
+                        distance = distance,
+                        style = style,
+                        density = density,
+                        isNextSongPreview = true,
+                    )
+                    blurController.apply(
+                        view = item,
+                        mode = style.standbyBlurEffect,
+                        targetRadiusPx = targetRadiusPx,
+                        animate = false,
+                        isShown = root.isShown,
+                        onAnimationStartWakeLock = wakeLockForBlur,
+                    )
+                    item.cancelVisualAnimation()
+                    item.setVisualAlpha(targetAlpha)
+                    item.scaleX = targetScale
+                    item.scaleY = targetScale
+                } else {
+                    blurController.apply(
+                        view = item,
+                        mode = style.standbyBlurEffect,
+                        targetRadiusPx = 0,
+                        animate = false,
+                        isShown = root.isShown,
+                        onAnimationStartWakeLock = wakeLockForBlur,
+                    )
+                    item.cancelVisualAnimation()
+                    item.setVisualAlpha(1.0f)
+                    item.scaleX = 1.0f
+                    item.scaleY = 1.0f
+                }
+                return@forEachIndexed
+            }
             val targetAlpha = StandbyAodPolicy.alphaForDistance(distance)
             val targetScale = StandbyAodPolicy.scaleForDistance(distance)
             val targetRadiusPx = StandbyAodPolicy.blurRadiusPx(
@@ -5316,6 +5655,474 @@ internal class StandbyOverlay(
         lyricsViewport.updateTopFadeForTranslation(translationY)
     }
 
+    private fun computeUntimedMinScrollY(): Float {
+        val viewportHeight = lyricsViewport.height
+        val contentHeight = lyricsColumn.height
+        if (viewportHeight <= 0 || contentHeight <= viewportHeight) return 0f
+        return (viewportHeight - contentHeight).toFloat().coerceAtMost(0f)
+    }
+
+    private fun clampUntimedScrollY(): Float {
+        val viewportHeight = lyricsViewport.height
+        val contentHeight = lyricsColumn.height
+        if (viewportHeight <= 0 || contentHeight <= 0) {
+            return untimedLyricsScrollY.coerceAtMost(0f)
+        }
+        val minScrollY = computeUntimedMinScrollY()
+        return untimedLyricsScrollY.coerceIn(minScrollY, 0f)
+    }
+
+    private fun applyUntimedScrollTranslation() {
+        if (!appliedUntimedLyrics) return
+        val clamped = clampUntimedScrollY()
+        untimedLyricsScrollY = clamped
+        setLyricsTranslationY(clamped)
+    }
+
+    private fun isTopOverlayBlocking(): Boolean =
+        currentNotificationFrame.active || currentChargingFrame.active
+
+    private fun isManualTimedInteractionAllowed(): Boolean =
+        !released && !isExiting && root.manualTouchExitEnabled &&
+            !appliedUntimedLyrics && !minimalModeActive && !isTopOverlayBlocking()
+
+    private fun canStartLyricsScroll(x: Float, y: Float): Boolean {
+        if (released || isExiting || !root.manualTouchExitEnabled || minimalModeActive) return false
+        if (isTopOverlayBlocking()) return false
+        if (lyricsViewport.visibility != View.VISIBLE || lyricsViewport.height <= 0) return false
+        val rect = viewRectInContainer(lyricsViewport, root) ?: return false
+        if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return false
+        return if (appliedUntimedLyrics) {
+            computeUntimedMinScrollY() < -0.5f
+        } else {
+            val (minY, maxY) = computeTimedScrollRange()
+            maxY - minY >= 0.5f
+        }
+    }
+
+    private fun computeTimedScrollRange(): Pair<Float, Float> {
+        val viewportHeight = lyricsViewport.height
+        val first = itemViews.firstOrNull()
+        val last = itemViews.lastOrNull()
+        if (viewportHeight <= 0 || first == null || last == null || last.height <= 0) return 0f to 0f
+        val maxScrollY = StandbyAodPolicy.computeScrollTranslationY(
+            itemTop = first.top,
+            itemHeight = first.height,
+            viewportHeight = viewportHeight,
+        )
+        val minScrollY = StandbyAodPolicy.computeScrollTranslationY(
+            itemTop = last.top,
+            itemHeight = last.height,
+            viewportHeight = viewportHeight,
+        ).coerceAtMost(maxScrollY)
+        return minScrollY to maxScrollY
+    }
+
+    private fun applyTimedReviewVisuals() {
+        val style = appliedStyle ?: return
+        val wakeLockForBlur = {
+            if (!released && !isExiting && lifetime.allowsUpdates && root.isShown) {
+                acquireDrawWakeLock()
+            }
+        }
+        itemViews.forEach { item ->
+            blurController.apply(
+                view = item,
+                mode = style.standbyBlurEffect,
+                targetRadiusPx = 0,
+                animate = false,
+                isShown = root.isShown,
+                onAnimationStartWakeLock = wakeLockForBlur,
+            )
+            item.cancelVisualAnimation()
+            item.setVisualAlpha(if (item.isNextSongPreviewRow) StandbyAodPolicy.alphaForDistance(1) else 1.0f)
+            item.scaleX = 1.0f
+            item.scaleY = 1.0f
+        }
+    }
+
+    private fun stopLyricsFling() {
+        lyricsFlingRunning = false
+        lyricsViewport.removeCallbacks(lyricsFlingFrameRunnable)
+        lyricsOverScroller.abortAnimation()
+    }
+
+    private fun computeActiveScrollRange(): Pair<Float, Float> =
+        if (appliedUntimedLyrics) computeUntimedMinScrollY() to 0f else computeTimedScrollRange()
+
+    private fun currentActiveScrollY(): Float =
+        if (appliedUntimedLyrics) untimedLyricsScrollY else timedReviewScrollY
+
+    private fun setActiveScrollY(y: Float) {
+        if (appliedUntimedLyrics) {
+            untimedLyricsScrollY = y
+        } else {
+            timedReviewScrollY = y
+        }
+        setLyricsTranslationY(y)
+    }
+
+    private fun scheduleTimedReviewAutoExitIfActive() {
+        if (!timedReviewActive || lyricsFlingRunning) return
+        mainHandler.removeCallbacks(timedReviewExitRunnable)
+        mainHandler.postDelayed(timedReviewExitRunnable, TIMED_REVIEW_AUTO_EXIT_MS)
+    }
+
+    private fun applyRubberBandDrag(
+        current: Float,
+        delta: Float,
+        min: Float,
+        max: Float,
+    ): Float {
+        val maxOverscroll = LYRICS_MAX_OVERSCROLL_DP * density
+        val raw = current + delta
+        val next = when {
+            raw in min..max -> raw
+            delta > 0f && current >= max -> current + delta * LYRICS_OVERSCROLL_DAMPING
+            delta > 0f -> max + (raw - max) * LYRICS_OVERSCROLL_DAMPING
+            delta < 0f && current <= min -> current + delta * LYRICS_OVERSCROLL_DAMPING
+            else -> min + (raw - min) * LYRICS_OVERSCROLL_DAMPING
+        }
+        return next.coerceIn(min - maxOverscroll, max + maxOverscroll)
+    }
+
+    private fun handleLyricsScrollDrag(deltaY: Float) {
+        if (minimalModeActive || isTopOverlayBlocking() || !root.manualTouchExitEnabled) return
+        stopLyricsFling()
+        if (appliedUntimedLyrics) {
+            val (minY, maxY) = computeActiveScrollRange()
+            val next = applyRubberBandDrag(untimedLyricsScrollY, deltaY, minY, maxY)
+            if (abs(next - untimedLyricsScrollY) < 0.01f) return
+            setActiveScrollY(next)
+            return
+        }
+        mainHandler.removeCallbacks(timedReviewExitRunnable)
+        if (!timedReviewActive) {
+            timedReviewActive = true
+            waveGeneration++
+            scrollAnimator?.cancel()
+            scrollAnimator = null
+            val previousInserts = activeWaveInserts
+            activeWaveInserts = emptyMap()
+            finalizeWaveInserts(previousInserts)
+            resetItemTranslations()
+            flowBackground.setScrollFrozen(false)
+            timedReviewScrollY = lyricsColumn.translationY
+            applyTimedReviewVisuals()
+        }
+        val (minY, maxY) = computeActiveScrollRange()
+        val next = applyRubberBandDrag(timedReviewScrollY, deltaY, minY, maxY)
+        setActiveScrollY(next)
+    }
+
+    private fun handleLyricsScrollRelease(velocityY: Float) {
+        stopLyricsFling()
+        mainHandler.removeCallbacks(timedReviewExitRunnable)
+        if (released || isExiting || minimalModeActive || isTopOverlayBlocking() || !root.manualTouchExitEnabled) {
+            return
+        }
+        if (!appliedUntimedLyrics && !timedReviewActive) return
+        val (minY, maxY) = computeActiveScrollRange()
+        val minI = minY.roundToInt()
+        val maxI = maxY.roundToInt()
+        val startY = currentActiveScrollY().roundToInt()
+        val started = when {
+            startY < minI || startY > maxI -> {
+                lyricsOverScroller.springBack(0, startY, 0, 0, minI, maxI)
+            }
+            abs(velocityY) >= minimumFlingVelocityPx -> {
+                val overY = (LYRICS_FLING_OVER_SCROLL_DP * density).roundToInt()
+                lyricsOverScroller.fling(
+                    0,
+                    startY,
+                    0,
+                    velocityY.roundToInt(),
+                    0,
+                    0,
+                    minI,
+                    maxI,
+                    0,
+                    overY,
+                )
+                !lyricsOverScroller.isFinished
+            }
+            else -> false
+        }
+        if (started) {
+            lyricsFlingRunning = true
+            lyricsViewport.postOnAnimation(lyricsFlingFrameRunnable)
+        } else {
+            scheduleTimedReviewAutoExitIfActive()
+        }
+    }
+
+    private fun cancelTimedLyricsReview() {
+        stopLyricsFling()
+        mainHandler.removeCallbacks(timedReviewExitRunnable)
+        timedReviewActive = false
+    }
+
+    private fun clearPendingSeekGuard() {
+        pendingSeekFromIndex = -1
+        pendingSeekTargetIndex = -1
+        pendingSeekUntilUptimeMs = 0L
+    }
+
+    private fun exitTimedLyricsReview(animate: Boolean) {
+        mainHandler.removeCallbacks(timedReviewExitRunnable)
+        if (!timedReviewActive) return
+        timedReviewActive = false
+        if (released || isExiting || minimalModeActive || appliedUntimedLyrics) return
+        val style = appliedStyle
+        if (style != null) {
+            updateItemVisuals(
+                activeIndex = appliedCurrentIndex,
+                style = style,
+                animate = animate && root.isShown,
+            )
+        }
+        scrollToActiveLine(activeIndex = appliedCurrentIndex, animate = animate && root.isShown)
+    }
+
+    private fun handleTimedLyricLineTap(x: Float, y: Float): Boolean {
+        if (!isManualTimedInteractionAllowed()) return false
+        if (lyricsViewport.visibility != View.VISIBLE || lyricsViewport.height <= 0) return false
+        val viewportRect = viewRectInContainer(lyricsViewport, root) ?: return false
+        if (x < viewportRect.left || x > viewportRect.right || y < viewportRect.top || y > viewportRect.bottom) {
+            return false
+        }
+        var hitIndex = -1
+        for (i in itemViews.indices) {
+            val item = itemViews[i]
+            if (item.visibility != View.VISIBLE || item.height <= 0) continue
+            val rect = viewRectInContainer(item, root) ?: continue
+            if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+                hitIndex = i
+                break
+            }
+        }
+        if (hitIndex < 0) return false
+        val prepared = appliedPreparedLines.getOrNull(hitIndex) ?: return false
+        if (prepared.isInterlude || prepared.isNextSongPreview) return false
+        val sourceLine = prepared.sourceLine ?: return false
+        if (sourceLine.metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true) return false
+        if (sourceLine.begin < 0L) return false
+        mainHandler.removeCallbacks(timedReviewExitRunnable)
+        timedReviewActive = false
+        val previousIndex = appliedCurrentIndex
+        if (previousIndex != hitIndex) {
+            pendingSeekFromIndex = previousIndex
+            pendingSeekTargetIndex = hitIndex
+            pendingSeekUntilUptimeMs = SystemClock.uptimeMillis() + SEEK_OPTIMISTIC_GUARD_MS
+        } else {
+            clearPendingSeekGuard()
+        }
+        appliedCurrentIndex = hitIndex
+        appliedStyle?.let { style ->
+            updateItemVisuals(activeIndex = hitIndex, style = style, animate = root.isShown)
+        }
+        scrollToActiveLine(activeIndex = hitIndex, animate = root.isShown)
+        onSeekRequestedCallback?.invoke(sourceLine.begin)
+        root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        return true
+    }
+
+    private fun isPointInTrackInfoArea(x: Float, y: Float): Boolean {
+        if (released || isExiting || !root.manualTouchExitEnabled || isTopOverlayBlocking()) return false
+        if (minimalModeActive) {
+            val row = minimalTrackRow?.takeIf { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
+                ?: return false
+            val rect = viewRectInContainer(row, root) ?: return false
+            return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+        }
+        // 排除右侧时钟区域防止误触
+        for (clock in listOf(clockTimeView, clockExtraView)) {
+            if (clock.visibility == View.VISIBLE && clock.width > 0 && clock.height > 0) {
+                val r = viewRectInContainer(clock, root)
+                if (r != null && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                    return false
+                }
+            }
+        }
+        var hit = false
+        for (v in listOf(titleView, artistView)) {
+            if (v.visibility == View.VISIBLE && v.width > 0 && v.height > 0) {
+                val r = viewRectInContainer(v, root)
+                if (r != null && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                    hit = true
+                    break
+                }
+            }
+        }
+        return hit
+    }
+
+    private fun setTrackSwipeOffsetX(offsetX: Float) {
+        trackSwipeOffsetX = offsetX
+        val tx = songShiftX + offsetX
+        titleView.translationX = tx
+        artistView.translationX = tx
+        minimalTrackRow?.translationX = tx
+    }
+
+    private fun resetTrackSwipeOffsetImmediate() {
+        trackSwipeReboundAnimator?.cancel()
+        trackSwipeReboundAnimator = null
+        setTrackSwipeOffsetX(0f)
+    }
+
+    private fun applyTrackSwipeOffset(rawDx: Float) {
+        if (isTopOverlayBlocking() || !root.manualTouchExitEnabled) return
+        trackSwipeReboundAnimator?.cancel()
+        trackSwipeReboundAnimator = null
+        val maxDragPx = TRACK_SWIPE_MAX_DRAG_DP * density
+        val damped = (rawDx * TRACK_SWIPE_DAMPING).coerceIn(-maxDragPx, maxDragPx)
+        setTrackSwipeOffsetX(damped)
+    }
+
+    private fun handleTrackSwipeRelease(rawDx: Float) {
+        val thresholdPx = TRACK_SWIPE_THRESHOLD_DP * density
+        if (!isTopOverlayBlocking() && root.manualTouchExitEnabled) {
+            if (rawDx < -thresholdPx) {
+                onSkipToNextRequestedCallback?.invoke()
+                root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            } else if (rawDx > thresholdPx) {
+                onSkipToPreviousRequestedCallback?.invoke()
+                root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            }
+        }
+        animateTrackSwipeRebound()
+    }
+
+    private fun animateTrackSwipeRebound() {
+        trackSwipeReboundAnimator?.cancel()
+        val start = trackSwipeOffsetX
+        if (abs(start) < 0.5f) {
+            setTrackSwipeOffsetX(0f)
+            return
+        }
+        val anim = ValueAnimator.ofFloat(start, 0f).apply {
+            duration = TRACK_SWIPE_REBOUND_MS
+            interpolator = SCROLL_INTERPOLATOR
+            addUpdateListener { setTrackSwipeOffsetX(it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (trackSwipeReboundAnimator === animation) trackSwipeReboundAnimator = null
+                }
+            })
+        }
+        trackSwipeReboundAnimator = anim
+        anim.start()
+    }
+
+    private fun applyTrackPressScale(scale: Float) {
+        currentTrackPressScale = scale
+        if (minimalModeActive) {
+            minimalTrackRow?.let { row ->
+                row.pivotX = row.width / 2f
+                row.pivotY = row.height / 2f
+                row.scaleX = scale
+                row.scaleY = scale
+            }
+            return
+        }
+        val visibleViews = listOf(titleView, artistView).filter {
+            it.visibility == View.VISIBLE && it.width > 0 && it.height > 0
+        }
+        if (visibleViews.isEmpty()) return
+        val origins = visibleViews.mapNotNull { view ->
+            layoutOriginInAncestor(view, rightPanel)?.let { origin -> view to origin }
+        }
+        if (origins.isEmpty()) return
+        val minL = origins.minOf { (_, o) -> o.first }
+        val minT = origins.minOf { (_, o) -> o.second }
+        val maxR = origins.maxOf { (v, o) -> o.first + v.width }
+        val maxB = origins.maxOf { (v, o) -> o.second + v.height }
+        val cx = (minL + maxR) / 2f
+        val cy = (minT + maxB) / 2f
+        origins.forEach { (v, o) ->
+            v.pivotX = cx - o.first
+            v.pivotY = cy - o.second
+            v.scaleX = scale
+            v.scaleY = scale
+        }
+    }
+
+    private fun resetTrackPressScaleImmediate() {
+        trackPressScaleAnimator?.cancel()
+        trackPressScaleAnimator = null
+        currentTrackPressScale = 1f
+        titleView.scaleX = 1f
+        titleView.scaleY = 1f
+        artistView.scaleX = 1f
+        artistView.scaleY = 1f
+        minimalTrackRow?.scaleX = 1f
+        minimalTrackRow?.scaleY = 1f
+    }
+
+    private fun animateTrackPressScale(
+        target: Float,
+        durationMs: Long,
+        interpolator: android.animation.TimeInterpolator,
+        onCompleted: (() -> Unit)? = null,
+    ) {
+        trackPressScaleAnimator?.cancel()
+        val anim = ValueAnimator.ofFloat(currentTrackPressScale, target).apply {
+            duration = durationMs
+            this.interpolator = interpolator
+            addUpdateListener { applyTrackPressScale(it.animatedValue as Float) }
+            addListener(object : AnimatorListenerAdapter() {
+                private var canceled = false
+                override fun onAnimationCancel(animation: Animator) {
+                    canceled = true
+                }
+                override fun onAnimationEnd(animation: Animator) {
+                    if (trackPressScaleAnimator === animation) trackPressScaleAnimator = null
+                    if (!canceled && !released && !isExiting) onCompleted?.invoke()
+                }
+            })
+        }
+        trackPressScaleAnimator = anim
+        anim.start()
+    }
+
+    private fun handleTrackPressDown() {
+        if (isTopOverlayBlocking() || !root.manualTouchExitEnabled) return
+        animateTrackPressScale(
+            target = TRACK_PRESS_DOWN_SCALE,
+            durationMs = TRACK_PRESS_DOWN_DURATION_MS,
+            interpolator = DecelerateInterpolator(1.6f),
+        )
+    }
+
+    private fun handleTrackPressRelease() {
+        if (abs(currentTrackPressScale - 1f) < 0.001f && trackPressScaleAnimator == null) return
+        animateTrackPressScale(
+            target = 1f,
+            durationMs = TRACK_PRESS_RELEASE_DURATION_MS,
+            interpolator = OvershootInterpolator(1.06f),
+        )
+    }
+
+    private fun handleTrackDoubleTap() {
+        if (isTopOverlayBlocking() || !root.manualTouchExitEnabled) return
+        onTogglePlayPauseRequestedCallback?.invoke()
+        root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        // 双击播放/暂停无论点击多快都播完一次完整的缩小 → 弹性复原脉冲。
+        animateTrackPressScale(
+            target = TRACK_DOUBLE_TAP_PULSE_SCALE,
+            durationMs = TRACK_DOUBLE_TAP_DOWN_DURATION_MS,
+            interpolator = DecelerateInterpolator(1.5f),
+            onCompleted = {
+                animateTrackPressScale(
+                    target = 1f,
+                    durationMs = TRACK_PRESS_RELEASE_DURATION_MS,
+                    interpolator = OvershootInterpolator(1.08f),
+                )
+            },
+        )
+    }
+
     private fun resetItemTranslations() {
         itemViews.forEach { it.translationY = 0f }
     }
@@ -5376,7 +6183,12 @@ internal class StandbyOverlay(
             setLyricsTranslationY(0f)
             return
         }
-        if (minimalModeActive) return
+        if (minimalModeActive || timedReviewActive) return
+        if (appliedUntimedLyrics) {
+            resetItemTranslations()
+            applyUntimedScrollTranslation()
+            return
+        }
         val viewportHeight = lyricsViewport.height
         if (viewportHeight <= 0 || targetItem.height <= 0) {
             pendingScrollIndex = targetIndex
@@ -5407,6 +6219,17 @@ internal class StandbyOverlay(
         insertedSpecs: Map<View, InsertedItemSpec>?,
         animate: Boolean,
     ) {
+        if (appliedUntimedLyrics) {
+            waveGeneration++
+            scrollAnimator?.cancel()
+            scrollAnimator = null
+            val previousInserts = activeWaveInserts
+            activeWaveInserts = emptyMap()
+            finalizeWaveInserts(previousInserts)
+            resetItemTranslations()
+            applyUntimedScrollTranslation()
+            return
+        }
         val targetItem = if (activeIndex >= 0) {
             itemViews.getOrNull(activeIndex)
         } else {
@@ -5423,7 +6246,7 @@ internal class StandbyOverlay(
             setLyricsTranslationY(0f)
             return
         }
-        if (minimalModeActive) return
+        if (minimalModeActive || timedReviewActive) return
         val viewportHeight = lyricsViewport.height
         if (viewportHeight <= 0 || targetItem.height <= 0) {
             pendingScrollIndex = activeIndex
@@ -5671,6 +6494,20 @@ internal class StandbyOverlay(
     companion object {
         private const val KEEP_ALIVE_INTERVAL_MS = 500L
         private const val WAKE_LOCK_REACQUIRE_MIN_INTERVAL_MS = 150L
+        internal const val TIMED_REVIEW_AUTO_EXIT_MS = 4_000L
+        internal const val SEEK_OPTIMISTIC_GUARD_MS = 500L
+        internal const val TRACK_SWIPE_THRESHOLD_DP = 56f
+        private const val TRACK_SWIPE_MAX_DRAG_DP = 28f
+        private const val TRACK_SWIPE_DAMPING = 0.35f
+        private const val TRACK_SWIPE_REBOUND_MS = 220L
+        private const val TRACK_PRESS_DOWN_SCALE = 0.95f
+        private const val TRACK_DOUBLE_TAP_PULSE_SCALE = 0.92f
+        private const val TRACK_PRESS_DOWN_DURATION_MS = 90L
+        private const val TRACK_DOUBLE_TAP_DOWN_DURATION_MS = 80L
+        private const val TRACK_PRESS_RELEASE_DURATION_MS = 200L
+        private const val LYRICS_OVERSCROLL_DAMPING = 0.32f
+        internal const val LYRICS_MAX_OVERSCROLL_DP = 72f
+        internal const val LYRICS_FLING_OVER_SCROLL_DP = 48f
         private const val MIN_REVERSAL_DURATION_MS = 120L
         private const val ENTER_PREDRAW_FALLBACK_MS = 120L
         private const val LOW_RES_UPGRADE_THRESHOLD_PX = 512
@@ -6151,24 +6988,23 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
     private var heroMeasureWidthSpec: Int = 0
     private var heroMeasureHeightSpec: Int = 0
 
+    private var isRelayoutingPlanA: Boolean = false
+
     /**
      * 信息块高度在同一轮布局的内容行测量后才确定；此时本轮 hero 已按旧高度排好，
-     * 且布局过程中的 requestLayout 会被吞掉，因此用上一轮的测量规格同步重排封面。
+     * 同步使用上一轮测量规格完成封面重排，避免走 post 晚 1 帧滞后。
      */
     private fun relayoutForPortraitNoLyricPlanA() {
         requestLayout()
+        if (isRelayoutingPlanA) return
         if (heroMeasureWidthSpec == 0 || heroMeasureHeightSpec == 0 || width <= 0 || height <= 0) return
-        if (isInLayout) {
-            post {
-                if (width > 0 && height > 0 && heroMeasureWidthSpec != 0) {
-                    measure(heroMeasureWidthSpec, heroMeasureHeightSpec)
-                    layout(left, top, right, bottom)
-                }
-            }
-            return
+        isRelayoutingPlanA = true
+        try {
+            measure(heroMeasureWidthSpec, heroMeasureHeightSpec)
+            layout(left, top, right, bottom)
+        } finally {
+            isRelayoutingPlanA = false
         }
-        measure(heroMeasureWidthSpec, heroMeasureHeightSpec)
-        layout(left, top, right, bottom)
     }
 
     fun setPortraitNoLyricPlanA(fraction: Float, infoHeightPx: Float) {
@@ -6293,6 +7129,7 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
                 leftBlurWidthPx = adjustedMetrics.leftBlurWidth,
                 coreHeightPx = adjustedMetrics.coverCoreHeight,
                 verticalFade = adjustedMetrics.isPortraitLayout,
+                isStaticCover = adjustedMetrics.isStaticFullHeightCover,
                 requestRelayout = false,
             )
             val coverWidthPx = adjustedMetrics.coverWidth.roundToInt().coerceAtLeast(1)
@@ -6326,6 +7163,7 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
             leftBlurWidthPx = metrics.leftBlurWidth,
             coreHeightPx = metrics.coverCoreHeight,
             verticalFade = metrics.isPortraitLayout,
+            isStaticCover = metrics.isStaticFullHeightCover,
             requestRelayout = false,
         )
         val coverLeft = metrics.coverLeft.roundToInt()
@@ -6456,6 +7294,27 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
     private var lastResolvedGeometry: StandbyCanvasGeometry? = null
     internal var manualTouchExitEnabled: Boolean = false
         private set
+    internal var topOverlayBlockingProvider: (() -> Boolean)? = null
+    internal var notificationActiveProvider: (() -> Boolean)? = null
+    internal var chargingActiveProvider: (() -> Boolean)? = null
+    internal var onNotificationTapDismiss: (() -> Unit)? = null
+    private var notificationTapCandidateActive: Boolean = false
+    private var notificationDownX: Float = 0f
+    private var notificationDownY: Float = 0f
+    internal var untimedScrollCanStartProvider: ((Float, Float) -> Boolean)? = null
+    internal var onUntimedScrollDrag: ((Float) -> Unit)? = null
+    internal var onLyricsScrollRelease: ((Float) -> Unit)? = null
+    internal var isLyricsFlingActiveProvider: (() -> Boolean)? = null
+    internal var onLyricsFlingStop: (() -> Unit)? = null
+    internal var onLyricsFlingStopTapUp: (() -> Unit)? = null
+    internal var onTimedLyricTap: ((Float, Float) -> Boolean)? = null
+    internal var trackInfoHitProvider: ((Float, Float) -> Boolean)? = null
+    internal var onTrackPressDown: (() -> Unit)? = null
+    internal var onTrackPressRelease: (() -> Unit)? = null
+    internal var onTrackSwipeDrag: ((Float) -> Unit)? = null
+    internal var onTrackSwipeRelease: ((Float) -> Unit)? = null
+    internal var onTrackSwipeCancel: (() -> Unit)? = null
+    internal var onTrackDoubleTap: (() -> Unit)? = null
     private var manualExitMode: Int = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE
     private var onManualExitRequested: (() -> Unit)? = null
     private val touchSlopPx: Int by lazy(LazyThreadSafetyMode.NONE) {
@@ -6467,12 +7326,49 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
     private val doubleTapTimeoutMs: Long by lazy(LazyThreadSafetyMode.NONE) {
         ViewConfiguration.getDoubleTapTimeout().toLong()
     }
+    private val maximumFlingVelocityPx: Int by lazy(LazyThreadSafetyMode.NONE) {
+        ViewConfiguration.get(context).scaledMaximumFlingVelocity
+    }
+    private var velocityTracker: VelocityTracker? = null
     private var tapCandidateActive: Boolean = false
+    private var scrollCandidateActive: Boolean = false
+    private var scrollGestureActive: Boolean = false
+    private var stopFlingOnDown: Boolean = false
+    private var trackCandidateActive: Boolean = false
+    private var trackSwipeActive: Boolean = false
+    private var lastTouchY: Float = 0f
     private var downX: Float = 0f
     private var downY: Float = 0f
+    private var downLocalX: Float = 0f
+    private var downLocalY: Float = 0f
+    private var lastLocalY: Float = 0f
     private var lastTapUpTimeMs: Long = -1L
     private var lastTapUpX: Float = 0f
     private var lastTapUpY: Float = 0f
+    private var lastTrackTapUpTimeMs: Long = -1L
+    private var lastTrackTapUpX: Float = 0f
+    private var lastTrackTapUpY: Float = 0f
+
+    private fun recycleVelocityTracker() {
+        velocityTracker?.recycle()
+        velocityTracker = null
+    }
+
+    internal fun resetPendingTouchGestures() {
+        val wasSwiping = trackSwipeActive
+        val wasTrackPressed = trackCandidateActive && !trackSwipeActive
+        tapCandidateActive = false
+        scrollCandidateActive = false
+        scrollGestureActive = false
+        stopFlingOnDown = false
+        trackCandidateActive = false
+        trackSwipeActive = false
+        lastTapUpTimeMs = -1L
+        lastTrackTapUpTimeMs = -1L
+        recycleVelocityTracker()
+        if (wasSwiping) onTrackSwipeCancel?.invoke()
+        if (wasTrackPressed) onTrackPressRelease?.invoke()
+    }
 
     fun configureManualTouchExit(
         enabled: Boolean,
@@ -6483,8 +7379,7 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
         manualExitMode = StandbyAodPolicy.sanitizeManualExitMode(exitMode)
         onManualExitRequested = if (enabled) onExitRequested else null
         if (!enabled) {
-            tapCandidateActive = false
-            lastTapUpTimeMs = -1L
+            resetPendingTouchGestures()
         }
     }
 
@@ -6654,6 +7549,7 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        recycleVelocityTracker()
         keepScreenOn = false
         onDetachedFromWindowCallback?.invoke()
     }
@@ -6661,44 +7557,208 @@ internal class StandbyRootView(context: Context) : FrameLayout(context) {
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!manualTouchExitEnabled) {
-            tapCandidateActive = false
-            lastTapUpTimeMs = -1L
+            notificationTapCandidateActive = false
+            resetPendingTouchGestures()
             return false
         }
+        val notificationActive = notificationActiveProvider?.invoke() == true
+        val chargingActive = chargingActiveProvider?.invoke() == true
+        val otherTopOverlayBlocking = notificationActiveProvider == null &&
+            chargingActiveProvider == null &&
+            topOverlayBlockingProvider?.invoke() == true
+        if (chargingActive || otherTopOverlayBlocking) {
+            notificationTapCandidateActive = false
+            resetPendingTouchGestures()
+            return true
+        }
+        if (notificationActive) {
+            resetPendingTouchGestures()
+            val slop = touchSlopPx.toFloat()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    notificationTapCandidateActive = event.pointerCount == 1
+                    notificationDownX = event.x
+                    notificationDownY = event.y
+                }
+                MotionEvent.ACTION_POINTER_DOWN,
+                MotionEvent.ACTION_CANCEL -> {
+                    notificationTapCandidateActive = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (notificationTapCandidateActive) {
+                        val dx = event.x - notificationDownX
+                        val dy = event.y - notificationDownY
+                        if (dx * dx + dy * dy > slop * slop) {
+                            notificationTapCandidateActive = false
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dx = event.x - notificationDownX
+                    val dy = event.y - notificationDownY
+                    val isCleanTap = notificationTapCandidateActive &&
+                        dx * dx + dy * dy <= slop * slop
+                    notificationTapCandidateActive = false
+                    if (isCleanTap) {
+                        onNotificationTapDismiss?.invoke()
+                    }
+                }
+            }
+            return true
+        }
+        notificationTapCandidateActive = false
+        // 统一将物理窗口坐标与速度向量逆旋映射到当前视觉画布局部坐标，保证 0°/±90°/180° 手势与惯性严格一致。
+        val geometry = resolveCurrentCanvasGeometry()
+        val local = StandbyAodPolicy.mapContainerPointToCanvas(geometry, event.x, event.y)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                tapCandidateActive = event.pointerCount == 1
+                recycleVelocityTracker()
+                velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
+                stopFlingOnDown = isLyricsFlingActiveProvider?.invoke() == true
+                if (stopFlingOnDown) {
+                    onLyricsFlingStop?.invoke()
+                }
+                tapCandidateActive = event.pointerCount == 1 && !stopFlingOnDown
                 downX = event.x
                 downY = event.y
+                lastTouchY = event.y
+                downLocalX = local.x
+                downLocalY = local.y
+                lastLocalY = local.y
+                scrollGestureActive = false
+                trackSwipeActive = false
+                trackCandidateActive = event.pointerCount == 1 &&
+                    trackInfoHitProvider?.invoke(event.x, event.y) == true
+                if (trackCandidateActive) {
+                    onTrackPressDown?.invoke()
+                }
+                scrollCandidateActive = !trackCandidateActive &&
+                    event.pointerCount == 1 &&
+                    untimedScrollCanStartProvider?.invoke(event.x, event.y) == true
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                tapCandidateActive = false
+                resetPendingTouchGestures()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (tapCandidateActive) {
-                    val dx = event.x - downX
-                    val dy = event.y - downY
-                    val slop = touchSlopPx.toFloat()
-                    if (dx * dx + dy * dy > slop * slop) {
+                velocityTracker?.addMovement(event)
+                val localDx = local.x - downLocalX
+                val localDy = local.y - downLocalY
+                val slop = touchSlopPx.toFloat()
+                if (tapCandidateActive && localDx * localDx + localDy * localDy > slop * slop) {
+                    tapCandidateActive = false
+                }
+                if (trackCandidateActive) {
+                    if (!trackSwipeActive && abs(localDx) > slop && abs(localDx) > abs(localDy)) {
+                        trackSwipeActive = true
                         tapCandidateActive = false
+                        lastTrackTapUpTimeMs = -1L
+                        onTrackPressRelease?.invoke()
+                    }
+                    if (trackSwipeActive) {
+                        onTrackSwipeDrag?.invoke(localDx)
+                    }
+                    return true
+                }
+                if (scrollCandidateActive) {
+                    if (!scrollGestureActive) {
+                        if (abs(localDy) > slop && abs(localDy) > abs(localDx)) {
+                            scrollGestureActive = true
+                            tapCandidateActive = false
+                            lastLocalY = local.y
+                        }
+                    }
+                    if (scrollGestureActive) {
+                        val deltaY = local.y - lastLocalY
+                        if (deltaY != 0f) {
+                            onUntimedScrollDrag?.invoke(deltaY)
+                        }
+                        lastLocalY = local.y
                     }
                 }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                tapCandidateActive = false
+                resetPendingTouchGestures()
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                val vt = velocityTracker
+                val localVelocityY = if (vt != null && scrollGestureActive) {
+                    vt.addMovement(event)
+                    vt.computeCurrentVelocity(1000, maximumFlingVelocityPx.toFloat())
+                    StandbyAodPolicy.mapContainerVectorToCanvas(geometry, vt.xVelocity, vt.yVelocity).y
+                } else {
+                    0f
+                }
+                recycleVelocityTracker()
+                val wasTrackSwipe = trackSwipeActive
+                val wasTrackCandidate = trackCandidateActive
+                val wasScrollGesture = scrollGestureActive
+                val wasStopFlingTap = stopFlingOnDown
+                val localDx = local.x - downLocalX
+                val localDy = local.y - downLocalY
+                trackCandidateActive = false
+                trackSwipeActive = false
+                scrollCandidateActive = false
+                scrollGestureActive = false
+                stopFlingOnDown = false
+                if (wasTrackSwipe) {
+                    tapCandidateActive = false
+                    lastTapUpTimeMs = -1L
+                    lastTrackTapUpTimeMs = -1L
+                    onTrackSwipeRelease?.invoke(localDx)
+                    return true
+                }
+                if (wasScrollGesture) {
+                    tapCandidateActive = false
+                    lastTapUpTimeMs = -1L
+                    onLyricsScrollRelease?.invoke(localVelocityY)
+                    return true
+                }
+                if (wasStopFlingTap) {
+                    tapCandidateActive = false
+                    lastTapUpTimeMs = -1L
+                    if (wasTrackCandidate) onTrackPressRelease?.invoke()
+                    onLyricsFlingStopTapUp?.invoke()
+                    return true
+                }
                 val wasEligible = tapCandidateActive
                 tapCandidateActive = false
-                if (!wasEligible) return true
-                val dx = event.x - downX
-                val dy = event.y - downY
+                if (!wasEligible) {
+                    if (wasTrackCandidate) onTrackPressRelease?.invoke()
+                    return true
+                }
                 val slop = touchSlopPx.toFloat()
-                if (dx * dx + dy * dy > slop * slop) {
+                if (localDx * localDx + localDy * localDy > slop * slop) {
+                    if (wasTrackCandidate) onTrackPressRelease?.invoke()
+                    return true
+                }
+                if (wasTrackCandidate) {
+                    // 歌曲信息区双击播放/暂停，并消费事件绝不误触发退出 Standby。
+                    lastTapUpTimeMs = -1L
+                    val elapsed = event.eventTime - lastTrackTapUpTimeMs
+                    val tdx = event.x - lastTrackTapUpX
+                    val tdy = event.y - lastTrackTapUpY
+                    val doubleSlop = doubleTapSlopPx.toFloat()
+                    if (lastTrackTapUpTimeMs >= 0L &&
+                        elapsed in 0L..doubleTapTimeoutMs &&
+                        tdx * tdx + tdy * tdy <= doubleSlop * doubleSlop
+                    ) {
+                        lastTrackTapUpTimeMs = -1L
+                        onTrackDoubleTap?.invoke()
+                    } else {
+                        lastTrackTapUpTimeMs = event.eventTime
+                        lastTrackTapUpX = event.x
+                        lastTrackTapUpY = event.y
+                        onTrackPressRelease?.invoke()
+                    }
+                    return true
+                }
+                if (onTimedLyricTap?.invoke(event.x, event.y) == true) {
+                    // 点击有效歌词行跳转进度，消费该次点击且不误触发退出 Standby。
+                    lastTapUpTimeMs = -1L
                     return true
                 }
                 handleManualTap(event.x, event.y, event.eventTime)
@@ -6974,8 +8034,13 @@ internal class StandbyLyricsViewport(context: Context) : FrameLayout(context) {
             return
         }
         val viewportH = MeasureSpec.getSize(parentHeightMeasureSpec).coerceAtLeast(0)
+        val trailingFraction = if (child.untimedLyricsMode) {
+            StandbyAodPolicy.UNTIMED_LYRICS_TRAILING_PADDING_FRACTION
+        } else {
+            1f - StandbyAodPolicy.GOLDEN_READING_Y_FRACTION
+        }
         child.viewportTrailingPaddingPx =
-            (viewportH * (1f - StandbyAodPolicy.GOLDEN_READING_Y_FRACTION)).roundToInt().coerceAtLeast(0)
+            (viewportH * trailingFraction).roundToInt().coerceAtLeast(0)
         val lp = child.layoutParams
         val childWidthMeasureSpec = getChildMeasureSpec(
             parentWidthMeasureSpec,
@@ -7005,8 +8070,13 @@ internal class StandbyLyricsViewport(context: Context) : FrameLayout(context) {
         }
         val viewportH = (MeasureSpec.getSize(parentHeightMeasureSpec) - paddingTop - paddingBottom)
             .coerceAtLeast(0)
+        val trailingFraction = if (child.untimedLyricsMode) {
+            StandbyAodPolicy.UNTIMED_LYRICS_TRAILING_PADDING_FRACTION
+        } else {
+            1f - StandbyAodPolicy.GOLDEN_READING_Y_FRACTION
+        }
         child.viewportTrailingPaddingPx =
-            (viewportH * (1f - StandbyAodPolicy.GOLDEN_READING_Y_FRACTION)).roundToInt().coerceAtLeast(0)
+            (viewportH * trailingFraction).roundToInt().coerceAtLeast(0)
         val lp = child.layoutParams as MarginLayoutParams
         val childWidthMeasureSpec = getChildMeasureSpec(
             parentWidthMeasureSpec,
@@ -7066,6 +8136,7 @@ internal class StandbyLyricsColumn(
     context: Context,
 ) : LinearLayout(context) {
     internal var viewportTrailingPaddingPx: Int = 0
+    internal var untimedLyricsMode: Boolean = false
 
     init {
         orientation = VERTICAL
@@ -7138,6 +8209,15 @@ internal class StandbyMinimalClockRowLayout(
         )
     }
 
+    internal fun measureNaturalClockWidthPx(): Float {
+        if (clockTimeView.visibility == View.GONE) return 0f
+        clockTimeView.measure(
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+        )
+        return clockTimeView.measuredWidth.toFloat()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (isPortraitLayout) {
             // 竖屏方案 A：日期（及其右侧通知图标）位于大时钟正上方，整体左对齐。
@@ -7148,11 +8228,17 @@ internal class StandbyMinimalClockRowLayout(
             val hasMeta = metaColumn.visibility != View.GONE
             var clockH = 0
             if (hasClock) {
+                // 窄屏缩放时按自然宽度测量，防止预先折行或裁切后再二次缩放。
+                val clockWidthSpec = if (clockFitScale < 0.999f) {
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                } else {
+                    MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST)
+                }
                 clockTimeView.measure(
-                    MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST),
+                    clockWidthSpec,
                     MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
                 )
-                clockH = clockTimeView.measuredHeight
+                clockH = (clockTimeView.measuredHeight * clockFitScale).roundToInt()
             }
             var metaH = 0
             if (hasMeta) {
@@ -7241,6 +8327,10 @@ internal class StandbyMinimalClockRowLayout(
                 val cw = clockTimeView.measuredWidth
                 val ch = clockTimeView.measuredHeight
                 clockTimeView.layout(0, y, cw, y + ch)
+                clockTimeView.pivotX = 0f
+                clockTimeView.pivotY = 0f
+                clockTimeView.scaleX = clockFitScale
+                clockTimeView.scaleY = clockFitScale
             }
             return
         }
@@ -7385,8 +8475,23 @@ internal class StandbyMinimalContainerLayout(
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
         if (isPortraitLayout) {
-            lastClockFitScale = 1f
-            clockRow.clockFitScale = 1f
+            // 竖屏窄屏自适应防裁切：先按 scale=1 测量自然宽度，仅当超出可用宽度时缩小，绝不放大。
+            val naturalClockW = if (clockRow.visibility != View.GONE) {
+                clockRow.clockFitScale = 1f
+                clockRow.measureNaturalClockWidthPx()
+            } else {
+                0f
+            }
+            val fit = if (naturalClockW > width && width > 0) {
+                (width.toFloat() / naturalClockW).coerceIn(
+                    StandbyNoLyricPolicy.MINIMAL_PORTRAIT_CLOCK_MIN_SCALE,
+                    1f,
+                )
+            } else {
+                1f
+            }
+            lastClockFitScale = fit
+            clockRow.clockFitScale = fit
             applyBottomGaps(1f)
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
             return
@@ -9020,6 +10125,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                 cachedCoreWidth != childCoreW ||
                 cachedCoreHeight != childCoreH ||
                 cachedVerticalFade != verticalFade ||
+                cachedIsStaticCover != isStaticCover ||
                 abs(cachedFadeFraction - fade) > 0.002f
             ) {
                 val (positions, alphas) = if (verticalFade) {
@@ -9027,6 +10133,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                         fadeFraction = fade,
                         totalHeightPx = h.toFloat(),
                         coreHeightPx = childCoreH.toFloat(),
+                        hasStaticOutwardBleed = h.toFloat() > childCoreH.toFloat() + 0.5f || isStaticCover,
                     )
                 } else {
                     StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
@@ -9034,6 +10141,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                         totalWidthPx = w.toFloat(),
                         coreWidthPx = childCoreW.toFloat(),
                         coreLeftPx = childCoreLeft.toFloat(),
+                        isStaticCover = isStaticCover,
                     )
                 }
                 val colors = IntArray(alphas.size) { index ->
@@ -9067,6 +10175,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                 cachedCoreWidth = childCoreW
                 cachedCoreHeight = childCoreH
                 cachedVerticalFade = verticalFade
+                cachedIsStaticCover = isStaticCover
                 cachedFadeFraction = fade
             }
             val saveCount = canvas.saveLayer(0f, 0f, w.toFloat(), h.toFloat(), null)
@@ -9086,6 +10195,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
     private var cachedCoreWidth: Int = -1
     private var cachedCoreHeight: Int = -1
     private var cachedVerticalFade: Boolean = false
+    private var cachedIsStaticCover: Boolean = false
     private var cachedFadeFraction: Float = -1f
     private var cachedEffectWidth: Int = -1
     private var cachedEffectHeight: Int = -1
@@ -9093,6 +10203,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
     private var cachedEffectCoreWidth: Int = -1
     private var cachedEffectCoreHeight: Int = -1
     private var cachedEffectVerticalFade: Boolean = false
+    private var cachedEffectIsStaticCover: Boolean = false
     private var cachedEffectLeftBlur: Float = -1f
     private var cachedEffectFade: Float = -1f
     private var cachedEffectNotificationBlur: Float = -1f
@@ -9106,6 +10217,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
     private var leftBlurWidthPx: Float = 0f
     private var coreHeightPx: Float = 0f
     private var verticalFade: Boolean = false
+    private var isStaticCover: Boolean = false
     private var notificationBlurPx: Float = 0f
     private var fullHeightFraction: Float = 0f
     private var targetOutlineLeftPx: Float? = null
@@ -9182,6 +10294,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         leftBlurWidthPx: Float,
         coreHeightPx: Float = 0f,
         verticalFade: Boolean = false,
+        isStaticCover: Boolean = false,
         requestRelayout: Boolean = true,
     ) {
         val safeCoreLeft = coreLeftOffsetPx.coerceAtLeast(0f)
@@ -9193,13 +10306,15 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         val leftChanged = abs(this.leftBlurWidthPx - safeLeftBlur) > 0.5f
         val coreHeightChanged = abs(this.coreHeightPx - safeCoreHeight) > 0.5f
         val verticalChanged = this.verticalFade != verticalFade
-        if (!coreLeftChanged && !coreChanged && !leftChanged && !coreHeightChanged && !verticalChanged) return
+        val staticChanged = this.isStaticCover != isStaticCover
+        if (!coreLeftChanged && !coreChanged && !leftChanged && !coreHeightChanged && !verticalChanged && !staticChanged) return
         this.coreLeftOffsetPx = safeCoreLeft
         this.coreWidthPx = safeCore
         this.leftBlurWidthPx = safeLeftBlur
         this.coreHeightPx = safeCoreHeight
         this.verticalFade = verticalFade
-        if (coreLeftChanged || coreChanged || coreHeightChanged || verticalChanged) {
+        this.isStaticCover = isStaticCover
+        if (coreLeftChanged || coreChanged || coreHeightChanged || verticalChanged || staticChanged) {
             cachedWidth = -1
             if (requestRelayout) {
                 effectHost.requestLayout()
@@ -9338,6 +10453,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
             cachedEffectCoreWidth == childCoreW &&
             cachedEffectCoreHeight == childCoreH &&
             cachedEffectVerticalFade == verticalFade &&
+            cachedEffectIsStaticCover == isStaticCover &&
             abs(cachedEffectLeftBlur - leftBlur) <= 0.5f &&
             cachedEffectFade == quantizedFade &&
             abs(cachedEffectNotificationBlur - notificationBlurPx) <= 0.01f &&
@@ -9364,6 +10480,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                 clipCornerRadiusPx = clipCorner,
                 verticalFade = verticalFade,
                 coreBottomPx = childCoreH.toFloat(),
+                isStaticCover = isStaticCover,
             )
         } else {
             null
@@ -9403,6 +10520,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         cachedEffectCoreWidth = childCoreW
         cachedEffectCoreHeight = childCoreH
         cachedEffectVerticalFade = verticalFade
+        cachedEffectIsStaticCover = isStaticCover
         cachedEffectLeftBlur = leftBlur
         cachedEffectFade = quantizedFade
         cachedEffectNotificationBlur = notificationBlurPx

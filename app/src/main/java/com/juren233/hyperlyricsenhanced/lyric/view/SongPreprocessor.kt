@@ -25,8 +25,15 @@ internal class SongPreprocessor(
     }
 
     fun prepare(song: Song): List<TimedLine> {
+        val rawLyrics = song.lyrics.orEmpty()
+        val untimed = UntimedLyricPolicy.isUntimedLyrics(
+            lines = rawLyrics,
+            appleNativeUntimed = song.metadata
+                ?.getString(LyricMetadataKeys.APPLE_NATIVE_LYRICS_UNTIMED)
+                ?.toBoolean() == true,
+        )
         val filled = fillGap(song)
-        val grouped = if (mergeOverlappingLyrics) {
+        val grouped = if (mergeOverlappingLyrics && !untimed) {
             groupOverlappingLyrics(filled.lyrics.orEmpty())
         } else {
             filled.lyrics.orEmpty()

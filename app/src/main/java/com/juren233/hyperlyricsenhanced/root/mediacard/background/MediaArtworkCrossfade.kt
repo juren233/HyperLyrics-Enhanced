@@ -40,6 +40,15 @@ internal class MediaArtworkCrossfade<T>(private val durationMs: Long = 850L) {
 
     fun suspendDrawing() { lastDrawMs = null }
 
+    /** 跨视图交接瞬切目标封面，立即清除进行中的渐变与待播队列。 */
+    fun snapTo(value: T) {
+        target = value
+        pending = null
+        active = false
+        elapsedMs = 0L
+        lastDrawMs = null
+    }
+
     /** Called after drawing the final frame, so the next blend starts at that exact target. */
     fun completeFrame(): T? {
         if (!active || elapsedMs < durationMs) return null

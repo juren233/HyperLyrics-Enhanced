@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,8 +31,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.BatteryOptimization
@@ -64,6 +67,7 @@ import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.SnackbarDuration
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
 import com.juren233.hyperlyricsenhanced.ui.component.preference.SwitchPreference
 import com.juren233.hyperlyricsenhanced.ui.component.preference.WindowDropdownPreference
@@ -433,6 +437,20 @@ internal fun ModuleUpdateSessionDialog() {
     )
 }
 
+/** 根据弹窗可用宽度和实测按钮文案宽度判断是否改为上下排布（主操作在上、取消在下）。 */
+internal fun shouldStackDialogButtons(
+    availableWidthPx: Float,
+    spacingPx: Float,
+    cancelTextWidthPx: Float,
+    backgroundTextWidthPx: Float,
+    horizontalPaddingPerButtonPx: Float,
+): Boolean {
+    val halfWidth = (availableWidthPx - spacingPx) / 2f
+    if (halfWidth <= 0f) return true
+    return cancelTextWidthPx + horizontalPaddingPerButtonPx > halfWidth ||
+        backgroundTextWidthPx + horizontalPaddingPerButtonPx > halfWidth
+}
+
 /** [progress] 为空时显示「正在检查更新」；进入安装那一步后「取消更新」置灰。 */
 @Composable
 internal fun ModuleUpdateRunDialog(
@@ -444,6 +462,11 @@ internal fun ModuleUpdateRunDialog(
     onBackground: () -> Unit,
 ) {
     val resources = LocalResources.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val buttonStyle = MiuixTheme.textStyles.button
+    val cancelText = stringResource(R.string.module_update_cancel_update)
+    val backgroundText = stringResource(R.string.module_update_run_in_background)
     AppWindowDialog(
         show = show,
         title = title,
@@ -455,7 +478,7 @@ internal fun ModuleUpdateRunDialog(
             Spacer(modifier = Modifier.height(16.dp))
             val cancelButton: @Composable (Modifier) -> Unit = { modifier ->
                 TextButton(
-                    text = stringResource(R.string.module_update_cancel_update),
+                    text = cancelText,
                     enabled = cancellable,
                     modifier = modifier,
                     onClick = onCancel,
@@ -463,20 +486,39 @@ internal fun ModuleUpdateRunDialog(
             }
             val backgroundButton: @Composable (Modifier) -> Unit = { modifier ->
                 TextButton(
-                    text = stringResource(R.string.module_update_run_in_background),
+                    text = backgroundText,
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     modifier = modifier,
                     onClick = onBackground,
                 )
             }
-            if (resources.configuration.locales[0].language == "en") {
-                backgroundButton(Modifier.fillMaxWidth())
-                Spacer(modifier = Modifier.height(12.dp))
-                cancelButton(Modifier.fillMaxWidth())
-            } else {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    cancelButton(Modifier.weight(1f))
-                    backgroundButton(Modifier.weight(1f))
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val cancelWidth = remember(cancelText, buttonStyle, density) {
+                    textMeasurer.measure(cancelText, style = buttonStyle, maxLines = 1).size.width.toFloat()
+                }
+                val backgroundWidth = remember(backgroundText, buttonStyle, density) {
+                    textMeasurer.measure(backgroundText, style = buttonStyle, maxLines = 1).size.width.toFloat()
+                }
+                val stackVertically = with(density) {
+                    shouldStackDialogButtons(
+                        availableWidthPx = constraints.maxWidth.toFloat(),
+                        spacingPx = 20.dp.toPx(),
+                        cancelTextWidthPx = cancelWidth,
+                        backgroundTextWidthPx = backgroundWidth,
+                        horizontalPaddingPerButtonPx = 32.dp.toPx(),
+                    )
+                }
+                if (stackVertically) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        backgroundButton(Modifier.fillMaxWidth())
+                        Spacer(modifier = Modifier.height(12.dp))
+                        cancelButton(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        cancelButton(Modifier.weight(1f))
+                        backgroundButton(Modifier.weight(1f))
+                    }
                 }
             }
         }

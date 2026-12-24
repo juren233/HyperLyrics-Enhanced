@@ -608,4 +608,47 @@ class OnlineLyricTargeterTest {
             OnlineLyricTargeter.betterSourceAttempt(withLines, lineless),
         )
     }
+    @Test
+    fun `timed lyrics are preferred over untimed plain text fallback lines`() {
+        assertEquals(
+            false,
+            OnlineLyricTargeter.hasTimedOnlineLyrics(
+                listOf(
+                    LrcLine(0L, "第一句"),
+                    LrcLine(0L, "第二句"),
+                    LrcLine(0L, "第三句"),
+                )
+            ),
+        )
+        assertEquals(
+            true,
+            OnlineLyricTargeter.hasTimedOnlineLyrics(
+                listOf(
+                    LrcLine(1_000L, "第一句"),
+                    LrcLine(2_000L, "第二句"),
+                )
+            ),
+        )
+        assertEquals(
+            true,
+            OnlineLyricTargeter.hasTimedOnlineLyrics(listOf(LrcLine(5_000L, "单行有时间轴"))),
+        )
+        val sameStartLines = listOf(
+            LrcLine(5_000L, "同一时间戳一"),
+            LrcLine(5_000L, "同一时间戳二"),
+        )
+        val wordTimedLines = listOf(
+            LyricsLine(
+                start = 5_000L,
+                end = 6_000L,
+                words = listOf(
+                    LyricsWord(5_000L, 5_500L, "同一"),
+                    LyricsWord(5_500L, 6_000L, "时间戳"),
+                ),
+            ),
+        )
+        assertEquals(false, OnlineLyricTargeter.hasTimedOnlineLyrics(sameStartLines, null))
+        assertEquals(true, OnlineLyricTargeter.hasTimedOnlineLyrics(sameStartLines, wordTimedLines))
+    }
+
 }

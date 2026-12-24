@@ -305,4 +305,38 @@ class AppleMissingLyricsSongMapperTest {
         assertEquals(3_000L, mapped.lyrics!![0].duration)
     }
 
+    @Test
+    fun `map preserves untimed plain text lrc lines sharing begin zero`() {
+        val baseSong = Song(id = "123", name = "歌", duration = 10_000L)
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = baseSong,
+            wordLines = null,
+            lrcLines = listOf(
+                LrcLine(0L, "第一句"),
+                LrcLine(0L, "第二句"),
+                LrcLine(0L, "第三句"),
+            ),
+            sourceInfo = AppleMissingLyricsSourceInfo("NE", emptyList()),
+        ) ?: error("expected mapped song")
+        assertEquals(listOf("第一句", "第二句", "第三句"), mapped.lyrics!!.map { it.text })
+        assertTrue(mapped.lyrics!!.all { it.begin == 0L && it.end == 0L })
+    }
+
+    @Test
+    fun `map preserves mid song shared timestamp lrc lines when three or more share identical end`() {
+        val baseSong = Song(id = "123", name = "歌", duration = 10_000L)
+        val mapped = AppleMissingLyricsSongMapper.map(
+            baseSong = baseSong,
+            wordLines = null,
+            lrcLines = listOf(
+                LrcLine(5_000L, "第一句"),
+                LrcLine(5_000L, "第二句"),
+                LrcLine(5_000L, "第三句"),
+            ),
+            sourceInfo = AppleMissingLyricsSourceInfo("NE", emptyList()),
+        ) ?: error("expected mapped song")
+        assertEquals(listOf("第一句", "第二句", "第三句"), mapped.lyrics!!.map { it.text })
+        assertTrue(mapped.lyrics!!.all { it.begin == 5_000L && it.end == 5_000L })
+    }
+
 }

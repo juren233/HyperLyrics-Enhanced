@@ -1,5 +1,6 @@
 package com.juren233.hyperlyricsenhanced.root.source
 
+import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.common.lyric.RomanizationPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.OnlineTranslationContentPolicy
 import com.juren233.hyperlyricsenhanced.lyric.LrcLine
@@ -17,21 +18,44 @@ internal object OnlineFallbackSongMapper {
         lines: List<LrcLine>,
         sourceLines: List<LyricsLine>? = null,
     ): Song? {
-        val normalizedLines = lines
+        val filteredLines = lines
             .asSequence()
             .filter { it.startTimeMs >= 0L && it.content.isNotBlank() }
             .sortedBy(LrcLine::startTimeMs)
-            .distinctBy(LrcLine::startTimeMs)
             .toList()
-        if (normalizedLines.isEmpty()) return null
-
+        if (filteredLines.isEmpty()) return null
         val normalizedSourceLines = sourceLines.orEmpty()
             .filter { it.start >= 0L && it.words.any { word -> word.text.isNotBlank() } }
         val wordTimed = isWordTimedOnlineLyrics(normalizedSourceLines)
+        val distinctStarts = filteredLines.map(LrcLine::startTimeMs).distinct()
+        val sameStart = distinctStarts.size == 1 && filteredLines.size >= 2
+        val sharedStart = distinctStarts.singleOrNull()
+        val appleNativeUntimed = baseSong.metadata
+            ?.getString(LyricMetadataKeys.APPLE_NATIVE_LYRICS_UNTIMED)
+            ?.toBoolean() == true
+        val allSameEnd = filteredLines.map { it.endTimeMs }.distinct().size == 1
+        val preserveUntimedMultiLine = sameStart &&
+            sharedStart != null &&
+            !wordTimed &&
+            (
+                sharedStart == 0L ||
+                    (baseSong.duration > 0L && sharedStart >= baseSong.duration) ||
+                    (filteredLines.size >= 3 && allSameEnd) ||
+                    (appleNativeUntimed && filteredLines.size >= 2)
+                )
+        val normalizedLines = if (preserveUntimedMultiLine) {
+            filteredLines
+        } else {
+            filteredLines.distinctBy(LrcLine::startTimeMs)
+        }
         val sourceLineAt = normalizedSourceLines
             .groupBy(LyricsLine::start)
             .mapValues { it.value.first() }
 
+        val singleUntimedPlain = normalizedLines.size == 1 &&
+            !wordTimed &&
+            normalizedLines.single().startTimeMs == 0L &&
+            normalizedLines.single().endTimeMs == null
         val richLines = normalizedLines.mapIndexed { index, line ->
             val nextStart = normalizedLines
                 .getOrNull(index + 1)
@@ -45,6 +69,8 @@ internal object OnlineFallbackSongMapper {
                 sourceLine?.secondaryWords?.maxOfOrNull(LyricsWord::end)?.takeIf { it > line.startTimeMs },
             ).maxOrNull()
             val end = when {
+                preserveUntimedMultiLine -> explicitEnd ?: line.startTimeMs
+                singleUntimedPlain -> 0L
                 nextStart != null -> explicitEnd?.coerceAtMost(nextStart)
                 wordTimed -> explicitEnd
                 else -> null

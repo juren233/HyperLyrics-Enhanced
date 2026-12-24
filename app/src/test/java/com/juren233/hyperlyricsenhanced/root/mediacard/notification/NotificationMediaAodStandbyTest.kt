@@ -57,6 +57,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsStar
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderNextTrackFrame
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
+import com.juren233.hyperlyricsenhanced.root.LyricsAvailability
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.AppleLyricsFlowRenderer
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowArtwork
 import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowBackgroundView
@@ -5873,7 +5874,7 @@ class NotificationMediaAodStandbyTest {
             assertEquals(kotlin.math.round(expectedSquareMetrics.coverWidth).toInt(), standby.coverCard.width)
             assertEquals(kotlin.math.round(expectedSquareMetrics.coverCoreLeftOffset).toInt(), standby.staticCoverContainer.left)
             assertEquals(kotlin.math.round(expectedSquareMetrics.coverCoreWidth).toInt(), standby.staticCoverContainer.width)
-            assertTrue(standby.staticCoverContainer.left > 0)
+            assertEquals(0, standby.staticCoverContainer.left)
             assertEquals(0f, standby.coverCard.elevation, 0.001f)
             assertEquals(View.LAYER_TYPE_NONE, standby.coverCard.layerType)
             val fadeCard = standby.coverCard as StandbyCoverFadeFrameLayout
@@ -8213,15 +8214,23 @@ class NotificationMediaAodStandbyTest {
             )
             rootContainer.layout(0, 0, 1080, 2400)
 
+            val expectedStaticHeight = kotlin.math.round(1080f * StandbyAodPolicy.PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER).toInt()
+            val expectedStaticBlurStart = 1080f * StandbyAodPolicy.PORTRAIT_STATIC_BOTTOM_BLUR_START_CORE_FRACTION
+            val expectedStaticPanelTop = StandbyAodPolicy.lerp(
+                expectedStaticBlurStart,
+                1080f * StandbyAodPolicy.PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER,
+                StandbyAodPolicy.PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS,
+            )
             assertEquals(0, standby.coverCard.left)
             assertEquals(0, standby.coverCard.top)
             assertEquals(1080, standby.coverCard.width)
-            assertEquals(1440, standby.coverCard.height)
+            assertEquals(expectedStaticHeight, standby.coverCard.height)
             assertEquals(0f, standby.coverCard.elevation, 0.01f)
             val fadeLayout = standby.coverCard as StandbyCoverFadeFrameLayout
+            assertEquals(1080, fadeLayout.resolvedCoreHeightPx(standby.coverCard.height))
             assertFalse("竖屏动态全出血稳态不留卡片圆角硬裁剪", fadeLayout.clipToOutline)
             assertEquals(
-                (1440f * StandbyAodPolicy.PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION),
+                expectedStaticPanelTop,
                 standby.rightPanel.top.toFloat(),
                 1.5f,
             )
@@ -9099,4 +9108,470 @@ class NotificationMediaAodStandbyTest {
             artworkBitmap.recycle()
         }
     }
+    @Test
+    fun `untimed lyrics start at line zero render clear rows and support manual drag scroll without tap exit`() {
+        val style = standbyStyle().copy(standbyBlurEffect = AppleLyricsBlurPolicy.NATIVE)
+        val lines = (0 until 20).map { idx ->
+            RichLyricLine(begin = 0L, end = 0L, text = "Untimed Line $idx")
+        }
+        LyriconDataBridge.updateSong(
+            Song(id = "untimed-song", name = "Untimed", artist = "Artist", lyrics = lines)
+        )
+        LyriconDataBridge.updatePosition(120_000L)
+        val timeline = LyriconDataBridge.timelineSnapshot()
+        assertTrue(timeline.isUntimed)
+        val (prepared, activeIndex) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+            timeline = timeline,
+            style = style,
+            playerPackageName = "com.example.music",
+            context = activity,
+            prefsOverride = prefs,
+        )
+        val allPrepared = prepared + preparedLine("下一首：Next Song", preview = true)
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        val blurRadii = mutableMapOf<View, Float?>()
+        standby.setNativeBlurObserverForTest { view, radius -> blurRadii[view] = radius }
+        try {
+            standby.bind(
+                title = "Untimed",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = allPrepared,
+                activeIndex = activeIndex,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+                isUntimedLyrics = true,
+            )
+            layoutRoot1200()
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 100L)
+            assertTrue(standby.isUntimedLyricsActiveForTest)
+            assertEquals(0f, standby.lyricsColumn.translationY, 0.5f)
+            assertEquals(0f, standby.lyricsViewport.topFadeProgress, 0.001f)
+            assertEquals(allPrepared.size, standby.lyricsColumn.childCount)
+            for (i in prepared.indices) {
+                val item = standby.lyricsColumn.getChildAt(i) as LinearLayout
+                assertEquals("row $i alpha", 1f, item.alpha, 0.001f)
+                assertEquals(1f, item.scaleX, 0.001f)
+                assertEquals(1f, item.scaleY, 0.001f)
+                assertTrue("row $i blur", (blurRadii[item] ?: 0f) <= 0f)
+                val main = item.getChildAt(0) as AodWordSyncTextView
+                assertFalse("row $i word sync must be unbound", main.hasWordSync)
+            }
+            val preview = standby.lyricsColumn.getChildAt(allPrepared.lastIndex)
+            assertTrue("next song preview keeps weakened alpha", preview.alpha < 1f)
+
+            var exitCount = 0
+            standby.root.configureManualTouchExit(
+                enabled = true,
+                exitMode = RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP,
+                onExitRequested = { exitCount++ },
+            )
+            val viewportRect = requireNotNull(viewRectInContainer(standby.lyricsViewport, standby.root))
+            val geometry = standby.root.resolveCurrentCanvasGeometry()
+            val origin = StandbyAodPolicy.mapCanvasPointToContainer(geometry, geometry.pivotX, geometry.pivotY)
+            fun canvasDelta(dx: Float, dy: Float): Pair<Float, Float> {
+                val moved = StandbyAodPolicy.mapCanvasPointToContainer(geometry, geometry.pivotX + dx, geometry.pivotY + dy)
+                return (moved.x - origin.x) to (moved.y - origin.y)
+            }
+            val startX = viewportRect.centerX
+            val startY = viewportRect.centerY
+            val visualHeight = if (kotlin.math.abs(geometry.rotationDegrees) == 90f) viewportRect.width else viewportRect.height
+            val dragDistance = (visualHeight * 0.35f).coerceAtLeast(120f)
+            // 横滑（视觉水平轴）不误触发竖向拖拽，也不触发点击退出。
+            val (hDx, hDy) = canvasDelta(-220f, 12f)
+            val horizontalDownTime = SystemClock.uptimeMillis()
+            val hDown = MotionEvent.obtain(horizontalDownTime, horizontalDownTime, MotionEvent.ACTION_DOWN, startX, startY, 0)
+            val hMove = MotionEvent.obtain(
+                horizontalDownTime,
+                horizontalDownTime + 20L,
+                MotionEvent.ACTION_MOVE,
+                startX + hDx,
+                startY + hDy,
+                0,
+            )
+            val hUp = MotionEvent.obtain(
+                horizontalDownTime,
+                horizontalDownTime + 40L,
+                MotionEvent.ACTION_UP,
+                startX + hDx,
+                startY + hDy,
+                0,
+            )
+            try {
+                standby.root.onTouchEvent(hDown)
+                standby.root.onTouchEvent(hMove)
+                standby.root.onTouchEvent(hUp)
+            } finally {
+                hDown.recycle()
+                hMove.recycle()
+                hUp.recycle()
+            }
+            assertEquals("horizontal swipe must not scroll vertically", 0f, standby.lyricsColumn.translationY, 0.5f)
+            assertEquals("horizontal swipe must not trigger tap exit", 0, exitCount)
+
+            val (v1Dx, v1Dy) = canvasDelta(0f, -dragDistance)
+            val (v2Dx, v2Dy) = canvasDelta(0f, -dragDistance - 80f)
+            val downTime = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY, 0)
+            val firstMove = MotionEvent.obtain(
+                downTime,
+                downTime + 20L,
+                MotionEvent.ACTION_MOVE,
+                startX + v1Dx,
+                startY + v1Dy,
+                0,
+            )
+            val secondMove = MotionEvent.obtain(
+                downTime,
+                downTime + 30L,
+                MotionEvent.ACTION_MOVE,
+                startX + v2Dx,
+                startY + v2Dy,
+                0,
+            )
+            val up = MotionEvent.obtain(
+                downTime,
+                downTime + 40L,
+                MotionEvent.ACTION_UP,
+                startX + v2Dx,
+                startY + v2Dy,
+                0,
+            )
+            try {
+                standby.root.onTouchEvent(down)
+                standby.root.onTouchEvent(firstMove)
+                assertEquals(
+                    "first drag frame after crossing slop must not jump",
+                    0f,
+                    standby.lyricsColumn.translationY,
+                    0.5f,
+                )
+                standby.root.onTouchEvent(secondMove)
+                standby.root.onTouchEvent(up)
+            } finally {
+                down.recycle()
+                firstMove.recycle()
+                secondMove.recycle()
+                up.recycle()
+            }
+            val minScroll = minOf(0f, (standby.lyricsViewport.height - standby.lyricsColumn.height).toFloat())
+            assertTrue(
+                "drag should scroll content up: ${standby.lyricsColumn.translationY}",
+                standby.lyricsColumn.translationY < -10f,
+            )
+            assertTrue(standby.lyricsColumn.translationY >= minScroll - 0.5f)
+            assertTrue(standby.lyricsColumn.translationY <= 0.5f)
+            assertTrue("top fade tracks translation", standby.lyricsViewport.topFadeProgress > 0f)
+            assertEquals("drag release must never trigger tap exit", 0, exitCount)
+            assertTrue(standby.root.manualTouchExitEnabled)
+            val scrollBeforeRebind = standby.lyricsColumn.translationY
+
+            standby.bind(
+                title = "Untimed",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = timeline,
+                preparedLines = allPrepared,
+                activeIndex = activeIndex,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+                isUntimedLyrics = true,
+            )
+            layoutRoot1200()
+            assertEquals(scrollBeforeRebind, standby.lyricsColumn.translationY, 1f)
+
+            // 快速拖动会触发惯性滑行，待滑行完全停稳后再单击，避免命中「滑行中按下刹停」保护。
+            var settleTicks = 0
+            while (standby.isLyricsFlingActiveForTest && settleTicks < 240) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16L))
+                settleTicks++
+            }
+            assertFalse("untimed lyrics fling should settle", standby.isLyricsFlingActiveForTest)
+
+            assertTrue(dispatchTap(standby.root, startX, startY))
+            assertEquals(1, exitCount)
+
+            val newLines = (0 until 20).map { idx ->
+                RichLyricLine(begin = 0L, end = 0L, text = "New Song Line $idx")
+            }
+            LyriconDataBridge.updateSong(
+                Song(id = "untimed-song-2", name = "Untimed 2", artist = "Artist", lyrics = newLines)
+            )
+            val newTimeline = LyriconDataBridge.timelineSnapshot()
+            val (newPrepared, newIndex) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                timeline = newTimeline,
+                style = style,
+                playerPackageName = "com.example.music",
+                context = activity,
+                prefsOverride = prefs,
+            )
+            standby.root.configureManualTouchExit(
+                enabled = true,
+                exitMode = RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP,
+                onExitRequested = { exitCount++ },
+            )
+            standby.bind(
+                title = "Untimed 2",
+                artist = "Artist",
+                packageName = "com.example.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = newTimeline,
+                preparedLines = newPrepared,
+                activeIndex = newIndex,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+                isUntimedLyrics = true,
+            )
+            layoutRoot1200()
+            assertEquals(0f, standby.lyricsColumn.translationY, 0.5f)
+        } finally {
+            standby.release()
+        }
+    }
+
+    @Test
+    fun `standby confirms no lyrics after safe wait and recovers when untimed lyrics arrive`() {
+        val (controller, state, pair) = setupManualStandbyHarness(playing = true)
+        prefs.edit()
+            .putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE,
+                RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL,
+            )
+            .commit()
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "manual-standby-song",
+                name = "Manual Song",
+                artist = "Manual Artist",
+                duration = 200_000L,
+                lyrics = emptyList(),
+            )
+        )
+        LyriconDataBridge.updateLyric("<html><body>502 Bad Gateway</body></html>")
+        LyriconDataBridge.updatePlaybackState(true)
+        NotificationMediaAodLyricHooker.applyState(controller, state)
+        assertTrue(pair.first.performClick())
+        val standby = requireNotNull(state.standbyOverlay)
+        assertTrue(state.manualLockScreenStandby)
+        assertFalse(standby.isMinimalModeActiveForTest)
+        assertTrue("wait timer should start", state.noLyricPendingSinceUptimeMs > 0L)
+
+        NotificationMediaAodLyricHooker.applyState(controller, state)
+        assertFalse("must not confirm before safe wait", standby.isMinimalModeActiveForTest)
+
+        state.noLyricPendingSinceUptimeMs =
+            NotificationMediaAodLyricHooker.monotonicUptimeMs() -
+                StandbyNoLyricPolicy.NO_LYRIC_SAFE_WAIT_MS - 100L
+        NotificationMediaAodLyricHooker.applyState(controller, state)
+        assertTrue("confirmed no lyrics should enter minimal mode", standby.isMinimalModeActiveForTest)
+        assertEquals(View.VISIBLE, standby.minimalContainer?.visibility)
+
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "manual-standby-song",
+                name = "Manual Song",
+                artist = "Manual Artist",
+                duration = 200_000L,
+                lyrics = listOf(
+                    RichLyricLine(begin = 0L, end = 0L, text = "Late one"),
+                    RichLyricLine(begin = 0L, end = 0L, text = "Late two"),
+                ),
+            )
+        )
+        NotificationMediaAodLyricHooker.applyState(controller, state)
+        assertFalse(standby.isMinimalModeActiveForTest)
+        assertTrue(standby.isUntimedLyricsActiveForTest)
+        assertEquals(2, standby.lyricsColumn.childCount)
+    }
+
+    @Test
+    fun `apple untimed marker without body waits for pending third party probe before confirming no lyrics`() {
+        val (controller, state, pair) = setupManualStandbyHarness(playing = true)
+        prefs.edit()
+            .putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE,
+                RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL,
+            )
+            .commit()
+        var pending = true
+        val probe: () -> Boolean = { pending }
+        LyricsAvailability.addThirdPartyProbe(probe)
+        try {
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "manual-standby-song",
+                    name = "Manual Song",
+                    artist = "Manual Artist",
+                    duration = 200_000L,
+                    metadata = lyricMetadataOf(
+                        LyricMetadataKeys.APPLE_NATIVE_LYRICS_UNTIMED to "true",
+                    ),
+                    lyrics = emptyList(),
+                )
+            )
+            LyriconDataBridge.updatePlaybackState(true)
+            NotificationMediaAodLyricHooker.applyState(controller, state)
+            assertTrue(pair.first.performClick())
+            val standby = requireNotNull(state.standbyOverlay)
+            assertFalse("pending third party search must keep loading state", standby.isMinimalModeActiveForTest)
+            assertFalse(state.noLyricPendingConfirmed)
+
+            pending = false
+            NotificationMediaAodLyricHooker.applyState(controller, state)
+            assertTrue("settled third party with no body should confirm no lyrics", state.noLyricPendingConfirmed)
+            assertTrue(standby.isMinimalModeActiveForTest)
+        } finally {
+            LyricsAvailability.removeThirdPartyProbe(probe)
+        }
+    }
+
+    @Test
+    fun `paused standby schedules no lyric timeout and resets confirmation on same song research`() {
+        val (controller, state, pair) = setupManualStandbyHarness(playing = false)
+        prefs.edit()
+            .putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE,
+                RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL,
+            )
+            .commit()
+        var pending = false
+        val probe: () -> Boolean = { pending }
+        LyricsAvailability.addThirdPartyProbe(probe)
+        try {
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "manual-standby-song",
+                    name = "Manual Song",
+                    artist = "Manual Artist",
+                    duration = 200_000L,
+                    lyrics = emptyList(),
+                )
+            )
+            LyriconDataBridge.updatePlaybackState(false)
+            NotificationMediaAodLyricHooker.applyState(controller, state)
+            assertTrue(pair.first.performClick())
+            val standby = requireNotNull(state.standbyOverlay)
+            assertFalse(state.noLyricPendingConfirmed)
+            assertNotNull("paused standby should schedule timeout re-evaluation", state.noLyricPendingTimeoutRunnable)
+
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyNoLyricPolicy.NO_LYRIC_SAFE_WAIT_MS + 100L),
+            )
+            assertTrue(state.noLyricPendingConfirmed)
+            assertTrue(standby.isMinimalModeActiveForTest)
+            assertNull(state.noLyricPendingTimeoutRunnable)
+
+            pending = true
+            NotificationMediaAodLyricHooker.applyState(controller, state)
+            assertFalse("same song re-search must clear confirmed state", state.noLyricPendingConfirmed)
+            assertFalse(standby.isMinimalModeActiveForTest)
+            assertTrue(state.noLyricPendingSinceUptimeMs > 0L)
+
+            pending = false
+            NotificationMediaAodLyricHooker.applyState(controller, state)
+            assertNotNull(state.noLyricPendingTimeoutRunnable)
+            shadowOf(Looper.getMainLooper()).idleFor(
+                Duration.ofMillis(StandbyNoLyricPolicy.NO_LYRIC_SAFE_WAIT_MS + 100L),
+            )
+            assertTrue(state.noLyricPendingConfirmed)
+            assertTrue(standby.isMinimalModeActiveForTest)
+        } finally {
+            LyricsAvailability.removeThirdPartyProbe(probe)
+        }
+    }
+
+    @Test
+    fun `header visibility change is ignored during non-interactive full aod and keeps standby and card overlay`() {
+        val (_, state, pair) = setupManualStandbyHarness(playing = true, interactive = false)
+        val pm = activity.getSystemService(PowerManager::class.java)
+        shadowOf(pm).setIsInteractive(false)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = true)
+        idle(20L)
+        val standby = requireNotNull(state.standbyOverlay)
+        assertTrue(state.fullAod)
+        assertFalse(state.manualLockScreenStandby)
+
+        val cardOverlay = createMinimalCardOverlay()
+        cardOverlay.root.visibility = View.VISIBLE
+        state.overlay = cardOverlay
+        assertTrue("card overlay must be shown before header visibility event", cardOverlay.root.isShown)
+
+        NotificationMediaAodLyricHooker.handleMediaHeaderVisibilityChanged(pair.first, View.VISIBLE)
+
+        assertSame(standby, state.standbyOverlay)
+        assertFalse("full AOD standby must not exit when media header becomes visible while non-interactive", standby.isExiting)
+        assertEquals("card overlay must not be hidden during non-interactive full AOD", View.VISIBLE, cardOverlay.root.visibility)
+    }
+
+    @Test
+    fun `header visibility change is ignored during non-interactive pending full aod grace window`() {
+        val (_, state, pair) = setupManualStandbyHarness(playing = true, interactive = false)
+        val pm = activity.getSystemService(PowerManager::class.java)
+        shadowOf(pm).setIsInteractive(false)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = true)
+        idle(20L)
+        val standby = requireNotNull(state.standbyOverlay)
+        state.fullAod = false
+        state.manualLockScreenStandby = false
+        state.pendingFullAodGraceUntilMs = NotificationMediaAodLyricHooker.monotonicUptimeMs() + 500L
+
+        val cardOverlay = createMinimalCardOverlay()
+        cardOverlay.root.visibility = View.VISIBLE
+        state.overlay = cardOverlay
+        assertTrue("card overlay must be shown before header visibility event", cardOverlay.root.isShown)
+
+        NotificationMediaAodLyricHooker.handleMediaHeaderVisibilityChanged(pair.first, View.VISIBLE)
+
+        assertSame(standby, state.standbyOverlay)
+        assertFalse("standby must not exit during non-interactive pendingFullAodGraceUntilMs window", standby.isExiting)
+        assertEquals("card overlay must not be hidden during non-interactive grace window", View.VISIBLE, cardOverlay.root.visibility)
+    }
+
+    @Test
+    fun `header visibility change still dismisses normal standby when interactive even if fullAod is still true`() {
+        val (_, state, pair) = setupManualStandbyHarness(playing = true, interactive = false)
+        val pm = activity.getSystemService(PowerManager::class.java)
+        shadowOf(pm).setIsInteractive(false)
+        NotificationMediaAodLyricHooker.onFullAodTransitionStarted(entering = true, fromDesktop = true)
+        idle(20L)
+        val standby = requireNotNull(state.standbyOverlay)
+        assertTrue(state.fullAod)
+        assertFalse(state.manualLockScreenStandby)
+
+        val cardOverlay = createMinimalCardOverlay()
+        cardOverlay.root.visibility = View.VISIBLE
+        state.overlay = cardOverlay
+        assertTrue("card overlay must be shown before header visibility event", cardOverlay.root.isShown)
+
+        shadowOf(pm).setIsInteractive(true)
+        NotificationMediaAodLyricHooker.handleMediaHeaderVisibilityChanged(pair.first, View.VISIBLE)
+
+        assertTrue(
+            "interactive header visibility change must dismiss normal standby even if fullAod has not flipped yet",
+            standby.isExiting || state.standbyOverlay == null,
+        )
+        assertEquals(View.GONE, cardOverlay.root.visibility)
+    }
+
 }

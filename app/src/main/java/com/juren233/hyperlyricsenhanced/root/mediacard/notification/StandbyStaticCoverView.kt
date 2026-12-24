@@ -32,7 +32,7 @@ internal fun portraitCoverFit(
     )
 }
 
-/** 镜像补齐原图之外的区域，沿用外层的底部模糊和渐隐。 */
+/** 边缘钳位延展补齐原图之外的区域（避免 1:1 倒影），沿用外层的底部模糊和渐隐。 */
 // 由 SystemUI 的宿主 Context 直接创建，不能假定存在 AppCompat 主题。
 @SuppressLint("AppCompatCustomView")
 internal class StandbyStaticCoverView(context: Context) : ImageView(context) {
@@ -50,7 +50,9 @@ internal class StandbyStaticCoverView(context: Context) : ImageView(context) {
 
     fun updatePortraitFit(fraction: Float, visibleWidth: Float, visibleHeight: Float): Boolean {
         val bitmap = (drawable as? BitmapDrawable)?.bitmap
-        if (fraction <= 0f || bitmap == null || bitmap.isRecycled || width <= 0 || height <= 0) {
+        if (fraction <= 0f || bitmap == null || bitmap.isRecycled ||
+            bitmap.width <= 0 || bitmap.height <= 0 || width <= 0 || height <= 0
+        ) {
             if (source != null) {
                 source = null
                 mirrorPaint.shader = null
@@ -60,7 +62,7 @@ internal class StandbyStaticCoverView(context: Context) : ImageView(context) {
         }
         if (source !== bitmap) {
             source = bitmap
-            mirrorPaint.shader = BitmapShader(bitmap, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR)
+            mirrorPaint.shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         }
         val fit = portraitCoverFit(
             width.toFloat(), height.toFloat(), bitmap.width.toFloat(), bitmap.height.toFloat(),
@@ -74,7 +76,14 @@ internal class StandbyStaticCoverView(context: Context) : ImageView(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (source == null) {
+        val current = source
+        if (current == null || current.isRecycled) {
+            if (current != null) {
+                source = null
+                mirrorPaint.shader = null
+            }
+            val bitmap = (drawable as? BitmapDrawable)?.bitmap
+            if (bitmap != null && bitmap.isRecycled) return
             super.onDraw(canvas)
         } else {
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), mirrorPaint)

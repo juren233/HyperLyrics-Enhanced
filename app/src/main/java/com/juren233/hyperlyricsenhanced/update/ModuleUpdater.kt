@@ -10,6 +10,7 @@ import android.content.Context
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
+import com.juren233.hyperlyricsenhanced.ui.MainActivity
 import com.juren233.hyperlyricsenhanced.utils.AvailableUpdate
 import com.juren233.hyperlyricsenhanced.utils.UpdateData
 import kotlinx.coroutines.CancellationException
@@ -82,7 +83,12 @@ object ModuleUpdater {
         fetcher: TextFetcher = ModuleUpdateHttp(),
         api: ReleaseApi = fetcher as? ReleaseApi ?: ModuleUpdateHttp(),
         downloader: ReleaseDownloader = fetcher as? ReleaseDownloader ?: ModuleUpdateHttp(),
-        installer: (File) -> Boolean = { RootPackageInstaller().install(it) },
+        installer: ((File) -> Boolean)? = null,
+        installerWithRelaunch: (File, Boolean) -> Boolean = { apk, relaunch ->
+            if (installer != null) installer(apk) else RootPackageInstaller().install(apk, relaunch)
+        },
+        silentBackground: Boolean = false,
+        foregroundStateProvider: () -> Pair<Boolean, String?> = { MainActivity.foregroundInstallState() },
         infoCache: ModuleUpdateInfoCache = ModuleUpdateInfoCache.shared,
         onProgress: (ModuleUpdateProgress) -> Unit = {},
     ): Outcome = withContext(ModuleDispatchers.IO) {
@@ -161,14 +167,28 @@ object ModuleUpdater {
                     }
                     is PreparedUpdate.Ready -> {
                         ModuleUpdateLog.info("开始安装 ${manifest.versionName}，usedPatch=${prepared.usedPatch}")
+                        val (isForeground, encodedRoutes) = if (!silentBackground) {
+                            foregroundStateProvider()
+                        } else {
+                            false to null
+                        }
+                        val relaunchForeground = !silentBackground && isForeground
                         prefs.pendingVersionCode = manifest.versionCode
-                        // pm 可能先于进程结束返回。成功标记留给 MY_PACKAGE_REPLACED 消费。
+                        if (relaunchForeground) {
+                            prefs.savePendingRelaunch(encodedRoutes)
+                        } else {
+                            prefs.clearPendingRelaunch()
+                        }
+                        // pm 可能先于进程结束返回。成功标记留给 MY_PACKAGE_REPLACED / 新进程启动消费。
                         var installed = false
                         try {
-                            installed = installer(prepared.apk)
+                            installed = installerWithRelaunch(prepared.apk, relaunchForeground)
                             if (installed) Outcome.Installed else Outcome.InstallFailed(manifest.versionName)
                         } finally {
-                            if (!installed) prefs.pendingVersionCode = 0L
+                            if (!installed) {
+                                prefs.pendingVersionCode = 0L
+                                if (relaunchForeground) prefs.clearPendingRelaunch()
+                            }
                         }
                     }
                 }

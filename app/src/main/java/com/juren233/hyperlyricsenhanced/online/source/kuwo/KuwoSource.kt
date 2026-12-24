@@ -203,7 +203,24 @@ internal object KuwoLyricsParser {
     fun toLyricsResult(raw: String): LyricsResult? {
         val scale = parseScale(raw)
         val parsed = raw.lineSequence().mapNotNull { parseRawLine(it, scale) }.toList()
-        if (parsed.isEmpty()) return null
+        if (parsed.isEmpty()) {
+            val plain = com.juren233.hyperlyricsenhanced.common.lyric.PlainLyricTextFallback
+                .parseBodyLines(raw)
+            if (plain.isEmpty()) return null
+            val plainLines = plain.map { text ->
+                LyricsLine(
+                    start = 0L,
+                    end = 0L,
+                    words = listOf(LyricsWord(0L, 0L, text)),
+                )
+            }
+            return LyricsResult(
+                tags = emptyMap(),
+                original = plainLines,
+                translated = null,
+                romanization = null,
+            )
+        }
         val lines = mutableListOf<MutableLine>()
         parsed.forEachIndexed { index, line ->
             when (line.kind) {

@@ -25,11 +25,24 @@ fun interface RootCommandRunner {
  */
 class RootPackageInstaller(private val runner: RootCommandRunner = SuCommandRunner) {
 
-    fun installCommand(apk: File): String = "pm install -r -S ${apk.length()}"
+    fun installCommand(apk: File, relaunchForeground: Boolean = false): String {
+        val base = "pm install -r -S ${apk.length()}"
+        if (!relaunchForeground) return base
+        // 安装成功后系统会结束本进程并关闭管道；忽略 SIGPIPE 确保输出读完后再执行 am start 拉回前台。
+        return "trap '' PIPE; out=\$($base 2>&1); rc=\$?; printf '%s\\n' \"\$out\"; " +
+            "if [ \$rc -eq 0 ] && printf '%s' \"\$out\" | grep -q 'Success'; then " +
+            "am start --user current -n $RELAUNCH_COMPONENT --ez $EXTRA_MODULE_UPDATE_RELAUNCH true >/dev/null 2>&1 || true; " +
+            "fi; exit \$rc"
+    }
 
-    fun install(apk: File): Boolean {
-        val result = runner.run(installCommand(apk), apk)
+    fun install(apk: File, relaunchForeground: Boolean = false): Boolean {
+        val result = runner.run(installCommand(apk, relaunchForeground), apk)
         return result.exitCode == 0 && result.output.contains("Success")
+    }
+
+    companion object {
+        const val EXTRA_MODULE_UPDATE_RELAUNCH = "com.juren233.hyperlyricsenhanced.extra.MODULE_UPDATE_RELAUNCH"
+        const val RELAUNCH_COMPONENT = "com.juren233.hyperlyricsenhanced/.ui.MainActivity"
     }
 }
 

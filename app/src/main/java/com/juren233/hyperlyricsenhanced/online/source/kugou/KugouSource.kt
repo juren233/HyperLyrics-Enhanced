@@ -203,7 +203,17 @@ internal object KugouLyricsParser {
         val originals = if (input.startsWithKrcHeader()) {
             parseKrc(content)
         } else {
-            parseLrc(content, durationMs)
+            parseLrc(content, durationMs).ifEmpty {
+                com.juren233.hyperlyricsenhanced.common.lyric.PlainLyricTextFallback
+                    .parseBodyLines(content)
+                    .map { text ->
+                        LyricsLine(
+                            start = 0L,
+                            end = 0L,
+                            words = listOf(LyricsWord(0L, 0L, text)),
+                        )
+                    }
+            }
         }
         if (originals.isEmpty()) return null
         val translations = parseTranslations(content, originals)

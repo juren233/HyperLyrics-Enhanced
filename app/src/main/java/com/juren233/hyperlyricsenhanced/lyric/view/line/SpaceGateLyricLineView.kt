@@ -384,11 +384,19 @@ open class SpaceGateLyricLineView(context: Context, attrs: AttributeSet? = null)
         val previousModel = _model
 
         traceSwitch("before_bind", dumpHistory = true)
-        reset()
-        scrollUnlocked = false
-        scrollStarted = false
+        val nextModel = line?.normalize()?.createModel() ?: emptyLyricModel()
+        // 伴唱更新可能延长整行的 end。主句及逐词时间轴没变时，保留正在扫过的高亮和滚动。
+        val keepProgress = !previousModel.isPlainText && !nextModel.isPlainText &&
+            !isInterludeIndicator && !interludeDotsRenderer.isIndicator(nextModel) &&
+            previousModel.begin == nextModel.begin && previousModel.text == nextModel.text &&
+            previousModel.words == nextModel.words
+        if (!keepProgress) {
+            reset()
+            scrollUnlocked = false
+            scrollStarted = false
+        }
 
-        _model = line?.normalize()?.createModel() ?: emptyLyricModel()
+        _model = nextModel
         geometryReuse.bind(_model)
         // 设置刷新等同句重绑不是换句落地，保留原有直接同步，不从头重扫高亮。
         if (SwitchProgressCatchUp.isSameLine(previousModel, _model)) syncRenderer.cancelSwitchCatchUp()

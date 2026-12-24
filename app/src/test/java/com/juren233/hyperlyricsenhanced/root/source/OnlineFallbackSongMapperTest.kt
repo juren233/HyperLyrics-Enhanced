@@ -2,9 +2,12 @@ package com.juren233.hyperlyricsenhanced.root.source
 
 import com.juren233.hyperlyricsenhanced.lyric.LrcLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song
+import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
+import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OnlineFallbackSongMapperTest {
@@ -171,4 +174,58 @@ class OnlineFallbackSongMapperTest {
             )
         )
     }
+    @Test
+    fun `preserves multi line plain text fallback sharing begin zero as untimed lyrics`() {
+        val mapped = OnlineFallbackSongMapper.map(
+            Song(name = "Song", duration = 10_000L),
+            listOf(
+                LrcLine(0L, "第一句"),
+                LrcLine(0L, "第二句"),
+                LrcLine(0L, "第三句"),
+            )
+        )
+        assertEquals(listOf("第一句", "第二句", "第三句"), mapped?.lyrics?.map { it.text })
+        assertTrue(mapped?.lyrics.orEmpty().all { it.begin == 0L && it.end == 0L })
+    }
+
+    @Test
+    fun `preserves single plain line at begin zero without inventing duration`() {
+        val mapped = OnlineFallbackSongMapper.map(
+            Song(name = "Song", duration = 10_000L),
+            listOf(LrcLine(0L, "单行纯文本"))
+        )
+        assertEquals(0L, mapped?.lyrics?.single()?.begin)
+        assertEquals(0L, mapped?.lyrics?.single()?.end)
+    }
+
+    @Test
+    fun `preserves mid song three or more shared timestamp lines with identical end`() {
+        val mapped = OnlineFallbackSongMapper.map(
+            Song(name = "Song", duration = 10_000L),
+            listOf(
+                LrcLine(5_000L, "第一句"),
+                LrcLine(5_000L, "第二句"),
+                LrcLine(5_000L, "第三句"),
+            )
+        ) ?: error("expected mapped song")
+        assertEquals(listOf("第一句", "第二句", "第三句"), mapped.lyrics?.map { it.text })
+        assertTrue(mapped.lyrics.orEmpty().all { it.begin == 5_000L && it.end == 5_000L })
+    }
+
+    @Test
+    fun `preserves shared timestamp lines when apple native untimed marker is present`() {
+        val mapped = OnlineFallbackSongMapper.map(
+            Song(
+                name = "Song",
+                duration = 10_000L,
+                metadata = lyricMetadataOf(LyricMetadataKeys.APPLE_NATIVE_LYRICS_UNTIMED to "true"),
+            ),
+            listOf(
+                LrcLine(5_000L, "第一句"),
+                LrcLine(5_000L, "第二句"),
+            )
+        ) ?: error("expected mapped song")
+        assertEquals(listOf("第一句", "第二句"), mapped.lyrics?.map { it.text })
+    }
+
 }

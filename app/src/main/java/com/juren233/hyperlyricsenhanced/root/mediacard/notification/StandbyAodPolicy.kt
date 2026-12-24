@@ -10,6 +10,7 @@ import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** 解析后的目标画布显示方向。 */
@@ -129,6 +130,7 @@ internal data class StandbyLayoutMetrics(
     val coverCoreHeight: Float = coverSide,
     val bottomBlurHeight: Float = 0f,
     val isPortraitLayout: Boolean = false,
+    val isStaticFullHeightCover: Boolean = false,
 ) {
     val rightPanelWidth: Float get() = (rightPanelRight - rightPanelLeft).coerceAtLeast(1f)
     val rightPanelHeight: Float get() = (rightPanelBottom - rightPanelTop).coerceAtLeast(1f)
@@ -169,15 +171,19 @@ internal object StandbyAodPolicy {
     /** 手机逆时针横放（听筒在左、充电口在右）时，在竖屏画布中施加顺时针 90° 旋转。 */
     const val PORTRAIT_TO_LANDSCAPE_ROTATION_DEGREES = 90f
 
-    /** 竖屏全出血动态封面画幅高宽比（3:4 铺满，高 = 4W/3）、底部渐进模糊/溶解区间与短屏最小文字区高度。 */
+    /** 竖屏全出血动态封面画幅高宽比（3:4 铺满，高 = 4W/3）、1:1 静态封面底部柔和出血倍数、底部渐进模糊/溶解区间与短屏最小文字区高度。 */
     const val PORTRAIT_FULL_BLEED_ASPECT_HEIGHT_OVER_WIDTH = 4f / 3f
+    const val PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER = 1.36f
     const val PORTRAIT_EDGE_PADDING_DP = 28f
     const val PORTRAIT_MIN_LYRICS_PANEL_HEIGHT_DP = 150f
-    const val PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION = 0.70f
-    const val PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION = 0.74f
+    const val PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION = 0.62f
+    const val PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION = 0.67f
     const val PORTRAIT_BOTTOM_BLUR_MAX_SIGMA_FRACTION = 0.056f
-    /** 竖屏动态封面内容区顶边在纵向渐进模糊区（0.70..1.0）内的推进比例，真机与预览共用。 */
-    const val PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS = 0.55f
+    const val PORTRAIT_STATIC_BOTTOM_BLUR_START_CORE_FRACTION = 0.78f
+    const val PORTRAIT_STATIC_BOTTOM_ALPHA_START_CORE_FRACTION = 0.85f
+    const val PORTRAIT_STATIC_BOTTOM_BLUR_MAX_SIGMA_FRACTION = 0.068f
+    /** 竖屏动态封面内容区顶边在纵向渐进模糊区（blurStartY..fullCoverHeight）内的推进比例，真机与预览共用。 */
+    const val PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS = 0.35f
     const val PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION =
         PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION +
             (1f - PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION) * PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS
@@ -198,16 +204,16 @@ internal object StandbyAodPolicy {
     const val FULL_HEIGHT_FADE_LEFT_FRACTION = 0.12f
     const val FULL_HEIGHT_FADE_RIGHT_FRACTION = 0.22f
 
-    /** 方案 C：全高态封面左齐 0 覆盖摄像头区并向右侧宽幅外扩模糊出血，核心画面适度右移避让挖孔。 */
-    const val FULL_HEIGHT_COVER_WIDTH_HEIGHT_RATIO = 1.32f
+    /** 方案 C：全高态封面左齐 0 覆盖摄像头区并向右侧宽幅外扩模糊出血，核心画面右移避让挖孔且 1:1 零裁切。 */
+    const val FULL_HEIGHT_COVER_WIDTH_HEIGHT_RATIO = 1.36f
     const val FULL_HEIGHT_TALL_CORE_WIDTH_HEIGHT_RATIO = 0.86f
-    const val FULL_HEIGHT_COVER_MAX_CANVAS_FRACTION = 0.65f
-    const val FULL_HEIGHT_RIGHT_PANEL_LEFT_HEIGHT_RATIO = 1.07f
+    const val FULL_HEIGHT_COVER_MAX_CANVAS_FRACTION = 0.66f
+    const val FULL_HEIGHT_RIGHT_PANEL_LEFT_HEIGHT_RATIO = 1.115f
     const val FULL_HEIGHT_CORE_LEFT_OFFSET_CUTOUT_MULTIPLIER = 0.95f
     const val FULL_HEIGHT_CORE_LEFT_OFFSET_MAX_HEIGHT_RATIO = 0.115f
     const val FULL_HEIGHT_LEFT_BLUR_CUTOUT_MULTIPLIER = 1.45f
-    const val FULL_HEIGHT_LEFT_BLUR_MIN_CORE_FRACTION = 0.16f
-    const val FULL_HEIGHT_LEFT_BLUR_MAX_CORE_FRACTION = 0.25f
+    const val FULL_HEIGHT_LEFT_BLUR_MIN_CORE_FRACTION = 0.20f
+    const val FULL_HEIGHT_LEFT_BLUR_MAX_CORE_FRACTION = 0.28f
 
     /** 右侧信息区与封面右缘渐隐尾段的衔接重叠比例与最大重叠宽度（dp）。 */
     const val FULL_HEIGHT_PANEL_FADE_OVERLAP_FRACTION = 0.04f
@@ -236,17 +242,111 @@ internal object StandbyAodPolicy {
     /**
      * 解耦渐进高斯模糊与两级联可分离采样参数（相对于画布高度比例）：
      * - 左侧摄像头区仅做纯渐进模糊、保持不透明（`maxSigma = height * 0.030`，1200px 约 36px）；
-     * - 右侧稳态模糊起点为 `0.80 * coreWidth`、透明溶解起点为 `0.84 * coreWidth`，右缘终点外扩至 `1.32H`（上限 `0.65W`），
-     *   在保留清晰主体的同时拉宽渐进模糊过渡带以减弱封面内部模糊强度，并在右侧出血尾段平缓达到满半径并完全溶解
+     * - 右侧稳态模糊起点为 `0.72 * coreWidth`、透明溶解起点为 `0.77 * coreWidth`，右缘终点外扩至 `1.36H`（上限 `0.66W`），
+     *   在保留清晰主体的同时拉宽渐进模糊过渡带以减弱封面内部边界感，并在右侧出血尾段平缓达到满半径并完全溶解
      *   （`maxSigma = height * 0.042` 约 50.4px，Stage 1 上限 `height * 0.011`）。
      */
     const val FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION = 0.030f
     const val FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION = 0.042f
+    const val FULL_HEIGHT_STATIC_RIGHT_BLUR_MAX_SIGMA_FRACTION = 0.048f
     const val FULL_HEIGHT_PROGRESSIVE_BLUR_MAX_SIGMA_FRACTION = FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
-    const val FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION = 0.08f
+    const val FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION = 0.38f
+    const val FULL_HEIGHT_STATIC_MIRROR_EDGE_SIGMA_BOOST_FRACTION = 0.45f
+    const val FULL_HEIGHT_DYNAMIC_BLUR_SIGMA_POWER = 1.5f
+    const val FULL_HEIGHT_STATIC_BLUR_SIGMA_POWER = 1.3f
+    const val MIRROR_REACH_INITIAL_SLOPE = 0.18f
+    const val MIRROR_REACH_KNEE_PX = 24.0f
     const val FULL_HEIGHT_PROGRESSIVE_BLUR_STAGE1_CAP_FRACTION = 0.011f
-    const val FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION = 0.80f
-    const val FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION = 0.84f
+    const val FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION = 0.72f
+    const val FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION = 0.77f
+    const val FULL_HEIGHT_STATIC_RIGHT_BLUR_START_CORE_FRACTION = 0.74f
+    const val FULL_HEIGHT_STATIC_RIGHT_ALPHA_START_CORE_FRACTION = 0.80f
+    const val BLEED_EXPAND_START_FADE_FRACTION = 0.35f
+    const val BLEED_SIGMA_MIN_FACTOR = 0.65f
+
+    internal data class ProgressiveBlurProfile(
+        val blurStartFrac: Float,
+        val alphaStartFrac: Float,
+        val maxSigmaFrac: Float,
+        val mirrorBoost: Float,
+        val sigmaPower: Float,
+    )
+
+    internal fun resolvePortraitBottomBlurProfile(hasStaticOutwardBleed: Boolean): ProgressiveBlurProfile =
+        if (hasStaticOutwardBleed) {
+            ProgressiveBlurProfile(
+                blurStartFrac = PORTRAIT_STATIC_BOTTOM_BLUR_START_CORE_FRACTION,
+                alphaStartFrac = PORTRAIT_STATIC_BOTTOM_ALPHA_START_CORE_FRACTION,
+                maxSigmaFrac = PORTRAIT_STATIC_BOTTOM_BLUR_MAX_SIGMA_FRACTION,
+                mirrorBoost = FULL_HEIGHT_STATIC_MIRROR_EDGE_SIGMA_BOOST_FRACTION,
+                sigmaPower = FULL_HEIGHT_STATIC_BLUR_SIGMA_POWER,
+            )
+        } else {
+            ProgressiveBlurProfile(
+                blurStartFrac = PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION,
+                alphaStartFrac = PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION,
+                maxSigmaFrac = PORTRAIT_BOTTOM_BLUR_MAX_SIGMA_FRACTION,
+                mirrorBoost = FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION,
+                sigmaPower = FULL_HEIGHT_DYNAMIC_BLUR_SIGMA_POWER,
+            )
+        }
+
+    internal fun resolveLandscapeRightBlurProfile(isStaticCover: Boolean): ProgressiveBlurProfile =
+        if (isStaticCover) {
+            ProgressiveBlurProfile(
+                blurStartFrac = FULL_HEIGHT_STATIC_RIGHT_BLUR_START_CORE_FRACTION,
+                alphaStartFrac = FULL_HEIGHT_STATIC_RIGHT_ALPHA_START_CORE_FRACTION,
+                maxSigmaFrac = FULL_HEIGHT_STATIC_RIGHT_BLUR_MAX_SIGMA_FRACTION,
+                mirrorBoost = FULL_HEIGHT_STATIC_MIRROR_EDGE_SIGMA_BOOST_FRACTION,
+                sigmaPower = FULL_HEIGHT_STATIC_BLUR_SIGMA_POWER,
+            )
+        } else {
+            ProgressiveBlurProfile(
+                blurStartFrac = FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION,
+                alphaStartFrac = FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION,
+                maxSigmaFrac = FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION,
+                mirrorBoost = FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION,
+                sigmaPower = FULL_HEIGHT_DYNAMIC_BLUR_SIGMA_POWER,
+            )
+        }
+
+    /**
+     * 外扩区延迟展开曲线：进场时 `fade ∈ [0, 0.35]` 先在核心封面内建立渐进模糊，
+     * 糊度起势后再平滑释出外扩区；退场时反向先把外扩区干净收回核心边界内，再减弱模糊。
+     */
+    fun resolveBleedExpandFraction(fadeFraction: Float): Float =
+        smootherStep(
+            ((fadeFraction.coerceIn(0f, 1f) - BLEED_EXPAND_START_FADE_FRACTION) /
+                (1f - BLEED_EXPAND_START_FADE_FRACTION)).coerceIn(0f, 1f),
+        )
+
+    private fun resolveBleedSigmaFactor(fadeFraction: Float, bleedExpand: Float): Float =
+        if (bleedExpand > 0.001f) {
+            max(fadeFraction.coerceIn(0f, 1f), lerp(BLEED_SIGMA_MIN_FACTOR, 1f, bleedExpand))
+        } else {
+            fadeFraction.coerceIn(0f, 1f)
+        }
+    /** 外扩采样双曲渐近浅色带延展深度（px）：无论外扩多宽均饱和在约 4.3px 以内，避免深层反折产生倒影。 */
+    internal fun computeAsymptoticMirrorReach(excessPx: Float): Float {
+        if (excessPx <= 0f) return 0f
+        return (excessPx * MIRROR_REACH_INITIAL_SLOPE) / (1f + excessPx / MIRROR_REACH_KNEE_PX)
+    }
+
+    /** 外扩边界糊度早起势曲线（easeOutQuad）：像素越过边界即迅速化糊，隐藏折痕与接缝。 */
+    internal fun mirrorEdgeBoostEase(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        val inv = 1f - x
+        return 1f - inv * inv
+    }
+
+    private fun mirrorEdgeSigmaBoost(
+        progress: Float,
+        boostFraction: Float = FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION,
+    ): Float = 1f + boostFraction * mirrorEdgeBoostEase(progress)
+
+    private fun blurSigmaCurve(d: Float, power: Float): Float =
+        if (d > 0f) d.toDouble().pow(power.toDouble()).toFloat() else 0f
+
     private const val HORIZONTAL_FADE_EDGE_SAMPLES = 12
 
     /** 全高封面水平渐隐单一来源采样点（方案 C 仅右侧做 C² 透明渐隐，左侧保持全不透明 1.0）。 */
@@ -363,8 +463,12 @@ internal object StandbyAodPolicy {
         leftBlurWidthPx: Float,
         fadeFraction: Float,
         coreLeftPx: Float = 0f,
+        isStaticCover: Boolean = false,
     ): ProgressiveBlurSample {
         val fade = fadeFraction.coerceIn(0f, 1f)
+        val bleedExpand = resolveBleedExpandFraction(fade)
+        val bleedSigmaFactor = resolveBleedSigmaFactor(fade, bleedExpand)
+        val rightProfile = resolveLandscapeRightBlurProfile(isStaticCover)
         val safeW = totalWidthPx.coerceAtLeast(1f)
         val safeH = heightPx.coerceAtLeast(1f)
         val safeCoreLeft = coreLeftPx.coerceIn(0f, (safeW - 1f).coerceAtLeast(0f))
@@ -383,13 +487,14 @@ internal object StandbyAodPolicy {
         } else {
             0f
         }
-        val leftMirrorBoost = 1f + FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION * smootherStep(leftMirrorProgress)
-        val sigmaLeft = safeH * FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION * fade *
-            dLeft * kotlin.math.sqrt(dLeft) * leftMirrorBoost
+        val leftMirrorBoost = mirrorEdgeSigmaBoost(leftMirrorProgress)
+        val leftFadeFactor = if (x < safeCoreLeft) bleedSigmaFactor else fade
+        val sigmaLeft = safeH * FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION * leftFadeFactor *
+            blurSigmaCurve(dLeft, FULL_HEIGHT_DYNAMIC_BLUR_SIGMA_POWER) * leftMirrorBoost
 
-        val rightBlurStartSteady = safeCoreLeft + safeCore * FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION
+        val rightBlurStartSteady = safeCoreLeft + safeCore * rightProfile.blurStartFrac
         val blurStartX = lerp(coreRight - 1f, rightBlurStartSteady, fade)
-        val blurEndX = lerp(coreRight, safeW, fade)
+        val blurEndX = lerp(coreRight, safeW, bleedExpand)
         val dRightBlur = ((x - blurStartX) / (blurEndX - blurStartX).coerceAtLeast(1f))
             .coerceIn(0f, 1f)
         val rightMirrorSpan = blurEndX - coreRight
@@ -398,9 +503,10 @@ internal object StandbyAodPolicy {
         } else {
             0f
         }
-        val rightMirrorBoost = 1f + FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION * smootherStep(rightMirrorProgress)
-        val sigmaRight = safeH * FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION * fade *
-            dRightBlur * kotlin.math.sqrt(dRightBlur) * rightMirrorBoost
+        val rightMirrorBoost = mirrorEdgeSigmaBoost(rightMirrorProgress, rightProfile.mirrorBoost)
+        val rightFadeFactor = if (x > coreRight) bleedSigmaFactor else fade
+        val sigmaRight = safeH * rightProfile.maxSigmaFrac * rightFadeFactor *
+            blurSigmaCurve(dRightBlur, rightProfile.sigmaPower) * rightMirrorBoost
 
         val alpha = progressiveRightOnlyAlpha(
             xPx = x,
@@ -408,6 +514,7 @@ internal object StandbyAodPolicy {
             coreWidthPx = safeCore,
             fadeFraction = fade,
             coreLeftPx = safeCoreLeft,
+            isStaticCover = isStaticCover,
         )
         return ProgressiveBlurSample(
             sigmaLeftPx = sigmaLeft,
@@ -423,6 +530,7 @@ internal object StandbyAodPolicy {
         coreWidthPx: Float,
         fadeFraction: Float = 1f,
         coreLeftPx: Float = 0f,
+        isStaticCover: Boolean = false,
     ): Float {
         val fade = fadeFraction.coerceIn(0f, 1f)
         if (fade <= 0.001f) return 1f
@@ -431,50 +539,59 @@ internal object StandbyAodPolicy {
         val safeCore = coreWidthPx.coerceIn(1f, (safeW - safeCoreLeft).coerceAtLeast(1f))
         val coreRight = safeCoreLeft + safeCore
         val x = xPx.coerceIn(0f, safeW)
-        val rightAlphaStartSteady = safeCoreLeft + safeCore * FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION
+        val rightProfile = resolveLandscapeRightBlurProfile(isStaticCover)
+        val rightAlphaStartSteady = safeCoreLeft + safeCore * rightProfile.alphaStartFrac
+        val bleedExpand = resolveBleedExpandFraction(fade)
         val alphaStartX = lerp(coreRight - 1f, rightAlphaStartSteady, fade)
-        val alphaEndX = lerp(coreRight, safeW, fade)
+        val alphaEndX = lerp(coreRight, safeW, bleedExpand)
         val dRightAlpha = ((x - alphaStartX) / (alphaEndX - alphaStartX).coerceAtLeast(1f))
             .coerceIn(0f, 1f)
         return smootherStep(1f - dRightAlpha).coerceIn(0f, 1f)
     }
 
-    /** 竖屏动态封面底部向歌词区过渡的透明溶解曲线（C² smootherStep，末段严格归零不盖文字）。 */
+    /** 竖屏动态/静态封面底部向歌词区过渡的透明溶解曲线（C² smootherStep，末段严格归零不盖文字）。 */
     fun progressiveBottomOnlyAlpha(
         yPx: Float,
         totalHeightPx: Float,
         coreHeightPx: Float,
         fadeFraction: Float = 1f,
+        hasStaticOutwardBleed: Boolean = totalHeightPx > coreHeightPx + 0.5f,
     ): Float {
         val fade = fadeFraction.coerceIn(0f, 1f)
         if (fade <= 0.001f) return 1f
         val safeH = totalHeightPx.coerceAtLeast(1f)
         val safeCoreH = coreHeightPx.coerceIn(1f, safeH)
         val y = yPx.coerceIn(0f, safeH)
-        val bottomAlphaStartSteady = safeCoreH * PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION
+        val profile = resolvePortraitBottomBlurProfile(hasStaticOutwardBleed)
+        val bottomAlphaStartSteady = safeCoreH * profile.alphaStartFrac
+        val bleedExpand = resolveBleedExpandFraction(fade)
         val alphaStartY = lerp(safeCoreH - 1f, bottomAlphaStartSteady, fade)
-        val alphaEndY = lerp(safeCoreH, safeH, fade)
+        val alphaEndY = lerp(safeCoreH, safeH, bleedExpand)
         val dBottomAlpha = ((y - alphaStartY) / (alphaEndY - alphaStartY).coerceAtLeast(1f))
             .coerceIn(0f, 1f)
         return smootherStep(1f - dBottomAlpha).coerceIn(0f, 1f)
     }
 
-    /** 竖屏动态封面底缘渐进模糊与透明度联合采样（供单元测试与软件回退共用）。 */
+    /** 竖屏动态/静态封面底缘渐进模糊与透明度联合采样（供单元测试与软件回退共用）。 */
     fun evaluateVerticalBottomProgressiveBlurSample(
         yPx: Float,
         widthPx: Float,
         totalHeightPx: Float,
         coreHeightPx: Float,
         fadeFraction: Float,
+        hasStaticOutwardBleed: Boolean = totalHeightPx > coreHeightPx + 0.5f,
     ): ProgressiveBlurSample {
         val fade = fadeFraction.coerceIn(0f, 1f)
+        val bleedExpand = resolveBleedExpandFraction(fade)
+        val bleedSigmaFactor = resolveBleedSigmaFactor(fade, bleedExpand)
+        val profile = resolvePortraitBottomBlurProfile(hasStaticOutwardBleed)
         val safeW = widthPx.coerceAtLeast(1f)
         val safeH = totalHeightPx.coerceAtLeast(1f)
         val safeCoreH = coreHeightPx.coerceIn(1f, safeH)
         val y = yPx.coerceIn(0f, safeH)
-        val bottomBlurStartSteady = safeCoreH * PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION
+        val bottomBlurStartSteady = safeCoreH * profile.blurStartFrac
         val blurStartY = lerp(safeCoreH - 1f, bottomBlurStartSteady, fade)
-        val blurEndY = lerp(safeCoreH, safeH, fade)
+        val blurEndY = lerp(safeCoreH, safeH, bleedExpand)
         val dBottomBlur = ((y - blurStartY) / (blurEndY - blurStartY).coerceAtLeast(1f))
             .coerceIn(0f, 1f)
         val mirrorSpan = blurEndY - safeCoreH
@@ -483,14 +600,16 @@ internal object StandbyAodPolicy {
         } else {
             0f
         }
-        val mirrorBoost = 1f + FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION * smootherStep(mirrorProgress)
-        val sigmaBottom = safeW * PORTRAIT_BOTTOM_BLUR_MAX_SIGMA_FRACTION * fade *
-            dBottomBlur * kotlin.math.sqrt(dBottomBlur) * mirrorBoost
+        val mirrorBoost = mirrorEdgeSigmaBoost(mirrorProgress, profile.mirrorBoost)
+        val bottomFadeFactor = if (y > safeCoreH) bleedSigmaFactor else fade
+        val sigmaBottom = safeW * profile.maxSigmaFrac * bottomFadeFactor *
+            blurSigmaCurve(dBottomBlur, profile.sigmaPower) * mirrorBoost
         val alpha = progressiveBottomOnlyAlpha(
             yPx = y,
             totalHeightPx = safeH,
             coreHeightPx = safeCoreH,
             fadeFraction = fade,
+            hasStaticOutwardBleed = hasStaticOutwardBleed,
         )
         return ProgressiveBlurSample(
             sigmaLeftPx = 0f,
@@ -504,14 +623,17 @@ internal object StandbyAodPolicy {
         fadeFraction: Float,
         totalHeightPx: Float = 1f,
         coreHeightPx: Float = totalHeightPx,
+        hasStaticOutwardBleed: Boolean = totalHeightPx > coreHeightPx + 0.5f,
     ): Pair<FloatArray, FloatArray> {
         val fade = fadeFraction.coerceIn(0f, 1f)
         val safeH = totalHeightPx.coerceAtLeast(1f)
         val safeCoreH = coreHeightPx.coerceIn(1f, safeH)
+        val profile = resolvePortraitBottomBlurProfile(hasStaticOutwardBleed)
         val alphaStartNorm = (
-            lerp(safeCoreH - 1f, safeCoreH * PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION, fade) / safeH
+            lerp(safeCoreH - 1f, safeCoreH * profile.alphaStartFrac, fade) / safeH
             ).coerceIn(0f, 1f)
-        val alphaEndNorm = (lerp(safeCoreH, safeH, fade) / safeH).coerceIn(alphaStartNorm, 1f)
+        val bleedExpand = resolveBleedExpandFraction(fade)
+        val alphaEndNorm = (lerp(safeCoreH, safeH, bleedExpand) / safeH).coerceIn(alphaStartNorm, 1f)
         val span = (alphaEndNorm - alphaStartNorm).coerceAtLeast(0f)
 
         val posList = ArrayList<Float>(HORIZONTAL_FADE_EDGE_SAMPLES + 3)
@@ -521,7 +643,13 @@ internal object StandbyAodPolicy {
         if (span > 0.0005f) {
             for (i in 0..HORIZONTAL_FADE_EDGE_SAMPLES) {
                 val p = (alphaStartNorm + span * (i.toFloat() / HORIZONTAL_FADE_EDGE_SAMPLES)).coerceIn(0f, 1f)
-                val a = progressiveBottomOnlyAlpha(p * safeH, safeH, safeCoreH, fade)
+                val a = progressiveBottomOnlyAlpha(
+                    yPx = p * safeH,
+                    totalHeightPx = safeH,
+                    coreHeightPx = safeCoreH,
+                    fadeFraction = fade,
+                    hasStaticOutwardBleed = hasStaticOutwardBleed,
+                )
                 if (posList.last() < p - 1e-5f) {
                     posList.add(p)
                     alphaList.add(a)
@@ -540,20 +668,23 @@ internal object StandbyAodPolicy {
         totalWidthPx: Float = 1f,
         coreWidthPx: Float = totalWidthPx,
         coreLeftPx: Float = 0f,
+        isStaticCover: Boolean = false,
     ): Pair<FloatArray, FloatArray> {
         val fade = fadeFraction.coerceIn(0f, 1f)
         val safeW = totalWidthPx.coerceAtLeast(1f)
         val safeCoreLeft = coreLeftPx.coerceIn(0f, (safeW - 1f).coerceAtLeast(0f))
         val safeCore = coreWidthPx.coerceIn(1f, (safeW - safeCoreLeft).coerceAtLeast(1f))
         val coreRight = safeCoreLeft + safeCore
+        val rightProfile = resolveLandscapeRightBlurProfile(isStaticCover)
         val alphaStartNorm = (
             lerp(
                 coreRight - 1f,
-                safeCoreLeft + safeCore * FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION,
+                safeCoreLeft + safeCore * rightProfile.alphaStartFrac,
                 fade,
             ) / safeW
             ).coerceIn(0f, 1f)
-        val alphaEndNorm = (lerp(coreRight, safeW, fade) / safeW).coerceIn(alphaStartNorm, 1f)
+        val bleedExpand = resolveBleedExpandFraction(fade)
+        val alphaEndNorm = (lerp(coreRight, safeW, bleedExpand) / safeW).coerceIn(alphaStartNorm, 1f)
         val span = (alphaEndNorm - alphaStartNorm).coerceAtLeast(0f)
 
         val posList = ArrayList<Float>(HORIZONTAL_FADE_EDGE_SAMPLES + 3)
@@ -563,7 +694,14 @@ internal object StandbyAodPolicy {
         if (span > 0.0005f) {
             for (i in 0..HORIZONTAL_FADE_EDGE_SAMPLES) {
                 val p = (alphaStartNorm + span * (i.toFloat() / HORIZONTAL_FADE_EDGE_SAMPLES)).coerceIn(0f, 1f)
-                val a = progressiveRightOnlyAlpha(p * safeW, safeW, safeCore, fade, safeCoreLeft)
+                val a = progressiveRightOnlyAlpha(
+                    xPx = p * safeW,
+                    totalWidthPx = safeW,
+                    coreWidthPx = safeCore,
+                    fadeFraction = fade,
+                    coreLeftPx = safeCoreLeft,
+                    isStaticCover = isStaticCover,
+                )
                 if (posList.last() < p - 1e-5f) {
                     posList.add(p)
                     alphaList.add(a)
@@ -676,6 +814,9 @@ internal object StandbyAodPolicy {
 
     /** 歌词区黄金阅读位：当前句第一行顶边落于歌词视口偏上约 20% 处（避开顶部 10% 渐隐区，多行合并歌词不向上裁切）。 */
     const val GOLDEN_READING_Y_FRACTION = 0.20f
+
+    /** 无时间轴歌词手动阅读时收紧的列底部留白比例，避免滚到底部后仍露出大片空白。 */
+    const val UNTIMED_LYRICS_TRAILING_PADDING_FRACTION = 0.20f
 
     /** 歌词视口上下边缘羽化渐隐区占视口高度的比例。 */
     const val LYRIC_TOP_FADE_FRACTION = 0.10f
@@ -966,20 +1107,35 @@ internal object StandbyAodPolicy {
         )
     }
 
+    /** 将竖屏根容器位移/速度向量 ([dx], [dy]) 逆旋映射到当前视觉画布局部坐标向量。 */
+    fun mapContainerVectorToCanvas(
+        geometry: StandbyCanvasGeometry,
+        dx: Float,
+        dy: Float,
+    ): StandbyPoint {
+        val radians = Math.toRadians(geometry.rotationDegrees.toDouble())
+        val cosA = kotlin.math.cos(radians).toFloat()
+        val sinA = kotlin.math.sin(radians).toFloat()
+        return StandbyPoint(
+            x = dx * cosA + dy * sinA,
+            y = -dx * sinA + dy * cosA,
+        )
+    }
+
     /** 将竖屏根容器坐标 [containerX], [containerY] 逆映射到横屏画布局部坐标（[mapCanvasPointToContainer] 精确逆变换）。 */
     fun mapContainerPointToCanvas(
         geometry: StandbyCanvasGeometry,
         containerX: Float,
         containerY: Float,
     ): StandbyPoint {
-        val rx = containerX - (geometry.offsetX + geometry.pivotX)
-        val ry = containerY - (geometry.offsetY + geometry.pivotY)
-        val radians = Math.toRadians(geometry.rotationDegrees.toDouble())
-        val cosA = kotlin.math.cos(radians).toFloat()
-        val sinA = kotlin.math.sin(radians).toFloat()
+        val vec = mapContainerVectorToCanvas(
+            geometry = geometry,
+            dx = containerX - (geometry.offsetX + geometry.pivotX),
+            dy = containerY - (geometry.offsetY + geometry.pivotY),
+        )
         return StandbyPoint(
-            x = geometry.pivotX + rx * cosA + ry * sinA,
-            y = geometry.pivotY - rx * sinA + ry * cosA,
+            x = geometry.pivotX + vec.x,
+            y = geometry.pivotY + vec.y,
         )
     }
 
@@ -1147,6 +1303,7 @@ internal object StandbyAodPolicy {
                 cutoutBottom = cutoutBottom,
                 safeDensity = safeDensity,
                 fullHeightFraction = t,
+                coverAspectRatio = coverAspectRatio,
             )
         }
         // 标准态：以横屏左侧摄像头区域整宽作为统一基准边距（左右留白对称）。
@@ -1165,34 +1322,38 @@ internal object StandbyAodPolicy {
         val standardCoverTop = ((safeH - standardCoverSide) / 2f).coerceAtLeast(0f)
         val standardRightPanelLeft = (coverMargin + standardCoverSide + panelGap).coerceAtMost(safeW - 1f)
 
-        // 方案 C 全高态：封面左齐 0 覆盖摄像头区（不露流光）、高度=画布高度、总宽与右栏横坐标严格恒定；
-        // 核心画面右移完整避让左侧摄像头区（+0.95*cutoutLeft, 上限 0.115H），扩大左侧渐进模糊镜像并缩减右侧镜像尾段；
-        // 3:4 核心宽 0.86H，1:1 右缘预留缓冲不遮歌词。
-        val isTallCover = coverAspectRatio.isFinite() &&
-            coverAspectRatio >= 0.01f &&
-            coverAspectRatio < ANIMATED_COVER_TALL_THRESHOLD_RATIO
+        // 方案 C 全高态：封面左齐 0、高度=画布高度、总宽与右栏横坐标严格恒定；
+        // 3:4 动态封面核心右移避让挖孔（+0.95*cutoutLeft, 上限 0.115H）、核心宽 0.86H；
+        // 1:1 静态封面整体左移对齐 left=0、无左侧镜像糊白带、核心宽 1.00H（零裁切），与 1.115H 歌词栏拉开 0.115H 呼吸带。
+        val isTallCover = isTallCoverAspect(coverAspectRatio)
         val fullRightPanelLeft = (safeH * FULL_HEIGHT_RIGHT_PANEL_LEFT_HEIGHT_RATIO).coerceAtMost(safeW - 1f)
-        val fullCoverCoreLeftOffset = min(
-            coverMargin * FULL_HEIGHT_CORE_LEFT_OFFSET_CUTOUT_MULTIPLIER,
-            safeH * FULL_HEIGHT_CORE_LEFT_OFFSET_MAX_HEIGHT_RATIO,
-        )
+        val fullCoverCoreLeftOffset = if (isTallCover) {
+            min(
+                coverMargin * FULL_HEIGHT_CORE_LEFT_OFFSET_CUTOUT_MULTIPLIER,
+                safeH * FULL_HEIGHT_CORE_LEFT_OFFSET_MAX_HEIGHT_RATIO,
+            )
+        } else {
+            0f
+        }
         val fullCoverCoreWidth = if (isTallCover) {
             safeH * FULL_HEIGHT_TALL_CORE_WIDTH_HEIGHT_RATIO
         } else {
-            min(
-                safeH,
-                (fullRightPanelLeft - safeH * 0.04f - fullCoverCoreLeftOffset)
-                    .coerceAtLeast(safeH * FULL_HEIGHT_TALL_CORE_WIDTH_HEIGHT_RATIO),
-            )
+            val maxSquareCoreWidth = (safeW * FULL_HEIGHT_COVER_MAX_CANVAS_FRACTION - fullCoverCoreLeftOffset)
+                .coerceAtLeast(safeH * FULL_HEIGHT_TALL_CORE_WIDTH_HEIGHT_RATIO)
+            min(safeH, maxSquareCoreWidth)
         }
         val fullCoverWidth = min(
             safeH * FULL_HEIGHT_COVER_WIDTH_HEIGHT_RATIO,
             safeW * FULL_HEIGHT_COVER_MAX_CANVAS_FRACTION,
         ).coerceAtLeast(fullCoverCoreLeftOffset + fullCoverCoreWidth)
-        val fullLeftBlurWidth = max(
-            coverMargin * FULL_HEIGHT_LEFT_BLUR_CUTOUT_MULTIPLIER,
-            fullCoverCoreLeftOffset + safeH * 0.10f,
-        ).coerceAtMost(fullCoverCoreLeftOffset + fullCoverCoreWidth * FULL_HEIGHT_LEFT_BLUR_MAX_CORE_FRACTION)
+        val fullLeftBlurWidth = if (isTallCover) {
+            max(
+                coverMargin * FULL_HEIGHT_LEFT_BLUR_CUTOUT_MULTIPLIER,
+                fullCoverCoreLeftOffset + safeH * 0.10f,
+            ).coerceAtMost(fullCoverCoreLeftOffset + fullCoverCoreWidth * FULL_HEIGHT_LEFT_BLUR_MAX_CORE_FRACTION)
+        } else {
+            0f
+        }
 
         val coverLeft = lerp(coverMargin, 0f, t)
         val coverTop = lerp(standardCoverTop, 0f, t)
@@ -1220,15 +1381,25 @@ internal object StandbyAodPolicy {
             coverCoreHeight = coverSide,
             bottomBlurHeight = 0f,
             isPortraitLayout = false,
+            isStaticFullHeightCover = !isTallCover,
         )
     }
+
+    private fun isTallCoverAspect(coverAspectRatio: Float): Boolean =
+        coverAspectRatio.isFinite() &&
+            coverAspectRatio >= 0.01f &&
+            coverAspectRatio < ANIMATED_COVER_TALL_THRESHOLD_RATIO
 
     /**
      * 竖屏 Standby 上下排布：
      * - 静态（`t = 0`）：将横屏静态布局坐标转 90°（在交换宽高与安全区后复用 `coverMargin`、`panelGap`、`standardCoverSide`），
      *   上方居中圆角方形封面，下方正立歌名/歌手/时钟与歌词；
-     * - 动态（`t = 1`）：Apple Music 式顶部全出血画幅（`x=0, y=0`，宽 `W` 高 `4W/3`，无挖孔留白、无圆角），
-     *   画幅下部逐渐增大竖向模糊并渐隐至流光背景；短屏维持全宽贴顶并保证下方可用文字高度。
+     * - 动态（`t = 1`）：
+     *   - 3:4 竖画幅动态封面（`coverAspectRatio < ANIMATED_COVER_TALL_THRESHOLD_RATIO`）：顶部全出血 `4W/3`，
+     *     `coverCoreHeight == coverHeight`，下部渐进模糊溶解至背景流光；
+     *   - 1:1 等静态封面走动态样式：真实核心区 `coverCoreHeight = W / aspect`（原图完整不裁切），
+     *     底部额外预留 `PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER`（1.24x）柔和云雾外扩区，
+     *     严守 `coverCoreHeight < coverSide`，供 AGSL 渐近浅色带与进退场/旋转裁切框单一来源协同工作。
      */
     private fun resolvePortraitLayoutMetrics(
         safeW: Float,
@@ -1239,6 +1410,7 @@ internal object StandbyAodPolicy {
         cutoutBottom: Float,
         safeDensity: Float,
         fullHeightFraction: Float,
+        coverAspectRatio: Float,
     ): StandbyLayoutMetrics {
         val coverMargin = if (cutoutTop > 0f) cutoutTop else DEFAULT_CAMERA_ZONE_DP * safeDensity
         val staticBottomPadding = max(
@@ -1271,7 +1443,12 @@ internal object StandbyAodPolicy {
         val fullCoverLeft = 0f
         val fullCoverTop = 0f
         val fullCoverWidth = safeW
-        val idealFullHeight = (safeW * PORTRAIT_FULL_BLEED_ASPECT_HEIGHT_OVER_WIDTH).coerceAtLeast(1f)
+        val safeAspect = if (coverAspectRatio.isFinite() && coverAspectRatio >= 0.01f) {
+            coverAspectRatio
+        } else {
+            1f
+        }
+        val isTallCover = isTallCoverAspect(safeAspect)
         val fullBottomPadding = max(
             cutoutBottom.coerceAtLeast(0f) + RIGHT_BOTTOM_PADDING_DP * safeDensity,
             RIGHT_BOTTOM_PADDING_DP * safeDensity,
@@ -1279,20 +1456,47 @@ internal object StandbyAodPolicy {
         val minReadablePanelH = (PORTRAIT_MIN_LYRICS_PANEL_HEIGHT_DP * safeDensity)
             .coerceAtMost((safeH - fullBottomPadding) * 0.45f)
             .coerceAtLeast(1f)
-        val panelTopFraction = PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION
-        val maxCoverHeight = ((safeH - fullBottomPadding - minReadablePanelH) / panelTopFraction)
+        val maxAllowedPanelTop = (safeH - fullBottomPadding - minReadablePanelH).coerceAtLeast(1f)
+        val bleedMultiplier = if (isTallCover) 1f else PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER
+        val blurStartCoreFrac = if (isTallCover) {
+            PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION
+        } else {
+            PORTRAIT_STATIC_BOTTOM_BLUR_START_CORE_FRACTION
+        }
+        val effectivePanelTopRatio = lerp(
+            blurStartCoreFrac,
+            bleedMultiplier,
+            PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS,
+        ).coerceAtLeast(0.01f)
+        val idealCoreHeight = if (isTallCover) {
+            (safeW * PORTRAIT_FULL_BLEED_ASPECT_HEIGHT_OVER_WIDTH).coerceAtLeast(1f)
+        } else {
+            (safeW / safeAspect).coerceAtLeast(1f)
+        }
+        val maxCoreHeight = (maxAllowedPanelTop / effectivePanelTopRatio)
             .coerceAtLeast(safeH * 0.40f)
             .coerceAtMost(safeH)
-        val fullCoverHeight = min(idealFullHeight, maxCoverHeight).coerceAtLeast(1f)
+        val fullCoverCoreHeight = min(idealCoreHeight, maxCoreHeight).coerceAtLeast(1f)
+        val fullCoverHeight = if (isTallCover) {
+            fullCoverCoreHeight
+        } else {
+            min(fullCoverCoreHeight * PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER, safeH)
+                .coerceAtLeast(fullCoverCoreHeight)
+        }
         val fullPanelLeft = portraitSidePadding.coerceAtMost(safeW - 1f)
         val fullPanelRight = (safeW - portraitSidePadding).coerceAtLeast(fullPanelLeft + 1f)
-        val fullPanelTop = (fullCoverHeight * panelTopFraction)
-            .coerceIn(1f, (safeH - fullBottomPadding - 1f).coerceAtLeast(1f))
+        val fullBlurStartY = fullCoverCoreHeight * blurStartCoreFrac
+        val fullPanelTop = lerp(
+            fullBlurStartY,
+            fullCoverHeight,
+            PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS,
+        ).coerceIn(1f, (safeH - fullBottomPadding - 1f).coerceAtLeast(1f))
         val fullPanelBottom = (safeH - fullBottomPadding).coerceAtLeast(fullPanelTop + 1f)
 
         val t = fullHeightFraction.coerceIn(0f, 1f)
         val coverWidth = lerp(standardCoverSide, fullCoverWidth, t)
         val coverHeight = lerp(standardCoverSide, fullCoverHeight, t)
+        val coverCoreHeight = lerp(standardCoverSide, fullCoverCoreHeight, t)
         val rightPanelLeft = lerp(standardPanelLeft, fullPanelLeft, t).coerceAtMost(safeW - 1f)
         val rightPanelRight = lerp(standardPanelRight, fullPanelRight, t).coerceAtLeast(rightPanelLeft + 1f)
         val rightPanelTop = lerp(standardPanelTop, fullPanelTop, t).coerceAtMost(safeH - 1f)
@@ -1309,9 +1513,10 @@ internal object StandbyAodPolicy {
             coverCoreWidth = coverWidth,
             leftBlurWidth = 0f,
             coverCoreLeftOffset = 0f,
-            coverCoreHeight = coverHeight,
-            bottomBlurHeight = 0f,
+            coverCoreHeight = coverCoreHeight,
+            bottomBlurHeight = (coverHeight - coverCoreHeight).coerceAtLeast(0f),
             isPortraitLayout = true,
+            isStaticFullHeightCover = !isTallCover,
         )
     }
 
@@ -1777,10 +1982,11 @@ internal object StandbyAodPolicy {
         val coreRight = lerp(startBounds.left + startBounds.width, safeCoreLeft + safeCoreW, coreExpand)
         val coreBottom = lerp(startBounds.top + startBounds.height, safeCoreH, coreExpand)
         val fade = fadeFraction.coerceIn(0f, 1f)
-        val left = lerp(coreLeft, 0f, fade)
-        val top = lerp(coreTop, 0f, fade)
-        val right = lerp(coreRight, safeTotalW, fade)
-        val bottom = lerp(coreBottom, safeTotalH, fade)
+        val bleedExpand = resolveBleedExpandFraction(fade)
+        val left = lerp(coreLeft, 0f, bleedExpand)
+        val top = lerp(coreTop, 0f, bleedExpand)
+        val right = lerp(coreRight, safeTotalW, bleedExpand)
+        val bottom = lerp(coreBottom, safeTotalH, bleedExpand)
         return StandbyCoverOutlineBounds(
             left = left,
             top = top,
@@ -1965,7 +2171,7 @@ internal object StandbyAodPolicy {
                 clipP,
             )
             val morphSurfaceAlpha = if (entering) {
-                lerp(ENTER_ROOT_START_ALPHA, 1f, smootherStep((p / 0.16f).coerceIn(0f, 1f)))
+                lerp(ENTER_ROOT_START_ALPHA, 1f, smootherStep((p / 0.06f).coerceIn(0f, 1f)))
             } else {
                 // 退场前 94%（p: 1.0 → 0.06）保持实心缩回，仅最后贴合卡片的 6% 平滑融回锁屏卡片。
                 smootherStep((p / 0.06f).coerceIn(0f, 1f))

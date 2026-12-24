@@ -439,6 +439,45 @@ internal class AppleLyricsFlowRenderer(
         lastAppliedLightToneBlend = clamped
     }
 
+    private data class ResolvedArtworkBitmaps(
+        val prevBitmap: Bitmap,
+        val currBitmap: Bitmap,
+    )
+
+    private fun resolveArtworkBitmaps(
+        targetPrev: MediaFlowArtwork,
+        targetCurr: MediaFlowArtwork,
+        cachedPrevArtwork: MediaFlowArtwork?,
+        cachedCurrArtwork: MediaFlowArtwork?,
+        cachedPrevBitmap: Bitmap?,
+        cachedCurrBitmap: Bitmap?,
+    ): ResolvedArtworkBitmaps {
+        fun usable(bitmap: Bitmap?): Bitmap? = bitmap?.takeIf { !it.isRecycled }
+        val nextPrev = when {
+            cachedPrevArtwork === targetPrev && usable(cachedPrevBitmap) != null -> requireNotNull(cachedPrevBitmap)
+            cachedCurrArtwork === targetPrev && usable(cachedCurrBitmap) != null -> requireNotNull(cachedCurrBitmap)
+            else -> targetPrev.createBitmap()
+        }
+        val nextCurr = when {
+            targetCurr === targetPrev -> nextPrev
+            cachedCurrArtwork === targetCurr && usable(cachedCurrBitmap) != null -> requireNotNull(cachedCurrBitmap)
+            cachedPrevArtwork === targetCurr && usable(cachedPrevBitmap) != null -> requireNotNull(cachedPrevBitmap)
+            else -> targetCurr.createBitmap()
+        }
+        if (cachedPrevBitmap != null && cachedPrevBitmap !== nextPrev && cachedPrevBitmap !== nextCurr &&
+            !cachedPrevBitmap.isRecycled
+        ) {
+            cachedPrevBitmap.recycle()
+        }
+        if (cachedCurrBitmap != null && cachedCurrBitmap !== cachedPrevBitmap &&
+            cachedCurrBitmap !== nextPrev && cachedCurrBitmap !== nextCurr &&
+            !cachedCurrBitmap.isRecycled
+        ) {
+            cachedCurrBitmap.recycle()
+        }
+        return ResolvedArtworkBitmaps(prevBitmap = nextPrev, currBitmap = nextCurr)
+    }
+
     private fun renderSyncFrame(
         w: Int,
         h: Int,
@@ -447,24 +486,18 @@ internal class AppleLyricsFlowRenderer(
         tone: MediaFlowTone,
         existing: BlurredBuffer?,
     ): BlurredBuffer {
-        if (syncPrevArtwork != previousArtwork || syncPrevBitmap == null || syncPrevBitmap?.isRecycled == true) {
-            if (syncPrevBitmap !== syncCurrBitmap) syncPrevBitmap?.recycle()
-            syncPrevArtwork = previousArtwork
-            syncPrevBitmap = if (previousArtwork === currentArtwork && syncCurrBitmap != null && syncCurrBitmap?.isRecycled == false) {
-                syncCurrBitmap
-            } else {
-                previousArtwork.createBitmap()
-            }
-        }
-        if (syncCurrArtwork != currentArtwork || syncCurrBitmap == null || syncCurrBitmap?.isRecycled == true) {
-            if (syncCurrBitmap !== syncPrevBitmap) syncCurrBitmap?.recycle()
-            syncCurrArtwork = currentArtwork
-            syncCurrBitmap = if (previousArtwork === currentArtwork && syncPrevBitmap != null && syncPrevBitmap?.isRecycled == false) {
-                syncPrevBitmap
-            } else {
-                currentArtwork.createBitmap()
-            }
-        }
+        val resolved = resolveArtworkBitmaps(
+            targetPrev = previousArtwork,
+            targetCurr = currentArtwork,
+            cachedPrevArtwork = syncPrevArtwork,
+            cachedCurrArtwork = syncCurrArtwork,
+            cachedPrevBitmap = syncPrevBitmap,
+            cachedCurrBitmap = syncCurrBitmap,
+        )
+        syncPrevArtwork = previousArtwork
+        syncCurrArtwork = currentArtwork
+        syncPrevBitmap = resolved.prevBitmap
+        syncCurrBitmap = resolved.currBitmap
         if (syncComposite?.width != w || syncComposite?.height != h) {
             syncComposite?.recycle()
             syncIncoming?.recycle()
@@ -475,10 +508,17 @@ internal class AppleLyricsFlowRenderer(
             syncPixels = IntArray(w * h)
             syncHorizontal = IntArray(w * h)
         }
-        val target = if (existing != null && existing.w == w && existing.h == h && !existing.bitmap.isRecycled) {
-            existing
+        val recycledFromWorker = synchronized(readyLock) {
+            recycledToWorker?.also { recycledToWorker = null }
+        }
+        val target = if (recycledFromWorker != null &&
+            recycledFromWorker.w == w &&
+            recycledFromWorker.h == h &&
+            !recycledFromWorker.bitmap.isRecycled
+        ) {
+            recycledFromWorker
         } else {
-            existing?.bitmap?.recycle()
+            recycledFromWorker?.bitmap?.recycle()
             createBlurredBuffer(w, h)
         }
         renderCompositeAndBlur(
@@ -487,8 +527,8 @@ internal class AppleLyricsFlowRenderer(
             seconds = seconds,
             fraction = fraction,
             tone = tone,
-            prevBitmap = requireNotNull(syncPrevBitmap),
-            currBitmap = requireNotNull(syncCurrBitmap),
+            prevBitmap = resolved.prevBitmap,
+            currBitmap = resolved.currBitmap,
             composite = requireNotNull(syncComposite),
             incoming = requireNotNull(syncIncoming),
             compositeCanvas = syncCompositeCanvas,
@@ -500,6 +540,15 @@ internal class AppleLyricsFlowRenderer(
             blendPaint = syncBlendPaint,
             targetBitmap = target.bitmap,
         )
+        if (existing != null && existing !== target) {
+            synchronized(readyLock) {
+                val displaced = recycledToWorker
+                if (displaced != null && displaced !== existing && displaced !== target) {
+                    displaced.bitmap.recycle()
+                }
+                recycledToWorker = existing
+            }
+        }
         return target
     }
 
@@ -566,28 +615,18 @@ internal class AppleLyricsFlowRenderer(
     private fun processWorkerRequest(request: RenderRequest) {
         val w = request.w
         val h = request.h
-        if (workerPrevArtwork != request.previousArtwork || workerPrevBitmap == null || workerPrevBitmap?.isRecycled == true) {
-            if (workerPrevBitmap !== workerCurrBitmap) workerPrevBitmap?.recycle()
-            workerPrevArtwork = request.previousArtwork
-            workerPrevBitmap = if (request.previousArtwork === request.currentArtwork &&
-                workerCurrBitmap != null && workerCurrBitmap?.isRecycled == false
-            ) {
-                workerCurrBitmap
-            } else {
-                request.previousArtwork.createBitmap()
-            }
-        }
-        if (workerCurrArtwork != request.currentArtwork || workerCurrBitmap == null || workerCurrBitmap?.isRecycled == true) {
-            if (workerCurrBitmap !== workerPrevBitmap) workerCurrBitmap?.recycle()
-            workerCurrArtwork = request.currentArtwork
-            workerCurrBitmap = if (request.previousArtwork === request.currentArtwork &&
-                workerPrevBitmap != null && workerPrevBitmap?.isRecycled == false
-            ) {
-                workerPrevBitmap
-            } else {
-                request.currentArtwork.createBitmap()
-            }
-        }
+        val resolved = resolveArtworkBitmaps(
+            targetPrev = request.previousArtwork,
+            targetCurr = request.currentArtwork,
+            cachedPrevArtwork = workerPrevArtwork,
+            cachedCurrArtwork = workerCurrArtwork,
+            cachedPrevBitmap = workerPrevBitmap,
+            cachedCurrBitmap = workerCurrBitmap,
+        )
+        workerPrevArtwork = request.previousArtwork
+        workerCurrArtwork = request.currentArtwork
+        workerPrevBitmap = resolved.prevBitmap
+        workerCurrBitmap = resolved.currBitmap
         if (workerComposite?.width != w || workerComposite?.height != h) {
             workerComposite?.recycle()
             workerIncoming?.recycle()

@@ -56,8 +56,17 @@ internal object LrcParserUtils {
             val word = LyricsWord(start = startTime, end = endTime, text = text)
             lines.add(LyricsLine(start = startTime, end = endTime, words = listOf(word)))
         }
-        return lines
+        if (lines.isNotEmpty()) return lines
+        return parsePlainTextFallback(lrc)
     }
+
+    fun parsePlainTextFallback(raw: String?): List<LyricsLine> =
+        com.juren233.hyperlyricsenhanced.common.lyric.PlainLyricTextFallback
+            .parseBodyLines(raw)
+            .map { text ->
+                val word = LyricsWord(start = 0L, end = 0L, text = text)
+                LyricsLine(start = 0L, end = 0L, words = listOf(word))
+            }
 
     fun lyricsMerge(
         originalLines: List<LyricsLine>,
@@ -112,13 +121,29 @@ object QrcParser {
 
         val originalLines = (when (qrcData.type) {
             "qrc" -> {
-                if (!qrcData.original.isNullOrEmpty()) parseQrc(qrcData.original) else emptyList()
+                if (!qrcData.original.isNullOrEmpty()) {
+                    parseQrc(qrcData.original).ifEmpty {
+                        if (!com.juren233.hyperlyricsenhanced.common.lyric.PlainLyricTextFallback
+                                .looksLikeStructuredTimed(qrcData.original)
+                        ) {
+                            LrcParserUtils.parsePlainTextFallback(qrcData.original)
+                        } else {
+                            emptyList()
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
             }
             "lrc" -> {
                 if (!qrcData.original.isNullOrEmpty()) LrcParserUtils.parseLrc(qrcData.original) else emptyList()
             }
             else -> {
-                emptyList()
+                if (!qrcData.original.isNullOrEmpty()) {
+                    LrcParserUtils.parsePlainTextFallback(qrcData.original)
+                } else {
+                    emptyList()
+                }
             }
         }).sortedBy { it.start }
 
@@ -228,7 +253,7 @@ object YrcParser {
         if (yrc.isNullOrEmpty() && lrc.isNullOrEmpty()) return null
 
         val originalLines = (if (!yrc.isNullOrEmpty()) {
-            parseYrc(yrc)
+            parseYrc(yrc).ifEmpty { LrcParserUtils.parseLrc(yrc) }
         } else {
             LrcParserUtils.parseLrc(lrc!!)
         }).sortedBy { it.start }

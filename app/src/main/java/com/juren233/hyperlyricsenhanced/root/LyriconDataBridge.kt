@@ -4,6 +4,7 @@ import android.os.SystemClock
 import com.juren233.hyperlyricsenhanced.common.IslandPureMusicPolicy
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
+import com.juren233.hyperlyricsenhanced.common.lyric.PlainLyricTextFallback
 import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song
 import com.juren233.hyperlyricsenhanced.lyric.model.extensions.TimingNavigator
@@ -14,6 +15,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.InterludeTracker
 import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
 import com.juren233.hyperlyricsenhanced.lyric.view.TimedLine
 import com.juren233.hyperlyricsenhanced.lyric.view.TitleSlot
+import com.juren233.hyperlyricsenhanced.lyric.view.UntimedLyricPolicy
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.DisplayDiagnosticLogger
@@ -180,9 +182,17 @@ object LyriconDataBridge : StateResetter {
         val isTextMode: Boolean,
         val version: Int,
         val songVersion: Int = version,
+        val isUntimed: Boolean = false,
     )
 
     private const val INTERLUDE_INDICATOR_TEXT = "•••"
+
+    @Volatile
+    private var isUntimedSong: Boolean = false
+
+    /** 断点 C：多行纯文本回调保留完整正文（>=3 个有效正文行），供 timelineSnapshot 输出完整多行无时间轴歌词。 */
+    @Volatile
+    private var plainTextUntimedLines: List<IRichLyricLine> = emptyList()
 
     @Volatile
     private var timingNavigator: TimingNavigator<TimedLine> = TimingNavigator(emptyArray())
@@ -204,6 +214,8 @@ object LyriconDataBridge : StateResetter {
         HookLogger.d("LyriconDataBridge", "歌曲变更: ${song?.name}")
         LyricsAvailability.reset()
         isTextMode = false
+        isUntimedSong = false
+        plainTextUntimedLines = emptyList()
         currentSong = song
         currentSongName = song?.name
         currentLyric = null
@@ -224,6 +236,7 @@ object LyriconDataBridge : StateResetter {
             prepareSong(song)
         } else {
             pureMusicCandidateTexts = null
+            isUntimedSong = false
             timingNavigator = TimingNavigator(emptyArray())
             preparedTimelineLines = emptyList()
             unmergedTimingNavigator = TimingNavigator(emptyArray())
@@ -279,6 +292,8 @@ object LyriconDataBridge : StateResetter {
         HookLogger.d("LyriconDataBridge", "同曲内容更新: ${song.name}")
         LyricsAvailability.reset()
         isTextMode = false
+        isUntimedSong = false
+        plainTextUntimedLines = emptyList()
         currentSong = song
         currentSongName = song.name
         currentInterludeType = null
@@ -378,7 +393,15 @@ object LyriconDataBridge : StateResetter {
     }
 
     private fun prepareSong(song: Song) {
-        pureMusicCandidateTexts = song.lyrics.orEmpty()
+        val rawLyrics = song.lyrics.orEmpty()
+        val appleNativeUntimed = song.metadata
+            ?.getString(LyricMetadataKeys.APPLE_NATIVE_LYRICS_UNTIMED)
+            ?.toBoolean() == true
+        isUntimedSong = UntimedLyricPolicy.isUntimedLyrics(
+            lines = rawLyrics,
+            appleNativeUntimed = appleNativeUntimed,
+        )
+        pureMusicCandidateTexts = rawLyrics
             .filter { it.metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) != true }
             .map { it.text }
         val mergeOverlappingLyrics =
@@ -429,7 +452,7 @@ object LyriconDataBridge : StateResetter {
      * 无歌词/纯文本模式返回 null，由调用方退回各自的慢档节拍。
      */
     fun nextDisplayChangeMs(position: Long): Long? {
-        if (isTextMode) return null
+        if (isTextMode || isUntimedSong) return null
         if (timingNavigator.size == 0) return null
         val found = timingNavigator.lineAtOrPrevious(position)
         val advanceMs = earlyNextLinePreviewMs ?: 0L
@@ -458,7 +481,7 @@ object LyriconDataBridge : StateResetter {
      * 纯文本模式、间奏指示行、或当前行不在时间轴里时返回 null。
      */
     fun displayLeaveMs(): Long? {
-        if (isTextMode || timingNavigator.size == 0) return null
+        if (isTextMode || isUntimedSong || timingNavigator.size == 0) return null
         val shown = currentLyricLine as? TimedLine ?: return null
         val advanceMs = earlyNextLinePreviewMs
         // 显示行只会在这几个时刻变化（与 nextDisplayChangeMs 同一组候选），逐个按 applyPosition 的规则推演。
@@ -525,7 +548,7 @@ object LyriconDataBridge : StateResetter {
 
     /** 只读预判 [position] 是否会引起当前显示行/间奏切换，用于时间轴驱动避免先切句后被同曲更新打断。 */
     internal fun wouldPositionChangeDisplayLine(position: Long): Boolean {
-        if (isTextMode) return false
+        if (isTextMode || isUntimedSong) return false
         val song = currentSong ?: return false
         val lyrics = song.lyrics
         if (lyrics.isNullOrEmpty()) return false
@@ -578,6 +601,29 @@ object LyriconDataBridge : StateResetter {
         if (lyrics.isNullOrEmpty()) {
             DisplayDiagnosticLogger.log("BRIDGE", "skipped", "no_lyrics")
             return false
+        }
+        if (isUntimedSong) {
+            // 无时间轴歌词稳定锚定首行，不伪造播放进度、不产生间奏，也不因全曲共享 begin 跳到末行。
+            currentUnmergedLyricLine = null
+            val previousLine = currentLyricLine
+            val displayLine = preparedTimelineLines.firstOrNull()
+            currentInterlude = null
+            currentInterludeType = null
+            currentInterludeLine = null
+            currentLyricLine = displayLine
+            currentNextLyricLine = preparedTimelineLines.getOrNull(1)
+            val newText = displayLine?.text ?: ""
+            val changed = !sameLineContent(displayLine, previousLine) || newText != currentLyric
+            currentLyric = newText
+            if (changed) {
+                DisplayDiagnosticLogger.log(
+                    channel = "BRIDGE",
+                    result = if (displayLine == null) "skipped" else "accepted",
+                    reason = if (displayLine == null) "no_line_for_position" else "untimed_first_line",
+                )
+                notifyDisplayChanged()
+            }
+            return changed
         }
 
         val foundLine = timingNavigator.lineAtOrPrevious(position)
@@ -679,18 +725,45 @@ object LyriconDataBridge : StateResetter {
             details = "textLen=${text?.length ?: 0}",
         )
         isTextMode = true
+        isUntimedSong = false
+        plainTextUntimedLines = emptyList()
         currentInterlude = null
         currentInterludeLine = null
         currentInterludeType = null
-        currentLyric = text
-        currentLyricLine = if (!text.isNullOrBlank()) {
-            val lines = text.lines()
-            RichLyricLine(
-                text = lines.first(),
-                translation = lines.getOrNull(1)
-            )
+        val cleanedLines = PlainLyricTextFallback.parseBodyLines(text, filterPureMusic = false)
+        pureMusicCandidateTexts = cleanedLines.takeIf { it.isNotEmpty() }
+        if (text.isNullOrBlank() || cleanedLines.isEmpty()) {
+            plainTextUntimedLines = emptyList()
+            currentLyric = null
+            currentLyricLine = null
+        } else if (cleanedLines.size >= 3) {
+            val pureMusicKeywordSet = com.juren233.hyperlyricsenhanced.common.IslandPureMusicPolicy
+                .DEFAULT_KEYWORDS
+                .map(com.juren233.hyperlyricsenhanced.common.IslandPureMusicPolicy::normalize)
+                .filter(String::isNotEmpty)
+                .toSet()
+            val pureMusicDeclaration = com.juren233.hyperlyricsenhanced.common.IslandPureMusicPolicy
+                .isPureMusic(cleanedLines, pureMusicKeywordSet)
+            if (pureMusicDeclaration) {
+                // 3~5 行纯音乐声明不建多行无时间轴正文，交给 pureMusicKeywordMatch / 无词兜底。
+                plainTextUntimedLines = emptyList()
+                currentLyric = null
+                currentLyricLine = null
+            } else {
+                // 断点 C：>=3 个有效正文行时保留完整多行，不被「正文 + 译文」两行协议截断。
+                plainTextUntimedLines = cleanedLines.map { line ->
+                    RichLyricLine(begin = 0L, end = 0L, text = line)
+                }
+                currentLyric = cleanedLines.first()
+                currentLyricLine = RichLyricLine(text = cleanedLines.first())
+            }
         } else {
-            null
+            plainTextUntimedLines = emptyList()
+            currentLyric = cleanedLines[0]
+            currentLyricLine = RichLyricLine(
+                text = cleanedLines[0],
+                translation = cleanedLines.getOrNull(1),
+            )
         }
         currentUnmergedLyricLine = currentLyricLine
         currentNextLyricLine = null
@@ -780,6 +853,8 @@ object LyriconDataBridge : StateResetter {
         LyricsAvailability.reset()
         currentSong = null
         pureMusicCandidateTexts = null
+        isUntimedSong = false
+        plainTextUntimedLines = emptyList()
         currentSongName = null
         currentLyric = null
         currentLyricLine = null
@@ -1018,6 +1093,16 @@ object LyriconDataBridge : StateResetter {
         val interludeLine = currentInterludeLine
         val plainLyric = currentLyric
 
+        if (textMode && plainTextUntimedLines.size >= 3) {
+            return LyricTimelineSnapshot(
+                lines = java.util.Collections.unmodifiableList(plainTextUntimedLines),
+                currentIndex = 0,
+                isTextMode = true,
+                version = version,
+                songVersion = songVersion,
+                isUntimed = true,
+            )
+        }
         if (textMode || baseLines.isEmpty()) {
             val single = activeLine?.takeUnless {
                 it.metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true
@@ -1039,6 +1124,16 @@ object LyriconDataBridge : StateResetter {
                     songVersion = songVersion,
                 )
             }
+        }
+        if (isUntimedSong) {
+            return LyricTimelineSnapshot(
+                lines = baseLines,
+                currentIndex = 0,
+                isTextMode = false,
+                version = version,
+                songVersion = songVersion,
+                isUntimed = true,
+            )
         }
 
         if (interlude != null && interludeLine != null) {

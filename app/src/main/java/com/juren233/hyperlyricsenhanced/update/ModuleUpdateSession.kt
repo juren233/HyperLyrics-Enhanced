@@ -69,6 +69,10 @@ object ModuleUpdateSession {
     var runner: suspend (Context, ModuleUpdater.Request, (ModuleUpdateProgress) -> Unit) -> ModuleUpdater.Outcome =
         { context, request, onProgress -> ModuleUpdater.run(context, request, onProgress = onProgress) }
 
+    /** 带前后台静默标识的内部执行入口；测试替换 [runner] 时自动沿用。 */
+    @Volatile
+    internal var runnerWithMode: (suspend (Context, ModuleUpdater.Request, Boolean, (ModuleUpdateProgress) -> Unit) -> ModuleUpdater.Outcome)? = null
+
     /**
      * 用户点出来的更新：在后台开始一次并等它结束，进度弹窗默认显示。
      * 已经有一次在跑时不重复开始，把它的弹窗显示出来：同一种更新就一起等它的结果，不同种返回 [ModuleUpdater.Outcome.Busy]。
@@ -125,9 +129,23 @@ object ModuleUpdateSession {
         val outcome = try {
             coroutineScope {
                 val work = async {
-                    runner(context, request) { progress ->
+                    val onProgress: (ModuleUpdateProgress) -> Unit = { progress ->
                         val current = _running.updateAndGet { if (it?.id == runId) it.copy(progress = progress) else it }
                         if (current?.id == runId) notifier?.onProgress(request, progress)
+                    }
+                    val silentBackground = id == 0L
+                    val custom = runnerWithMode
+                    if (custom != null) {
+                        custom(context, request, silentBackground, onProgress)
+                    } else if (runner === DEFAULT_RUNNER) {
+                        ModuleUpdater.run(
+                            context = context,
+                            request = request,
+                            silentBackground = silentBackground,
+                            onProgress = onProgress,
+                        )
+                    } else {
+                        runner(context, request, onProgress)
                     }
                 }
                 activeRun = runId to work
@@ -198,6 +216,10 @@ object ModuleUpdateSession {
         activeRun = null
         _running.value = null
         launcher = { context, id, request -> ModuleUpdateRunWorker.enqueue(context, id, request) }
-        runner = { context, request, onProgress -> ModuleUpdater.run(context, request, onProgress = onProgress) }
+        runner = DEFAULT_RUNNER
+        runnerWithMode = null
     }
+
+    private val DEFAULT_RUNNER: suspend (Context, ModuleUpdater.Request, (ModuleUpdateProgress) -> Unit) -> ModuleUpdater.Outcome =
+        { context, request, onProgress -> ModuleUpdater.run(context, request, onProgress = onProgress) }
 }

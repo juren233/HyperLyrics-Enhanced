@@ -35,8 +35,20 @@ class StandbyPixelShiftTest {
             val next = current.next(random)
             assertNotEquals(current, next)
             assertNotEquals(StandbyPixelShift.ZERO, next)
-            assertTrue(next.x in -3..3 && next.y in -3..3)
+            assertTrue(
+                next.x in -StandbyPixelShift.MAX_OFFSET_DP..StandbyPixelShift.MAX_OFFSET_DP &&
+                    next.y in -StandbyPixelShift.MAX_OFFSET_DP..StandbyPixelShift.MAX_OFFSET_DP,
+            )
             current = next
         }
+    }
+
+    @Test
+    fun dpOffsetsConvertByDisplayDensity() {
+        val shift = StandbyPixelShift(x = 2, y = -1)
+        assertEquals(6.5f, shift.xPx(3.25f), 0.001f)
+        assertEquals(-3.25f, shift.yPx(3.25f), 0.001f)
+        assertEquals(2f, shift.xPx(1f), 0.001f)
+        assertEquals(-1f, shift.yPx(1f), 0.001f)
     }
 }

@@ -3,6 +3,8 @@ package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
 import com.juren233.hyperlyricsenhanced.common.IslandPureMusicPolicy
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.media.MediaSessionMetadataSanitizer
+import kotlin.math.abs
 
 /** 全屏 Standby 当前曲目的无词判定结果。 */
 internal enum class StandbyNoLyricState {
@@ -66,6 +68,7 @@ internal object StandbyNoLyricPolicy {
     const val MINIMAL_LANDSCAPE_MIN_META_WIDTH_DP = 64f
     const val MINIMAL_LANDSCAPE_META_BELOW_GAP_DP = 4f
     const val MINIMAL_LANDSCAPE_CLOCK_MIN_SCALE = 0.72f
+    const val MINIMAL_PORTRAIT_CLOCK_MIN_SCALE = 0.50f
 
     /** 兼容旧引用的间距别名（运行时与预览已统一走方案 B）。 */
     const val HEADER_TO_MINIMAL_GAP_DP = MINIMAL_CLOCK_TO_TRACK_GAP_LANDSCAPE_DP
@@ -380,16 +383,27 @@ internal object StandbyNoLyricPolicy {
      * 判定全屏 Standby 当前曲目的无词状态。
      * 完全独立于旧开关「纯音乐隐藏占位歌词」（全屏模式下该开关已隐藏且不生效）。
      */
+    /** 全屏 Standby 无正文时防止切歌加载期误闪入极简/误退出的安全等待门限（ms）。 */
+    const val NO_LYRIC_SAFE_WAIT_MS = 3_000L
+
     fun evaluateNoLyricState(
         isTextMode: Boolean,
         hasActualLyrics: Boolean,
         pureMusicKeywordMatch: Boolean,
         finalUnavailable: Boolean,
+        untimedMarkerWithoutBody: Boolean = false,
+        hasPendingThirdPartyProbe: Boolean = false,
+        noLyricWaitMs: Long = 0L,
+        safeWaitMs: Long = NO_LYRIC_SAFE_WAIT_MS,
     ): StandbyNoLyricState = when {
         isTextMode -> StandbyNoLyricState.HAS_LYRICS
         pureMusicKeywordMatch -> StandbyNoLyricState.CONFIRMED_NO_LYRICS
         hasActualLyrics -> StandbyNoLyricState.HAS_LYRICS
         finalUnavailable -> StandbyNoLyricState.CONFIRMED_NO_LYRICS
+        untimedMarkerWithoutBody && !hasPendingThirdPartyProbe ->
+            StandbyNoLyricState.CONFIRMED_NO_LYRICS
+        !hasPendingThirdPartyProbe && noLyricWaitMs >= safeWaitMs ->
+            StandbyNoLyricState.CONFIRMED_NO_LYRICS
         else -> StandbyNoLyricState.LOADING_OR_PENDING
     }
 
@@ -414,24 +428,66 @@ internal object StandbyNoLyricPolicy {
         return "$cleanPkg|$cleanTitle|$cleanArtist"
     }
 
+    private const val POLLUTED_DURATION_TOLERANCE_MS = 5_000L
+
     /**
      * 判断当前歌词桥接的曲目信息是否与媒体元数据属于同一首歌。
+     * - 两侧 `mediaId` 非空且相等时直接放行（不等时不直接拒绝，避免跨命名空间 ID 误杀）；
      * - 媒体标题缺失时不拦截（避免播放器短暂空元数据误杀有效歌词）；
-     * - 歌词标题为空或与媒体标题/歌手不一致时返回 `false`，避免把旧有词歌的预告/位置带入新曲。
+     * - 复用 [MediaSessionMetadataSanitizer] 兼容车载/蓝牙歌词污染（`combinedExplains` 组合歌手串、
+     *   已确认污染 + 干净歌手 + 时长容差 5s）与通知 `"歌手 - 专辑"` 副标题；
+     * - 切歌旧歌词与同名不同歌手仍严格返回 `false`。
      */
     fun doesLyricMatchMediaTrack(
         mediaTitle: String?,
         mediaArtist: String?,
         lyricTitle: String?,
         lyricArtist: String?,
+        mediaId: String? = null,
+        lyricSongId: String? = null,
+        mediaAlbum: String? = null,
+        sessionPolluted: Boolean = false,
+        mediaDurationMs: Long = -1L,
+        lyricDurationMs: Long = -1L,
     ): Boolean {
-        val mTitle = mediaTitle?.trim()?.lowercase().orEmpty()
+        val mId = mediaId?.trim().orEmpty()
+        val lId = lyricSongId?.trim().orEmpty()
+        if (mId.isNotEmpty() && lId.isNotEmpty() && mId == lId) return true
+
+        val mTitle = mediaTitle?.trim().orEmpty()
         if (mTitle.isEmpty()) return true
-        val lTitle = lyricTitle?.trim()?.lowercase().orEmpty()
-        if (lTitle.isEmpty() || mTitle != lTitle) return false
+        val lTitle = lyricTitle?.trim().orEmpty()
+        if (lTitle.isEmpty()) return false
+
+        if (MediaSessionMetadataSanitizer.combinedExplains(mediaArtist, lTitle, lyricArtist)) {
+            return true
+        }
+
+        if (sessionPolluted) {
+            val mArtistNorm = MediaSessionMetadataSanitizer.normalizeForMatch(mediaArtist)
+            val lArtistNorm = MediaSessionMetadataSanitizer.normalizeForMatch(lyricArtist)
+            if (mArtistNorm.isNotEmpty() &&
+                mArtistNorm == lArtistNorm &&
+                mediaDurationMs > 0L &&
+                lyricDurationMs > 0L &&
+                abs(mediaDurationMs - lyricDurationMs) <= POLLUTED_DURATION_TOLERANCE_MS
+            ) {
+                return true
+            }
+        }
+
+        if (mTitle.lowercase() != lTitle.lowercase()) return false
+
         val mArtist = mediaArtist?.trim()?.lowercase().orEmpty()
         val lArtist = lyricArtist?.trim()?.lowercase().orEmpty()
-        if (mArtist.isNotEmpty() && lArtist.isNotEmpty() && mArtist != lArtist) return false
+        if (mArtist.isNotEmpty() && lArtist.isNotEmpty() && mArtist != lArtist) {
+            if (!mediaAlbum.isNullOrBlank() &&
+                MediaSessionMetadataSanitizer.combinedExplains(mediaArtist, mediaAlbum, lyricArtist)
+            ) {
+                return true
+            }
+            return false
+        }
         return true
     }
 

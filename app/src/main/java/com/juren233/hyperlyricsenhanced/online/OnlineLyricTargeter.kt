@@ -506,8 +506,13 @@ object OnlineLyricTargeter {
                 evaluation.statuses.forEach { status -> sourceStatuses.mergeStatus(status) }
             }
             if (attempt.lines != null) {
-                if (selectedSuccess == null) selectedSuccess = attempt
-                if (!collectSourceStatuses) {
+                val timed = hasTimedOnlineLyrics(attempt.lines, attempt.wordLines)
+                if (selectedSuccess == null) {
+                    selectedSuccess = attempt
+                } else if (!hasTimedOnlineLyrics(selectedSuccess.lines, selectedSuccess.wordLines) && timed) {
+                    selectedSuccess = attempt
+                }
+                if (!collectSourceStatuses && timed) {
                     return SearchOutcome(
                         lines = attempt.lines,
                         wordLines = attempt.wordLines,
@@ -598,6 +603,7 @@ object OnlineLyricTargeter {
         val selection = SearchSourceRaceSelection<Pair<Source, SourceAttempt>>(
             wordTimed = { (_, attempt) -> isWordTimedOnlineLyrics(attempt.wordLines) },
             score = { (_, attempt) -> attempt.score },
+            timed = { (_, attempt) -> hasTimedOnlineLyrics(attempt.lines, attempt.wordLines) },
         )
         var bestScore = -1
         var bestNearMiss: NearMiss? = null

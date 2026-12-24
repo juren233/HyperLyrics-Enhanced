@@ -9,6 +9,7 @@ package com.juren233.hyperlyricsenhanced.root
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song
+import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
 import com.juren233.hyperlyricsenhanced.lyric.view.InterludeTracker
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import org.junit.After
@@ -1121,6 +1122,183 @@ class LyriconDataBridgeTest {
         LyriconDataBridge.updateLyricPackage(
             OfficialProviderCatalog.APPLE_MUSIC_PACKAGE_NAME
         )
+    }
+
+    @Test
+    fun `untimed multi line lyrics anchor first line without interlude and expose untimed snapshot`() {
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "untimed-multi",
+                name = "Untimed",
+                artist = "Artist",
+                lyrics = listOf(
+                    RichLyricLine(begin = 0L, end = 0L, text = "Line 1"),
+                    RichLyricLine(begin = 0L, end = 0L, text = "Line 2"),
+                    RichLyricLine(begin = 0L, end = 0L, text = "Line 3"),
+                ),
+            )
+        )
+        val before = LyriconDataBridge.timelineSnapshot()
+        assertTrue(before.isUntimed)
+        assertEquals(0, before.currentIndex)
+        assertEquals(listOf("Line 1", "Line 2", "Line 3"), before.lines.map { it.text })
+
+        assertTrue(LyriconDataBridge.updatePosition(120_000L))
+        assertEquals("Line 1", LyriconDataBridge.currentLyric)
+        assertEquals("Line 2", LyriconDataBridge.currentNextLyricLine?.text)
+        assertEquals(null, LyriconDataBridge.currentInterludeType)
+        assertEquals(null, LyriconDataBridge.nextDisplayChangeMs(120_000L))
+        assertEquals(null, LyriconDataBridge.displayLeaveMs())
+        assertFalse(LyriconDataBridge.updatePosition(500L))
+        assertEquals("Line 1", LyriconDataBridge.currentLyric)
+        val after = LyriconDataBridge.timelineSnapshot()
+        assertTrue(after.isUntimed)
+        assertEquals(0, after.currentIndex)
+        assertEquals(3, after.lines.size)
+    }
+
+    @Test
+    fun `untimed detection covers shared begin forms and rejects mixed word timed and streaming lyrics`() {
+        // Spotify UNSYNCED：全部 begin=0,end=duration。
+        LyriconDataBridge.updateSong(
+            Song(
+                lyrics = listOf(
+                    RichLyricLine(begin = 0L, end = 180_000L, text = "A"),
+                    RichLyricLine(begin = 0L, end = 180_000L, text = "B"),
+                )
+            )
+        )
+        assertTrue(LyriconDataBridge.timelineSnapshot().isUntimed)
+
+        // 全 [99:59.00] 无 end 的 LRC。
+        LyriconDataBridge.updateSong(
+            Song(
+                lyrics = listOf(
+                    RichLyricLine(begin = 3_599_000L, end = 3_599_000L, text = "A"),
+                    RichLyricLine(begin = 3_599_000L, end = 3_599_000L, text = "B"),
+                )
+            )
+        )
+        assertTrue(LyriconDataBridge.timelineSnapshot().isUntimed)
+
+        // 混合时间轴（只有 begin 递增、end=0 的标准逐行 LRC）不是无时间轴。
+        LyriconDataBridge.updateSong(
+            Song(
+                lyrics = listOf(
+                    RichLyricLine(begin = 0L, end = 0L, text = "A"),
+                    RichLyricLine(begin = 1_000L, end = 0L, text = "B"),
+                )
+            )
+        )
+        assertFalse(LyriconDataBridge.timelineSnapshot().isUntimed)
+        LyriconDataBridge.updatePosition(1_500L)
+        assertEquals("B", LyriconDataBridge.currentLyric)
+
+        // 任一真实行带有效逐字时间则不是无时间轴。
+        LyriconDataBridge.updateSong(
+            Song(
+                lyrics = listOf(
+                    RichLyricLine(
+                        begin = 0L,
+                        end = 0L,
+                        text = "A",
+                        words = listOf(
+                            com.juren233.hyperlyricsenhanced.lyric.model.LyricWord(
+                                begin = 0L,
+                                end = 500L,
+                                text = "A",
+                            )
+                        ),
+                    ),
+                    RichLyricLine(begin = 0L, end = 0L, text = "B"),
+                )
+            )
+        )
+        assertFalse(LyriconDataBridge.timelineSnapshot().isUntimed)
+
+        // 实时逐句流式回调（单行 end == Long.MAX_VALUE）不是静态无时间轴正文。
+        LyriconDataBridge.updateSong(
+            Song(lyrics = listOf(RichLyricLine(begin = 0L, end = Long.MAX_VALUE, text = "Live")))
+        )
+        assertFalse(LyriconDataBridge.timelineSnapshot().isUntimed)
+
+        // 单行非流式明确无时间轴，以及带 Apple 原生无时间轴标记的单行。
+        LyriconDataBridge.updateSong(
+            Song(lyrics = listOf(RichLyricLine(begin = 0L, end = 0L, text = "Solo")))
+        )
+        assertTrue(LyriconDataBridge.timelineSnapshot().isUntimed)
+        LyriconDataBridge.updateSong(
+            Song(
+                metadata = lyricMetadataOf(LyricMetadataKeys.APPLE_NATIVE_LYRICS_UNTIMED to "true"),
+                lyrics = listOf(RichLyricLine(begin = 500L, end = 500L, text = "Solo")),
+            )
+        )
+        assertTrue(LyriconDataBridge.timelineSnapshot().isUntimed)
+        LyriconDataBridge.updateSong(
+            Song(lyrics = listOf(RichLyricLine(begin = 500L, end = 500L, text = "Solo")))
+        )
+        assertFalse(LyriconDataBridge.timelineSnapshot().isUntimed)
+    }
+
+    @Test
+    fun `untimed apple overlapping rows skip overlap grouping`() {
+        useAppleMusic()
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "untimed-overlap",
+                lyrics = listOf(
+                    RichLyricLine(begin = 0L, end = 1_000L, text = "First"),
+                    RichLyricLine(begin = 0L, end = 1_000L, text = "Second"),
+                ),
+            )
+        )
+        val snapshot = LyriconDataBridge.timelineSnapshot()
+        assertTrue(snapshot.isUntimed)
+        assertEquals(listOf("First", "Second"), snapshot.lines.map { it.text })
+        assertEquals(null, snapshot.lines.first().secondary)
+    }
+
+    @Test
+    fun `plain text keeps full untimed body for three or more lines and preserves two line translation protocol`() {
+        LyriconDataBridge.updateLyric(
+            "[ti:Song]\n[ar:Artist]\n<html>error</html>\n{\"code\":500}\n暂无歌词\n第一句\n第二句\n第三句"
+        )
+        val snapshot = LyriconDataBridge.timelineSnapshot()
+        assertTrue(snapshot.isUntimed)
+        assertTrue(snapshot.isTextMode)
+        assertEquals(0, snapshot.currentIndex)
+        assertEquals(listOf("第一句", "第二句", "第三句"), snapshot.lines.map { it.text })
+        assertEquals("第一句", LyriconDataBridge.currentLyric)
+
+        LyriconDataBridge.updateLyric("[ti:Song]\n[ar:Artist]\n正文\n译文")
+        val twoLines = LyriconDataBridge.timelineSnapshot()
+        assertTrue(twoLines.isTextMode)
+        assertFalse(twoLines.isUntimed)
+        assertEquals(1, twoLines.lines.size)
+        assertEquals("正文", twoLines.lines[0].text)
+        assertEquals("译文", LyriconDataBridge.currentLyricLine?.translation)
+    }
+
+    @Test
+    fun `empty or fully filtered plain text never leaks raw error lines and pure music declaration stays out of untimed body`() {
+        LyriconDataBridge.updateLyric(null)
+        assertEquals(null, LyriconDataBridge.currentLyric)
+        assertEquals(null, LyriconDataBridge.currentLyricLine)
+        assertTrue(LyriconDataBridge.timelineSnapshot().lines.isEmpty())
+
+        LyriconDataBridge.updateLyric("<html><body>502 Bad Gateway</body></html>")
+        assertEquals(null, LyriconDataBridge.currentLyric)
+        assertEquals(null, LyriconDataBridge.currentLyricLine)
+        assertTrue(LyriconDataBridge.timelineSnapshot().lines.isEmpty())
+
+        LyriconDataBridge.updateLyric("[ti:Song]\n[ar:Artist]\n暂无歌词")
+        assertEquals(null, LyriconDataBridge.currentLyric)
+        assertTrue(LyriconDataBridge.timelineSnapshot().lines.isEmpty())
+
+        LyriconDataBridge.updateLyric("纯音乐，请欣赏\n作词：无\n作曲：无")
+        assertEquals(null, LyriconDataBridge.currentLyric)
+        assertTrue(LyriconDataBridge.timelineSnapshot().lines.isEmpty())
+        assertEquals(listOf("纯音乐，请欣赏", "作词：无", "作曲：无"), LyriconDataBridge.pureMusicCandidateTextsSnapshot())
     }
 
 }

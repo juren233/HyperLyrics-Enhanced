@@ -693,4 +693,55 @@ class StandbyNotificationPolicyTest {
         val pinnedTop = (shortLayout.stageOneIconCenterY - shortLayout.stageOneIconSide / 2f) + pinnedShift
         assertEquals(52f, pinnedTop, 0.01f)
     }
+
+    @Test
+    fun `evaluateEarlyExitFrame transitions seamlessly from stage one and stage two without jump`() {
+        val layout = StandbyNotificationPolicy.resolveLayout(
+            canvasWidth = 2670f,
+            canvasHeight = 1200f,
+            cutoutLeft = 100f,
+            cutoutRight = 0f,
+            density = 3f,
+            hasSubtitle = true,
+        )
+        val timeline = StandbyNotificationPolicy.buildTimeline(supportsStageTwo = true)
+        val stageOneFrame = StandbyNotificationPolicy.evaluateFrame(
+            elapsedMs = timeline.enterDurationMs + 200f,
+            timeline = timeline,
+            layout = layout,
+            density = 3f,
+        )
+        val stageTwoFrame = StandbyNotificationPolicy.evaluateFrame(
+            elapsedMs = timeline.stageTwoHoldStartMs + 200f,
+            timeline = timeline,
+            layout = layout,
+            density = 3f,
+        )
+
+        for ((label, from) in listOf("stage1" to stageOneFrame, "stage2" to stageTwoFrame)) {
+            val start = StandbyNotificationPolicy.evaluateEarlyExitFrame(from, exitProgress = 0f, density = 3f)
+            assertEquals("$label phase", StandbyNotificationPhase.EXITING, start.phase)
+            assertTrue("$label active", start.active)
+            assertEquals("$label zero-jump blur", from.blurFraction, start.blurFraction, 0.0001f)
+            assertEquals("$label zero-jump blurDp", from.blurRadiusDp, start.blurRadiusDp, 0.0001f)
+            assertEquals("$label zero-jump scrim", from.scrimAlpha, start.scrimAlpha, 0.0001f)
+            assertEquals("$label zero-jump underlay", from.underlayScale, start.underlayScale, 0.0001f)
+            assertEquals("$label zero-jump iconAlpha", from.iconAlpha, start.iconAlpha, 0.0001f)
+            assertEquals("$label zero-jump iconY", from.iconCenterY, start.iconCenterY, 0.0001f)
+            assertEquals("$label zero-jump iconScale", from.iconScale, start.iconScale, 0.0001f)
+
+            val mid = StandbyNotificationPolicy.evaluateEarlyExitFrame(from, exitProgress = 0.5f, density = 3f)
+            assertTrue("$label mid fading", mid.iconAlpha < from.iconAlpha && mid.iconAlpha > 0f)
+            assertTrue("$label mid blur receding", mid.blurFraction < from.blurFraction)
+
+            val end = StandbyNotificationPolicy.evaluateEarlyExitFrame(from, exitProgress = 1f, density = 3f)
+            assertEquals("$label end blur", 0f, end.blurFraction, 0.0001f)
+            assertEquals("$label end blurDp", 0f, end.blurRadiusDp, 0.0001f)
+            assertEquals("$label end scrim", 0f, end.scrimAlpha, 0.0001f)
+            assertEquals("$label end underlay", 1f, end.underlayScale, 0.0001f)
+            assertEquals("$label end iconAlpha", 0f, end.iconAlpha, 0.0001f)
+            assertEquals("$label end s1Alpha", 0f, end.stageOneTextAlpha, 0.0001f)
+            assertEquals("$label end s2Alpha", 0f, end.stageTwoContentAlpha, 0.0001f)
+        }
+    }
 }

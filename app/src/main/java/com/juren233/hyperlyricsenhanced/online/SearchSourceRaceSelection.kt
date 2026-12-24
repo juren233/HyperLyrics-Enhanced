@@ -14,6 +14,8 @@ package com.juren233.hyperlyricsenhanced.online
 internal class SearchSourceRaceSelection<T>(
     private val wordTimed: (T) -> Boolean,
     private val score: (T) -> Int,
+    /** 是否带可用时间轴；无时间轴纯文本回退只在没有有时间轴候选时采用。 */
+    private val timed: (T) -> Boolean = { false },
 ) {
     var selected: T? = null
         private set
@@ -24,6 +26,7 @@ internal class SearchSourceRaceSelection<T>(
         val replaces = when {
             current == null -> true
             wordTimed(candidate) != wordTimed(current) -> wordTimed(candidate)
+            timed(candidate) != timed(current) -> timed(candidate)
             else -> score(candidate) > score(current)
         }
         if (replaces) selected = candidate

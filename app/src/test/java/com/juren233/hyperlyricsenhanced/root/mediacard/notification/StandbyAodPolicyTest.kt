@@ -821,6 +821,28 @@ class StandbyAodPolicyTest {
         assertEquals("退场 p=0.03 进入末段 6% 平滑融隐", 0.5f, fadeMidExit.morphSurfaceAlpha, 0.0001f)
         assertEquals(0f, endExit.morphSurfaceAlpha, 0.0001f)
         assertTrue("退场 p=0.5 歌词已提前几乎淡出", midExit.panelAlpha < 0.01f)
+
+        // 有锚点入场与退场对称：p=0 为 ENTER_ROOT_START_ALPHA，p=0.06 即达 1.0f 防止半透双卡片重影。
+        val enterStart = StandbyAodPolicy.evaluateMorphState(
+            progress = 0f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        val enterAt06 = StandbyAodPolicy.evaluateMorphState(
+            progress = 0.06f,
+            entering = true,
+            containerWidth = w,
+            containerHeight = h,
+            density = 3f,
+            anchor = anchor,
+            coverRectInCanvas = coverRectInCanvas,
+        )
+        assertEquals(StandbyAodPolicy.ENTER_ROOT_START_ALPHA, enterStart.morphSurfaceAlpha, 0.0001f)
+        assertEquals(1f, enterAt06.morphSurfaceAlpha, 0.0001f)
     }
 
     @Test
@@ -1606,19 +1628,19 @@ class StandbyAodPolicyTest {
             cutoutRight = 0f,
             density = 3.25f,
             fullHeightCover = true,
-            coverAspectRatio = 1f,
+            coverAspectRatio = 0.75f,
         )
         val coreLeft = metrics.coverCoreLeftOffset
         val coreRight = coreLeft + metrics.coverCoreWidth
         val totalW = metrics.coverWidth
         val height = metrics.coverSide
 
-        // 1. 静态圆角布局与全屏位置尺寸、渐变起止区间保持不变
-        assertEquals(0.80f, StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION, 0.0001f)
-        assertEquals(0.84f, StandbyAodPolicy.FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION, 0.0001f)
-        assertEquals(0.08f, StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION, 0.0001f)
+        // 1. 静态圆角布局与全屏位置尺寸保持不变，渐进模糊适度内延
+        assertEquals(0.72f, StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.77f, StandbyAodPolicy.FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.38f, StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION, 0.0001f)
 
-        // 2. 采样对比：真实画面内保留基准 sigma，镜像区域向外 C² 递增加强至 1.08x
+        // 2. 采样对比：真实画面内保留基准 sigma，外扩区域向外按 easeOutQuad 递增加强至 1.38x
         val leftBoundary = StandbyAodPolicy.evaluateProgressiveBlurSample(
             xPx = coreLeft,
             totalWidthPx = totalW,
@@ -1647,7 +1669,7 @@ class StandbyAodPolicyTest {
             coreLeftPx = coreLeft,
         )
         assertTrue(leftOuterMirror.sigmaLeftPx > leftMidMirror.sigmaLeftPx && leftMidMirror.sigmaLeftPx > leftBoundary.sigmaLeftPx)
-        assertEquals(height * 0.030f * 1.08f, leftOuterMirror.sigmaLeftPx, 0.01f)
+        assertEquals(height * 0.030f * 1.38f, leftOuterMirror.sigmaLeftPx, 0.01f)
 
         val coreCenter = StandbyAodPolicy.evaluateProgressiveBlurSample(
             xPx = coreLeft + metrics.coverCoreWidth * 0.5f,
@@ -1689,7 +1711,15 @@ class StandbyAodPolicyTest {
             coreLeftPx = coreLeft,
         )
         assertTrue(rightOuterMirror.sigmaRightPx > rightMidMirror.sigmaRightPx && rightMidMirror.sigmaRightPx > rightBoundary.sigmaRightPx)
-        assertEquals(height * 0.042f * 1.08f, rightOuterMirror.sigmaRightPx, 0.01f)
+        assertEquals(height * 0.042f * 1.38f, rightOuterMirror.sigmaRightPx, 0.01f)
+        // 3. 渐近浅色带延展与早起势曲线验证：越界再远也不会深层反折进封面产生倒影
+        assertEquals(0f, StandbyAodPolicy.computeAsymptoticMirrorReach(0f), 0.0001f)
+        val reachSmall = StandbyAodPolicy.computeAsymptoticMirrorReach(20f)
+        val reachHuge = StandbyAodPolicy.computeAsymptoticMirrorReach(500f)
+        assertTrue(reachSmall > 0f && reachSmall < reachHuge)
+        assertTrue("expected saturated shallow reach < 4.5px, got $reachHuge", reachHuge < 4.5f)
+        assertTrue(StandbyAodPolicy.mirrorEdgeBoostEase(0.25f) > StandbyAodPolicy.smootherStep(0.25f))
+        assertEquals(0.4375f, StandbyAodPolicy.mirrorEdgeBoostEase(0.25f), 0.0001f)
     }
 
     @Test
@@ -1893,7 +1923,7 @@ class StandbyAodPolicyTest {
             0.01f,
         )
         assertEquals(dynamicFullBleed.rightPanelLeft, 1200f - dynamicFullBleed.rightPanelRight, 0.01f)
-        // 704x1568 预览参考画幅：歌名起点应落在 y=810..825 的渐进模糊区内。
+        // 704x1568 预览参考画幅（3:4 动态封面）：歌名起点与渐进模糊起点单一来源保持一致（0.62..1.0 的 35% 推进比例）。
         val preview704 = StandbyAodPolicy.resolveLayoutMetrics(
             canvasWidth = 704f,
             canvasHeight = 1568f,
@@ -1905,15 +1935,93 @@ class StandbyAodPolicyTest {
             cutoutTop = 0f,
             cutoutBottom = 0f,
         )
-        assertTrue(
-            "704x1568 预览歌名 top 应落在 810..825: actual=${preview704.rightPanelTop}",
-            preview704.rightPanelTop in 810f..825f,
+        assertEquals(
+            preview704.coverSide * StandbyAodPolicy.PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION,
+            preview704.rightPanelTop,
+            0.01f,
         )
+        assertTrue(
+            "704x1568 3:4 预览歌名 top 应落在 700..715: actual=${preview704.rightPanelTop}",
+            preview704.rightPanelTop in 700f..715f,
+        )
+        val preview704BlurStart = preview704.coverCoreHeight * StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION
+        assertTrue(preview704.rightPanelTop > preview704BlurStart && preview704.rightPanelTop < preview704.coverSide)
         assertEquals(
             1568f - StandbyAodPolicy.RIGHT_BOTTOM_PADDING_DP * (704f / 393f),
             preview704.rightPanelBottom,
             0.01f,
         )
+
+        // 1:1 静态封面走竖屏动态封面样式：真实核心区 1.0W，底部 0.36W 柔和云雾外扩（coverCoreHeight < coverSide），
+        // 0.78W 起糊、0.85W 起溶、歌名/时间稳落 0.983W 渐进模糊延展带，且 fade <= 0.35 时轮廓严格收束至 1.0W 核心边界。
+        val portraitStaticFullStyle = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1080f,
+            canvasHeight = 2400f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 1f,
+            cutoutTop = 120f,
+            cutoutBottom = 0f,
+        )
+        assertTrue(portraitStaticFullStyle.isStaticFullHeightCover)
+        assertFalse(dynamicFullBleed.isStaticFullHeightCover)
+        assertEquals(1080f, portraitStaticFullStyle.coverCoreHeight, 0.01f)
+        assertEquals(1080f * StandbyAodPolicy.PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER, portraitStaticFullStyle.coverSide, 0.01f)
+        assertEquals(1.36f, StandbyAodPolicy.PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER, 0.0001f)
+        assertTrue(portraitStaticFullStyle.coverCoreHeight < portraitStaticFullStyle.coverSide)
+        assertEquals(
+            portraitStaticFullStyle.coverSide - portraitStaticFullStyle.coverCoreHeight,
+            portraitStaticFullStyle.bottomBlurHeight,
+            0.01f,
+        )
+        val staticBlurStart = portraitStaticFullStyle.coverCoreHeight * StandbyAodPolicy.PORTRAIT_STATIC_BOTTOM_BLUR_START_CORE_FRACTION
+        assertEquals(
+            StandbyAodPolicy.lerp(
+                staticBlurStart,
+                portraitStaticFullStyle.coverSide,
+                StandbyAodPolicy.PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS,
+            ),
+            portraitStaticFullStyle.rightPanelTop,
+            0.01f,
+        )
+        assertEquals(1080f * 0.983f, portraitStaticFullStyle.rightPanelTop, 0.5f)
+        assertTrue(portraitStaticFullStyle.rightPanelTop > staticBlurStart && portraitStaticFullStyle.rightPanelTop < portraitStaticFullStyle.coverSide)
+        val staticAtBottomEdge = StandbyAodPolicy.evaluateVerticalBottomProgressiveBlurSample(
+            yPx = 1200f,
+            widthPx = 1200f,
+            totalHeightPx = 1200f * StandbyAodPolicy.PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER,
+            coreHeightPx = 1200f,
+            fadeFraction = 1f,
+        )
+        assertTrue("1:1 静态底缘 1.00W 仍应保留 >80% 不透明度向外延伸: ${staticAtBottomEdge.alpha}", staticAtBottomEdge.alpha > 0.80f)
+        assertTrue("1:1 静态底缘 1.00W 处糊度应 >20px 实现无缝融边: ${staticAtBottomEdge.totalSigmaPx}", staticAtBottomEdge.totalSigmaPx > 20f)
+        for (fade in listOf(0f, 0.2f, 0.35f)) {
+            val bounds = StandbyAodPolicy.resolveDynamicCoverMorphOutlineBounds(
+                totalWidthPx = portraitStaticFullStyle.coverWidth,
+                totalHeightPx = portraitStaticFullStyle.coverSide,
+                coreLeftPx = 0f,
+                coreWidthPx = portraitStaticFullStyle.coverCoreWidth,
+                fullHeightFraction = 1f,
+                fadeFraction = fade,
+                coreExpandFraction = 1f,
+                coreHeightPx = portraitStaticFullStyle.coverCoreHeight,
+            )!!
+            assertEquals("fade=$fade top", 0f, bounds.top, 0.01f)
+            assertEquals("fade=$fade height cropped to core", portraitStaticFullStyle.coverCoreHeight, bounds.height, 0.01f)
+        }
+        val steadyStaticBounds = StandbyAodPolicy.resolveDynamicCoverMorphOutlineBounds(
+            totalWidthPx = portraitStaticFullStyle.coverWidth,
+            totalHeightPx = portraitStaticFullStyle.coverSide,
+            coreLeftPx = 0f,
+            coreWidthPx = portraitStaticFullStyle.coverCoreWidth,
+            fullHeightFraction = 1f,
+            fadeFraction = 1f,
+            coreExpandFraction = 1f,
+            coreHeightPx = portraitStaticFullStyle.coverCoreHeight,
+        )!!
+        assertEquals(portraitStaticFullStyle.coverSide, steadyStaticBounds.height, 0.01f)
 
         // 中间过渡 t=0.5f 必须单调平滑插值 coverTop/coverLeft/宽高 与文字起始 Y。
         val midTransition = StandbyAodPolicy.resolveLayoutMetrics(
@@ -1967,8 +2075,22 @@ class StandbyAodPolicyTest {
         assertEquals(0f, shortScreen.coverLeft, 0.001f)
         assertEquals(0f, shortScreen.coverTop, 0.001f)
         assertEquals(400f, shortScreen.coverWidth, 0.001f)
-        assertTrue(shortScreen.coverSide < 400f * 4f / 3f)
+        assertEquals(400f, shortScreen.coverCoreHeight, 0.001f)
+        assertTrue(shortScreen.coverSide <= 560f)
         assertTrue(shortScreen.rightPanelHeight >= StandbyAodPolicy.PORTRAIT_MIN_LYRICS_PANEL_HEIGHT_DP - 1f)
+        val shortScreenTall = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 400f,
+            canvasHeight = 560f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 1f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 36f,
+            cutoutBottom = 0f,
+        )
+        assertTrue(shortScreenTall.coverSide < 400f * 4f / 3f)
+        assertTrue(shortScreenTall.rightPanelHeight >= StandbyAodPolicy.PORTRAIT_MIN_LYRICS_PANEL_HEIGHT_DP - 1f)
 
         // 竖屏容器 -> 竖屏动态画布 morph 保持 0° 且稳态不留卡片圆角。
         val portGeometry = StandbyAodPolicy.resolveCanvasGeometry(
@@ -2160,6 +2282,76 @@ class StandbyAodPolicyTest {
             StandbyAodPolicy.ENTER_COVER_FALLBACK_ROTATION_DEG,
             landscapeMissingCover.coverTransform.rotationDegrees,
             0.0001f,
+        )
+    }
+
+    @Test
+    fun `extended blur fractions and delayed bleed expansion prevent unblurred bleed exposure`() {
+        assertEquals(0.72f, StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.77f, StandbyAodPolicy.FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.62f, StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.67f, StandbyAodPolicy.PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.20f, StandbyAodPolicy.FULL_HEIGHT_LEFT_BLUR_MIN_CORE_FRACTION, 0.0001f)
+        assertEquals(0.28f, StandbyAodPolicy.FULL_HEIGHT_LEFT_BLUR_MAX_CORE_FRACTION, 0.0001f)
+
+        // fade <= 0.35 时外扩比例严格为 0，轮廓收束在核心封面内不露外扩区。
+        for (fade in listOf(0f, 0.15f, 0.35f)) {
+            assertEquals("fade=$fade", 0f, StandbyAodPolicy.resolveBleedExpandFraction(fade), 0.0001f)
+            val bounds = StandbyAodPolicy.resolveDynamicCoverMorphOutlineBounds(
+                totalWidthPx = 1584f,
+                totalHeightPx = 1200f,
+                coreLeftPx = 140f,
+                coreWidthPx = 1032f,
+                fullHeightFraction = 1f,
+                fadeFraction = fade,
+                coreExpandFraction = 1f,
+                coreHeightPx = 1200f,
+            )!!
+            assertEquals("fade=$fade left", 140f, bounds.left, 0.01f)
+            assertEquals("fade=$fade top", 0f, bounds.top, 0.01f)
+            assertEquals("fade=$fade width", 1032f, bounds.width, 0.01f)
+            assertEquals("fade=$fade height", 1200f, bounds.height, 0.01f)
+        }
+
+        // fade > 0.35 后外扩平滑释出，且外扩区像素立刻获得 >= 0.65 的糊度因子避免生硬拉丝线。
+        val midFade = 0.55f
+        val midExpand = StandbyAodPolicy.resolveBleedExpandFraction(midFade)
+        assertTrue(midExpand > 0f && midExpand < 1f)
+        val midBounds = StandbyAodPolicy.resolveDynamicCoverMorphOutlineBounds(
+            totalWidthPx = 1584f,
+            totalHeightPx = 1200f,
+            coreLeftPx = 140f,
+            coreWidthPx = 1032f,
+            fullHeightFraction = 1f,
+            fadeFraction = midFade,
+            coreExpandFraction = 1f,
+            coreHeightPx = 1200f,
+        )!!
+        assertTrue(midBounds.left < 140f && midBounds.left > 0f)
+        assertTrue(midBounds.left + midBounds.width > 1172f && midBounds.left + midBounds.width < 1584f)
+        assertEquals(1f, StandbyAodPolicy.resolveBleedExpandFraction(1f), 0.0001f)
+
+        val coreSample = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = 1172f,
+            totalWidthPx = 1584f,
+            heightPx = 1200f,
+            coreWidthPx = 1032f,
+            leftBlurWidthPx = 380f,
+            fadeFraction = midFade,
+            coreLeftPx = 140f,
+        )
+        val bleedSample = StandbyAodPolicy.evaluateProgressiveBlurSample(
+            xPx = 1174f,
+            totalWidthPx = 1584f,
+            heightPx = 1200f,
+            coreWidthPx = 1032f,
+            leftBlurWidthPx = 380f,
+            fadeFraction = midFade,
+            coreLeftPx = 140f,
+        )
+        assertTrue(
+            "bleed pixel should be blurred strongly immediately: core=${coreSample.sigmaRightPx} bleed=${bleedSample.sigmaRightPx}",
+            bleedSample.sigmaRightPx > coreSample.sigmaRightPx * 1.1f,
         )
     }
 }

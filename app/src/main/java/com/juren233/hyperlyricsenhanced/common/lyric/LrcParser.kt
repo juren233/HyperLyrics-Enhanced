@@ -37,6 +37,11 @@ object LrcParser {
             val endTimeMs = next?.first?.takeIf { next.second.isEmpty() }
             lines.add(LrcLine(startTimeMs = timeMs, content = content, endTimeMs = endTimeMs))
         }
-        return lines
+        if (lines.isNotEmpty()) return lines
+        val plainLines = PlainLyricTextFallback.parseBodyLines(lrcText)
+        if (plainLines.isEmpty()) return emptyList()
+        return plainLines.map { content ->
+            LrcLine(startTimeMs = 0L, content = content)
+        }
     }
 }

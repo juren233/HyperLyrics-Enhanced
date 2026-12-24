@@ -63,6 +63,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowToast
 import top.yukonga.miuix.kmp.basic.SnackbarHost
@@ -196,6 +197,7 @@ class UpdateProgressDialogBackTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
     fun `English update buttons stack with the primary action above cancel`() {
         setContent {

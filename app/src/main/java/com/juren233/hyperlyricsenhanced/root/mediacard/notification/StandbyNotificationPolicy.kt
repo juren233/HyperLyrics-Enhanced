@@ -1105,4 +1105,54 @@ internal object StandbyNotificationPolicy {
             stageTwoBodyAlpha = 1f,
         )
     }
+
+    /**
+     * 用户在阶段一、展开中途或阶段二点击通知提醒时，从当前精确帧 [fromFrame] 无缝切入原生退场曲线：
+     * 复用 [EXIT_FG_END_FRACTION]、[EXIT_BG_START_FRACTION]、[EXIT_END_SCALE]、[EXIT_END_OFFSET_Y_DP]
+     * 与 `smootherStep`，确保任意时刻打断均零跳变。
+     */
+    fun evaluateEarlyExitFrame(
+        fromFrame: StandbyNotificationFrame,
+        exitProgress: Float,
+        density: Float,
+    ): StandbyNotificationFrame {
+        val safeDensity = density.coerceAtLeast(1f)
+        val exitP = exitProgress.coerceIn(0f, 1f)
+        val fgP = (exitP / EXIT_FG_END_FRACTION).coerceIn(0f, 1f)
+        val fgEase = StandbyAodPolicy.smootherStep(fgP)
+        val fgAlphaFactor = 1f - fgEase
+        val fgScaleFactor = StandbyAodPolicy.lerp(1f, EXIT_END_SCALE, fgEase)
+        val fgOffsetY = StandbyAodPolicy.lerp(0f, EXIT_END_OFFSET_Y_DP * safeDensity, fgEase)
+        val fgIconBlurDp = EXIT_ICON_BLUR_MAX_DP * fgEase
+        val fgTextBlurDp = EXIT_TEXT_BLUR_MAX_DP * fgEase
+
+        val bgP = ((exitP - EXIT_BG_START_FRACTION) / (1f - EXIT_BG_START_FRACTION)).coerceIn(0f, 1f)
+        val bgEase = StandbyAodPolicy.smootherStep(bgP)
+        val bgFactor = 1f - bgEase
+        val blurFraction = fromFrame.blurFraction * bgFactor
+
+        return fromFrame.copy(
+            active = true,
+            phase = StandbyNotificationPhase.EXITING,
+            blurFraction = blurFraction,
+            blurRadiusDp = fromFrame.blurRadiusDp * bgFactor,
+            scrimAlpha = fromFrame.scrimAlpha * bgFactor,
+            underlayScale = StandbyAodPolicy.lerp(fromFrame.underlayScale, 1f, bgEase),
+            iconAlpha = fromFrame.iconAlpha * fgAlphaFactor,
+            iconCenterY = fromFrame.iconCenterY + fgOffsetY,
+            iconScale = fromFrame.iconScale * fgScaleFactor,
+            iconBlurRadiusDp = max(fromFrame.iconBlurRadiusDp, fgIconBlurDp),
+            stageOneTextAlpha = fromFrame.stageOneTextAlpha * fgAlphaFactor,
+            stageOneTextTranslationY = fromFrame.stageOneTextTranslationY + fgOffsetY,
+            stageOneTextScale = fromFrame.stageOneTextScale * fgScaleFactor,
+            stageOneTextBlurRadiusDp = max(fromFrame.stageOneTextBlurRadiusDp, fgTextBlurDp),
+            stageOneSubtitleAlpha = fromFrame.stageOneSubtitleAlpha * fgAlphaFactor,
+            stageOneSubtitleTranslationY = fromFrame.stageOneSubtitleTranslationY + fgOffsetY,
+            stageOneSubtitleScale = fromFrame.stageOneSubtitleScale * fgScaleFactor,
+            stageTwoContentAlpha = fromFrame.stageTwoContentAlpha * fgAlphaFactor,
+            stageTwoContentTranslationY = fromFrame.stageTwoContentTranslationY + fgOffsetY,
+            stageTwoContentScale = fromFrame.stageTwoContentScale * fgScaleFactor,
+            stageTwoContentBlurRadiusDp = max(fromFrame.stageTwoContentBlurRadiusDp, fgTextBlurDp),
+        )
+    }
 }

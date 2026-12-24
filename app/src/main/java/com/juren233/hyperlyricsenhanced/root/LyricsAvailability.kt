@@ -55,6 +55,10 @@ internal object LyricsAvailability {
     /** 某个第三方兜底请求结束（无论有无结果）。 */
     fun onThirdPartySettled() = evaluate()
 
+    /** 当前是否仍有第三方兜底请求在途；不改动 [finalUnavailable] 的既有语义。 */
+    fun hasPendingThirdPartyProbes(): Boolean =
+        thirdPartyProbes.any { probe -> runCatching { probe() }.getOrDefault(true) }
+
     fun reset() {
         val wasFinal: Boolean
         synchronized(this) {

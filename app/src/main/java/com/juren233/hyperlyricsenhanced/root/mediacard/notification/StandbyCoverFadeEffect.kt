@@ -39,6 +39,7 @@ internal object StandbyCoverFadeEffect {
     private val AGSL_PASS_H1 = buildPassAgsl(stage = 1, vertical = false, applyFinalAlpha = false)
 
     internal fun agslPassH1SourceForTest(): String = AGSL_PASS_H1
+    internal fun agslVertPassH1SourceForTest(): String = AGSL_VERT_PASS_H1
     private val AGSL_PASS_V1 = buildPassAgsl(stage = 1, vertical = true, applyFinalAlpha = false)
     private val AGSL_PASS_H2 = buildPassAgsl(stage = 2, vertical = false, applyFinalAlpha = false)
     private val AGSL_PASS_V2 = buildPassAgsl(stage = 2, vertical = true, applyFinalAlpha = true)
@@ -82,6 +83,7 @@ internal object StandbyCoverFadeEffect {
         clipCornerRadiusPx: Float = 0f,
         verticalFade: Boolean = false,
         coreBottomPx: Float = heightPx,
+        isStaticCover: Boolean = false,
     ): RenderEffect? {
         if (!widthPx.isFinite() || widthPx <= 1f || !heightPx.isFinite() || heightPx <= 1f) {
             return null
@@ -102,16 +104,19 @@ internal object StandbyCoverFadeEffect {
         val safeClipRight = clipRightPx.coerceIn(safeClipLeft + 1f, widthPx)
         val safeClipBottom = clipBottomPx.coerceIn(safeClipTop + 1f, heightPx)
         val safeClipCorner = clipCornerRadiusPx.coerceAtLeast(0f)
+        val profile = if (verticalFade) {
+            StandbyAodPolicy.resolvePortraitBottomBlurProfile(
+                hasStaticOutwardBleed = heightPx > safeCoreRight + 0.5f || isStaticCover,
+            )
+        } else {
+            StandbyAodPolicy.resolveLandscapeRightBlurProfile(isStaticCover)
+        }
         val leftMaxSigma = if (verticalFade) {
             0f
         } else {
             heightPx * StandbyAodPolicy.FULL_HEIGHT_LEFT_BLUR_MAX_SIGMA_FRACTION
         }
-        val rightMaxSigma = if (verticalFade) {
-            widthPx * StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_MAX_SIGMA_FRACTION
-        } else {
-            heightPx * StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_MAX_SIGMA_FRACTION
-        }
+        val rightMaxSigma = (if (verticalFade) widthPx else heightPx) * profile.maxSigmaFrac
         val stage1Cap = (if (verticalFade) widthPx else heightPx) *
             StandbyAodPolicy.FULL_HEIGHT_PROGRESSIVE_BLUR_STAGE1_CAP_FRACTION
 
@@ -148,6 +153,7 @@ internal object StandbyCoverFadeEffect {
                 clipRightPx = safeClipRight,
                 clipBottomPx = safeClipBottom,
                 clipCornerRadiusPx = safeClipCorner,
+                profile = profile,
             )
             val v1 = configurePassEffect(
                 shader = v1Shader,
@@ -165,6 +171,7 @@ internal object StandbyCoverFadeEffect {
                 clipRightPx = safeClipRight,
                 clipBottomPx = safeClipBottom,
                 clipCornerRadiusPx = safeClipCorner,
+                profile = profile,
             )
             val h2 = configurePassEffect(
                 shader = h2Shader,
@@ -182,6 +189,7 @@ internal object StandbyCoverFadeEffect {
                 clipRightPx = safeClipRight,
                 clipBottomPx = safeClipBottom,
                 clipCornerRadiusPx = safeClipCorner,
+                profile = profile,
             )
             val v2 = configurePassEffect(
                 shader = v2Shader,
@@ -199,6 +207,7 @@ internal object StandbyCoverFadeEffect {
                 clipRightPx = safeClipRight,
                 clipBottomPx = safeClipBottom,
                 clipCornerRadiusPx = safeClipCorner,
+                profile = profile,
             )
 
             val chainV1 = RenderEffect.createChainEffect(v1, h1)
@@ -209,7 +218,7 @@ internal object StandbyCoverFadeEffect {
             outcome.onSuccess {
                 HookLogger.i(
                     "StandbyAnimatedCover",
-                    "AGSL 4-Pass 方案 C 渐进模糊构建成功: ${widthPx.toInt()}x${heightPx.toInt()}, core=[${safeCoreLeft.toInt()}..${safeCoreRight.toInt()}], leftBlur=${safeLeftBlur.toInt()}, leftSigma=$leftMaxSigma, rightSigma=$rightMaxSigma, mirrorBoost=${StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION}",
+                    "AGSL 4-Pass 方案 C 渐进模糊构建成功: ${widthPx.toInt()}x${heightPx.toInt()}, core=[${safeCoreLeft.toInt()}..${safeCoreRight.toInt()}], leftBlur=${safeLeftBlur.toInt()}, leftSigma=$leftMaxSigma, rightSigma=$rightMaxSigma, mirrorBoost=${profile.mirrorBoost}, power=${profile.sigmaPower}, static=$isStaticCover",
                 )
             }.onFailure { err ->
                 HookLogger.i(
@@ -237,6 +246,7 @@ internal object StandbyCoverFadeEffect {
         clipRightPx: Float,
         clipBottomPx: Float,
         clipCornerRadiusPx: Float,
+        profile: StandbyAodPolicy.ProgressiveBlurProfile,
     ): RenderEffect {
         shader.setFloatUniform("uSize", widthPx, heightPx)
         shader.setFloatUniform("uCoreLeftPx", coreLeftPx)
@@ -248,6 +258,10 @@ internal object StandbyCoverFadeEffect {
         shader.setFloatUniform("uFade", fadeFraction)
         shader.setFloatUniform("uClipRect", clipLeftPx, clipTopPx, clipRightPx, clipBottomPx)
         shader.setFloatUniform("uClipCorner", clipCornerRadiusPx)
+        shader.setFloatUniform("uBlurStartFrac", profile.blurStartFrac)
+        shader.setFloatUniform("uAlphaStartFrac", profile.alphaStartFrac)
+        shader.setFloatUniform("uMirrorBoost", profile.mirrorBoost)
+        shader.setFloatUniform("uSigmaPower", profile.sigmaPower)
         return RenderEffect.createRuntimeShaderEffect(shader, "contents")
     }
 
@@ -280,8 +294,9 @@ internal object StandbyCoverFadeEffect {
 
         val boundsSetup = """
             float coreWidth = max(1.0, uCoreRightPx - uCoreLeftPx);
-            float blurStartX = mix(uCoreRightPx - 1.0, uCoreLeftPx + coreWidth * ${StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION}, uFade);
-            float blurEndX = mix(uCoreRightPx, uSize.x, uFade);
+            float bleedExpand = resolveBleedExpand(uFade);
+            float blurStartX = mix(uCoreRightPx - 1.0, uCoreLeftPx + coreWidth * uBlurStartFrac, uFade);
+            float blurEndX = mix(uCoreRightPx, uSize.x, bleedExpand);
         """.trimIndent()
 
         val body = when {
@@ -324,8 +339,8 @@ internal object StandbyCoverFadeEffect {
                 float xMax = max(0.5, uSize.x - 0.5);
                 float yMax = max(0.5, uSize.y - 0.5);
                 $boundsSetup
-                float alphaStartX = mix(uCoreRightPx - 1.0, uCoreLeftPx + coreWidth * ${StandbyAodPolicy.FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION}, uFade);
-                float alphaEndX = mix(uCoreRightPx, uSize.x, uFade);
+                float alphaStartX = mix(uCoreRightPx - 1.0, uCoreLeftPx + coreWidth * uAlphaStartFrac, uFade);
+                float alphaEndX = mix(uCoreRightPx, uSize.x, bleedExpand);
                 float targetSigma = computeSigma(x, blurStartX, blurEndX);
                 bool hasClipMask = uClipCorner > 0.5 ||
                     uClipRect.x > 0.5 ||
@@ -394,35 +409,57 @@ internal object StandbyCoverFadeEffect {
             uniform float uFade;
             uniform float4 uClipRect;
             uniform float uClipCorner;
+            uniform float uBlurStartFrac;
+            uniform float uAlphaStartFrac;
+            uniform float uMirrorBoost;
+            uniform float uSigmaPower;
 
             float mirrorX(float rawX, float cMin, float cMax) {
                 float mx = rawX;
                 if (mx < cMin) {
-                    mx = cMin + (cMin - mx) * 0.5;
+                    float excess = cMin - mx;
+                    float reach = (excess * ${StandbyAodPolicy.MIRROR_REACH_INITIAL_SLOPE}) / (1.0 + excess / ${StandbyAodPolicy.MIRROR_REACH_KNEE_PX});
+                    mx = cMin + reach;
                 } else if (mx > cMax) {
-                    mx = cMax - (mx - cMax) * 0.5;
+                    float excess = mx - cMax;
+                    float reach = (excess * ${StandbyAodPolicy.MIRROR_REACH_INITIAL_SLOPE}) / (1.0 + excess / ${StandbyAodPolicy.MIRROR_REACH_KNEE_PX});
+                    mx = cMax - reach;
                 }
                 return clamp(mx, cMin, cMax);
             }
 
+            float resolveBleedExpand(float fade) {
+                float t = clamp((fade - ${StandbyAodPolicy.BLEED_EXPAND_START_FADE_FRACTION}) / ${1f - StandbyAodPolicy.BLEED_EXPAND_START_FADE_FRACTION}, 0.0, 1.0);
+                return t * t * t * (t * (6.0 * t - 15.0) + 10.0);
+            }
+
             float computeSigma(float xPx, float blurStartX, float blurEndX) {
                 float mirrorBoostFraction = ${StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION};
+                float bleedExpand = resolveBleedExpand(uFade);
+                float bleedSigmaFactor = bleedExpand > 0.001
+                    ? max(uFade, mix(${StandbyAodPolicy.BLEED_SIGMA_MIN_FACTOR}, 1.0, bleedExpand))
+                    : uFade;
                 float dLeft = uLeftBlurPx > 0.5
                     ? clamp((uLeftBlurPx - xPx) / max(uLeftBlurPx, 1.0), 0.0, 1.0)
                     : 0.0;
                 float mLeft = uCoreLeftPx > 0.5
                     ? clamp((uCoreLeftPx - xPx) / max(uCoreLeftPx, 1.0), 0.0, 1.0)
                     : 0.0;
-                float boostLeft = 1.0 + mirrorBoostFraction * (mLeft * mLeft * mLeft * (mLeft * (6.0 * mLeft - 15.0) + 10.0));
-                float sigmaLeft = uLeftMaxSigma * uFade * (dLeft * sqrt(max(dLeft, 0.0))) * boostLeft;
+                float invMLeft = 1.0 - mLeft;
+                float boostLeft = 1.0 + mirrorBoostFraction * (1.0 - invMLeft * invMLeft);
+                float leftFadeFactor = xPx < uCoreLeftPx ? bleedSigmaFactor : uFade;
+                float sigmaLeft = uLeftMaxSigma * leftFadeFactor * (dLeft * sqrt(max(dLeft, 0.0))) * boostLeft;
 
                 float dRightBlur = clamp((xPx - blurStartX) / max(blurEndX - blurStartX, 1.0), 0.0, 1.0);
                 float rightMirrorSpan = blurEndX - uCoreRightPx;
                 float mRight = rightMirrorSpan > 0.5
                     ? clamp((xPx - uCoreRightPx) / max(rightMirrorSpan, 1.0), 0.0, 1.0)
                     : 0.0;
-                float boostRight = 1.0 + mirrorBoostFraction * (mRight * mRight * mRight * (mRight * (6.0 * mRight - 15.0) + 10.0));
-                float sigmaRight = uRightMaxSigma * uFade * (dRightBlur * sqrt(max(dRightBlur, 0.0))) * boostRight;
+                float invMRight = 1.0 - mRight;
+                float boostRight = 1.0 + uMirrorBoost * (1.0 - invMRight * invMRight);
+                float rightFadeFactor = xPx > uCoreRightPx ? bleedSigmaFactor : uFade;
+                float rightCurve = dRightBlur > 0.0 ? pow(dRightBlur, uSigmaPower) : 0.0;
+                float sigmaRight = uRightMaxSigma * rightFadeFactor * rightCurve * boostRight;
                 return max(sigmaLeft, sigmaRight);
             }
 
@@ -462,8 +499,9 @@ internal object StandbyCoverFadeEffect {
 
         val boundsSetup = """
             float coreHeight = max(1.0, uCoreRightPx);
-            float blurStartY = mix(coreHeight - 1.0, coreHeight * ${StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION}, uFade);
-            float blurEndY = mix(coreHeight, uSize.y, uFade);
+            float bleedExpand = resolveBleedExpand(uFade);
+            float blurStartY = mix(coreHeight - 1.0, coreHeight * uBlurStartFrac, uFade);
+            float blurEndY = mix(coreHeight, uSize.y, bleedExpand);
         """.trimIndent()
 
         val body = when {
@@ -505,8 +543,8 @@ internal object StandbyCoverFadeEffect {
                 float xMax = max(0.5, uSize.x - 0.5);
                 float yMax = max(0.5, uSize.y - 0.5);
                 $boundsSetup
-                float alphaStartY = mix(coreHeight - 1.0, coreHeight * ${StandbyAodPolicy.PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION}, uFade);
-                float alphaEndY = mix(coreHeight, uSize.y, uFade);
+                float alphaStartY = mix(coreHeight - 1.0, coreHeight * uAlphaStartFrac, uFade);
+                float alphaEndY = mix(coreHeight, uSize.y, bleedExpand);
                 float targetSigma = computeVerticalSigma(y, blurStartY, blurEndY);
                 bool hasClipMask = uClipCorner > 0.5 ||
                     uClipRect.x > 0.5 ||
@@ -575,24 +613,41 @@ internal object StandbyCoverFadeEffect {
             uniform float uFade;
             uniform float4 uClipRect;
             uniform float uClipCorner;
+            uniform float uBlurStartFrac;
+            uniform float uAlphaStartFrac;
+            uniform float uMirrorBoost;
+            uniform float uSigmaPower;
 
             float mirrorBottomY(float rawY, float cMaxY) {
                 float my = rawY;
                 if (my > cMaxY) {
-                    my = cMaxY - (my - cMaxY) * 0.5;
+                    float excess = my - cMaxY;
+                    float reach = (excess * ${StandbyAodPolicy.MIRROR_REACH_INITIAL_SLOPE}) / (1.0 + excess / ${StandbyAodPolicy.MIRROR_REACH_KNEE_PX});
+                    my = cMaxY - reach;
                 }
                 return clamp(my, 0.5, cMaxY);
             }
 
+            float resolveBleedExpand(float fade) {
+                float t = clamp((fade - ${StandbyAodPolicy.BLEED_EXPAND_START_FADE_FRACTION}) / ${1f - StandbyAodPolicy.BLEED_EXPAND_START_FADE_FRACTION}, 0.0, 1.0);
+                return t * t * t * (t * (6.0 * t - 15.0) + 10.0);
+            }
+
             float computeVerticalSigma(float yPx, float blurStartY, float blurEndY) {
-                float mirrorBoostFraction = ${StandbyAodPolicy.FULL_HEIGHT_MIRROR_EDGE_SIGMA_BOOST_FRACTION};
+                float bleedExpand = resolveBleedExpand(uFade);
+                float bleedSigmaFactor = bleedExpand > 0.001
+                    ? max(uFade, mix(${StandbyAodPolicy.BLEED_SIGMA_MIN_FACTOR}, 1.0, bleedExpand))
+                    : uFade;
                 float dBottom = clamp((yPx - blurStartY) / max(blurEndY - blurStartY, 1.0), 0.0, 1.0);
                 float mirrorSpan = blurEndY - uCoreRightPx;
                 float mBottom = mirrorSpan > 0.5
                     ? clamp((yPx - uCoreRightPx) / max(mirrorSpan, 1.0), 0.0, 1.0)
                     : 0.0;
-                float boostBottom = 1.0 + mirrorBoostFraction * (mBottom * mBottom * mBottom * (mBottom * (6.0 * mBottom - 15.0) + 10.0));
-                return uRightMaxSigma * uFade * (dBottom * sqrt(max(dBottom, 0.0))) * boostBottom;
+                float invMBottom = 1.0 - mBottom;
+                float boostBottom = 1.0 + uMirrorBoost * (1.0 - invMBottom * invMBottom);
+                float bottomFadeFactor = yPx > uCoreRightPx ? bleedSigmaFactor : uFade;
+                float bottomCurve = dBottom > 0.0 ? pow(dBottom, uSigmaPower) : 0.0;
+                return uRightMaxSigma * bottomFadeFactor * bottomCurve * boostBottom;
             }
 
             half4 main(float2 coord) {
