@@ -80,6 +80,8 @@ object RootConstants {
         "key_hook_lock_screen_aod_standby_prevent_screen_off"
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT =
         "key_hook_lock_screen_aod_standby_word_sync_effect"
+    const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_HIGHLIGHT_HDR =
+        "key_hook_lock_screen_aod_standby_word_highlight_hdr"
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS =
         "key_hook_lock_screen_aod_standby_interlude_dots"
     const val KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_LYRIC_SCROLL =
@@ -553,6 +555,7 @@ object RootConstants {
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LOCK_SCREEN_COVER_TAP = false
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF = false
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT = true
+    const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_HIGHLIGHT_HDR = false
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS = true
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_LYRIC_SCROLL = true
     const val DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_BURN_IN_PROTECTION = false

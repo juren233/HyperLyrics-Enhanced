@@ -176,17 +176,19 @@ internal object StandbyAodPolicy {
     const val PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER = 1.36f
     const val PORTRAIT_EDGE_PADDING_DP = 28f
     const val PORTRAIT_MIN_LYRICS_PANEL_HEIGHT_DP = 150f
-    const val PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION = 0.62f
-    const val PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION = 0.67f
+    const val PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION = 0.82f
+    const val PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION = 0.87f
     const val PORTRAIT_BOTTOM_BLUR_MAX_SIGMA_FRACTION = 0.056f
     const val PORTRAIT_STATIC_BOTTOM_BLUR_START_CORE_FRACTION = 0.78f
     const val PORTRAIT_STATIC_BOTTOM_ALPHA_START_CORE_FRACTION = 0.85f
     const val PORTRAIT_STATIC_BOTTOM_BLUR_MAX_SIGMA_FRACTION = 0.068f
-    /** 竖屏动态封面内容区顶边在纵向渐进模糊区（blurStartY..fullCoverHeight）内的推进比例，真机与预览共用。 */
+    /** 竖屏静态封面等沿用的内容区顶边在纵向渐进模糊区内的推进比例。 */
     const val PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS = 0.35f
+    /** 竖屏全出血动态封面内容区顶边推进比例：`(0.91 - 0.82) / (1 - 0.82) = 0.50`，避开人物主体（如倒挂头发 ~78%）。 */
+    const val PORTRAIT_DYNAMIC_FULL_BLEED_PANEL_TOP_BLUR_PROGRESS = 0.50f
     const val PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION =
         PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION +
-            (1f - PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION) * PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS
+            (1f - PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION) * PORTRAIT_DYNAMIC_FULL_BLEED_PANEL_TOP_BLUR_PROGRESS
 
     /** 无 displayCutout 与状态栏高度可用时（如设置页预览），横屏左侧摄像头区域的默认参考宽度（dp）。 */
     const val DEFAULT_CAMERA_ZONE_DP = 42f
@@ -721,6 +723,7 @@ internal object StandbyAodPolicy {
         contentWidth: Int,
         contentHeight: Int,
         fallbackAspectRatio: Float = 1f,
+        fitInside: Boolean = false,
     ): Triple<Float, Float, Float> {
         val safeW = viewWidth.coerceAtLeast(1f)
         val safeH = viewHeight.coerceAtLeast(1f)
@@ -730,6 +733,15 @@ internal object StandbyAodPolicy {
                 contentWidth.toFloat() / contentHeight.toFloat()
             fallbackAspectRatio.isFinite() && fallbackAspectRatio > 0f -> fallbackAspectRatio
             else -> viewRatio
+        }
+        if (fitInside) {
+            // 非标准比例动态源在竖屏 3:4 核心内等比 fit 居中，避免裁切主体或拉伸。
+            val (scaleX, scaleY) = when {
+                contentRatio > viewRatio -> 1f to (viewRatio / contentRatio).coerceIn(0.01f, 1f)
+                contentRatio < viewRatio -> (contentRatio / viewRatio).coerceIn(0.01f, 1f) to 1f
+                else -> 1f to 1f
+            }
+            return Triple(scaleX, scaleY, 0.5f)
         }
         val (scaleX, scaleY) = if (contentRatio > viewRatio) {
             (contentRatio / viewRatio).coerceAtLeast(1f) to 1f
@@ -846,7 +858,13 @@ internal object StandbyAodPolicy {
     /** 伴唱翻译/发音稳态参考色（与伴唱未唱亮度一致：0x4CFFFFFF）。 */
     val BACKING_TRANSLATION_COLOR_ARGB: Int = AodWordSyncTextView.withDimAlpha(BACKING_TEXT_COLOR_ARGB)
 
-    /** 仅对距当前句此行距以内的非当前行施加模糊（视野外无需反复创建/渲染模糊）。 */
+    /** 视口尚未完成布局时的行距兜底窗口，仅用于首帧测量前；布局完成后一律按真实视口相交范围裁剪。 */
+    const val FALLBACK_UNLAID_OUT_BLUR_DISTANCE = 10
+
+    /** 视口上下额外预取模糊缓冲（dp），覆盖行高变化、弹性过冲与波浪错峰边缘，避免滚入视口瞬间闪清晰。 */
+    const val BLUR_VIEWPORT_PREFETCH_DP = 48f
+
+    /** @deprecated 已改用真实视口相交窗口 [resolveVisibleBlurRange]，仅保留兼容引用避免外部源码断编。 */
     const val MAX_BLUR_WINDOW_DISTANCE = 6
 
     /** 标准 393dp 短边参考高度（供预览与几何换算共享）。 */
@@ -1266,6 +1284,7 @@ internal object StandbyAodPolicy {
         coverAspectRatio: Float = 1f,
         cutoutTop: Float = 0f,
         cutoutBottom: Float = 0f,
+        isAnimatedCoverSource: Boolean? = null,
     ): StandbyLayoutMetrics = resolveLayoutMetrics(
         canvasWidth = canvasWidth,
         canvasHeight = canvasHeight,
@@ -1276,6 +1295,7 @@ internal object StandbyAodPolicy {
         coverAspectRatio = coverAspectRatio,
         cutoutTop = cutoutTop,
         cutoutBottom = cutoutBottom,
+        isAnimatedCoverSource = isAnimatedCoverSource,
     )
 
     fun resolveLayoutMetrics(
@@ -1288,6 +1308,7 @@ internal object StandbyAodPolicy {
         coverAspectRatio: Float = 1f,
         cutoutTop: Float = 0f,
         cutoutBottom: Float = 0f,
+        isAnimatedCoverSource: Boolean? = null,
     ): StandbyLayoutMetrics {
         val t = fullHeightFraction.coerceIn(0f, 1f)
         val safeW = canvasWidth.coerceAtLeast(1f)
@@ -1304,6 +1325,7 @@ internal object StandbyAodPolicy {
                 safeDensity = safeDensity,
                 fullHeightFraction = t,
                 coverAspectRatio = coverAspectRatio,
+                isAnimatedCoverSource = isAnimatedCoverSource,
             )
         }
         // 标准态：以横屏左侧摄像头区域整宽作为统一基准边距（左右留白对称）。
@@ -1411,6 +1433,7 @@ internal object StandbyAodPolicy {
         safeDensity: Float,
         fullHeightFraction: Float,
         coverAspectRatio: Float,
+        isAnimatedCoverSource: Boolean? = null,
     ): StandbyLayoutMetrics {
         val coverMargin = if (cutoutTop > 0f) cutoutTop else DEFAULT_CAMERA_ZONE_DP * safeDensity
         val staticBottomPadding = max(
@@ -1440,15 +1463,14 @@ internal object StandbyAodPolicy {
             )
             ).coerceAtLeast(standardPanelTop + 1f)
 
-        val fullCoverLeft = 0f
         val fullCoverTop = 0f
-        val fullCoverWidth = safeW
         val safeAspect = if (coverAspectRatio.isFinite() && coverAspectRatio >= 0.01f) {
             coverAspectRatio
         } else {
             1f
         }
-        val isTallCover = isTallCoverAspect(safeAspect)
+        // 明确区分动态封面来源与静态套动态样式；仅未传显式来源的旧调用回退宽高比判断。
+        val isDynamicSource = isAnimatedCoverSource ?: isTallCoverAspect(safeAspect)
         val fullBottomPadding = max(
             cutoutBottom.coerceAtLeast(0f) + RIGHT_BOTTOM_PADDING_DP * safeDensity,
             RIGHT_BOTTOM_PADDING_DP * safeDensity,
@@ -1457,18 +1479,23 @@ internal object StandbyAodPolicy {
             .coerceAtMost((safeH - fullBottomPadding) * 0.45f)
             .coerceAtLeast(1f)
         val maxAllowedPanelTop = (safeH - fullBottomPadding - minReadablePanelH).coerceAtLeast(1f)
-        val bleedMultiplier = if (isTallCover) 1f else PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER
-        val blurStartCoreFrac = if (isTallCover) {
+        val bleedMultiplier = if (isDynamicSource) 1f else PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER
+        val blurStartCoreFrac = if (isDynamicSource) {
             PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION
         } else {
             PORTRAIT_STATIC_BOTTOM_BLUR_START_CORE_FRACTION
         }
+        val panelTopBlurProgress = if (isDynamicSource) {
+            PORTRAIT_DYNAMIC_FULL_BLEED_PANEL_TOP_BLUR_PROGRESS
+        } else {
+            PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS
+        }
         val effectivePanelTopRatio = lerp(
             blurStartCoreFrac,
             bleedMultiplier,
-            PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS,
+            panelTopBlurProgress,
         ).coerceAtLeast(0.01f)
-        val idealCoreHeight = if (isTallCover) {
+        val idealCoreHeight = if (isDynamicSource) {
             (safeW * PORTRAIT_FULL_BLEED_ASPECT_HEIGHT_OVER_WIDTH).coerceAtLeast(1f)
         } else {
             (safeW / safeAspect).coerceAtLeast(1f)
@@ -1477,7 +1504,15 @@ internal object StandbyAodPolicy {
             .coerceAtLeast(safeH * 0.40f)
             .coerceAtMost(safeH)
         val fullCoverCoreHeight = min(idealCoreHeight, maxCoreHeight).coerceAtLeast(1f)
-        val fullCoverHeight = if (isTallCover) {
+        // 短屏空间不足时按核心高度等比缩小宽度并水平居中，保持 3:4 动态与原比例静态不挤压不裁切。
+        val shrinkScale = if (idealCoreHeight > 1f) {
+            (fullCoverCoreHeight / idealCoreHeight).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        val fullCoverWidth = (safeW * shrinkScale).coerceAtLeast(1f)
+        val fullCoverLeft = ((safeW - fullCoverWidth) * 0.5f).coerceAtLeast(0f)
+        val fullCoverHeight = if (isDynamicSource) {
             fullCoverCoreHeight
         } else {
             min(fullCoverCoreHeight * PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER, safeH)
@@ -1489,7 +1524,7 @@ internal object StandbyAodPolicy {
         val fullPanelTop = lerp(
             fullBlurStartY,
             fullCoverHeight,
-            PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS,
+            panelTopBlurProgress,
         ).coerceIn(1f, (safeH - fullBottomPadding - 1f).coerceAtLeast(1f))
         val fullPanelBottom = (safeH - fullBottomPadding).coerceAtLeast(fullPanelTop + 1f)
 
@@ -1516,7 +1551,37 @@ internal object StandbyAodPolicy {
             coverCoreHeight = coverCoreHeight,
             bottomBlurHeight = (coverHeight - coverCoreHeight).coerceAtLeast(0f),
             isPortraitLayout = true,
-            isStaticFullHeightCover = !isTallCover,
+            isStaticFullHeightCover = !isDynamicSource,
+        )
+    }
+
+    internal fun lerpLayoutMetrics(
+        from: StandbyLayoutMetrics,
+        to: StandbyLayoutMetrics,
+        fraction: Float,
+        keepFromStaticFlag: Boolean = false,
+    ): StandbyLayoutMetrics {
+        val t = fraction.coerceIn(0f, 1f)
+        return StandbyLayoutMetrics(
+            coverLeft = lerp(from.coverLeft, to.coverLeft, t),
+            coverTop = lerp(from.coverTop, to.coverTop, t),
+            coverSide = lerp(from.coverSide, to.coverSide, t),
+            rightPanelLeft = lerp(from.rightPanelLeft, to.rightPanelLeft, t),
+            rightPanelTop = lerp(from.rightPanelTop, to.rightPanelTop, t),
+            rightPanelRight = lerp(from.rightPanelRight, to.rightPanelRight, t),
+            rightPanelBottom = lerp(from.rightPanelBottom, to.rightPanelBottom, t),
+            coverWidth = lerp(from.coverWidth, to.coverWidth, t),
+            coverCoreWidth = lerp(from.coverCoreWidth, to.coverCoreWidth, t),
+            leftBlurWidth = lerp(from.leftBlurWidth, to.leftBlurWidth, t),
+            coverCoreLeftOffset = lerp(from.coverCoreLeftOffset, to.coverCoreLeftOffset, t),
+            coverCoreHeight = lerp(from.coverCoreHeight, to.coverCoreHeight, t),
+            bottomBlurHeight = lerp(from.bottomBlurHeight, to.bottomBlurHeight, t),
+            isPortraitLayout = to.isPortraitLayout,
+            isStaticFullHeightCover = if (keepFromStaticFlag && t < 0.999f) {
+                from.isStaticFullHeightCover
+            } else {
+                to.isStaticFullHeightCover
+            },
         )
     }
 
@@ -1579,6 +1644,71 @@ internal object StandbyAodPolicy {
         return (AodWordSyncTextView.DIM_ALPHA_FACTOR / itemAlpha).coerceIn(0f, 1f)
     }
 
+    /**
+     * 按真实歌词视口 `[0, viewportHeight]` 与行布局区间（含平移范围 `[minColumnY, maxColumnY]`、
+     * 模糊出血 [bleedYPx] 及预取缓冲 [prefetchPx]）二分计算需应用模糊的行下标范围，复杂度 O(log N)。
+     *
+     * 返回 `null` 表示视口或列表尚未完成有效布局，调用方应回退到 [FALLBACK_UNLAID_OUT_BLUR_DISTANCE]
+     * 并在布局完成后刷新。
+     */
+    inline fun resolveVisibleBlurRange(
+        itemCount: Int,
+        viewportHeight: Int,
+        minColumnY: Float,
+        maxColumnY: Float,
+        bleedYPx: Float,
+        prefetchPx: Float,
+        itemTopAt: (Int) -> Int,
+        itemBottomAt: (Int) -> Int,
+    ): IntRange? {
+        if (itemCount <= 0 || viewportHeight <= 0) return null
+        val lastIdx = itemCount - 1
+        // 首尾均未完成高度测量时视为未布局。
+        if (itemBottomAt(lastIdx) <= itemTopAt(0)) return null
+        val margin = bleedYPx.coerceAtLeast(0f) + prefetchPx.coerceAtLeast(0f)
+        val lowColY = min(minColumnY, maxColumnY)
+        val highColY = max(minColumnY, maxColumnY)
+        val minNeededBottom = -margin - highColY
+        val maxAllowedTop = viewportHeight + margin - lowColY
+
+        var lo = 0
+        var hi = lastIdx
+        var first = itemCount
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (itemBottomAt(mid) >= minNeededBottom) {
+                first = mid
+                hi = mid - 1
+            } else {
+                lo = mid + 1
+            }
+        }
+        if (first >= itemCount) return IntRange.EMPTY
+
+        lo = first
+        hi = lastIdx
+        var last = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (itemTopAt(mid) <= maxAllowedTop) {
+                last = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return if (last < first) IntRange.EMPTY else first..last
+    }
+
+    /** 未完成布局时的行距兜底模糊窗口。 */
+    fun fallbackBlurRange(itemCount: Int, activeIndex: Int): IntRange {
+        if (itemCount <= 0) return IntRange.EMPTY
+        val anchor = if (activeIndex < 0) 0 else activeIndex.coerceIn(0, itemCount - 1)
+        val start = (anchor - FALLBACK_UNLAID_OUT_BLUR_DISTANCE).coerceAtLeast(0)
+        val end = (anchor + FALLBACK_UNLAID_OUT_BLUR_DISTANCE).coerceAtMost(itemCount - 1)
+        return start..end
+    }
+
     fun blurRadiusPx(
         distance: Int,
         mode: Int,
@@ -1588,14 +1718,16 @@ internal object StandbyAodPolicy {
         advancedMaxRadiusPx: Int,
         density: Float,
         isNextSongPreview: Boolean = false,
+        inViewportWindow: Boolean = true,
     ): Int {
         val normalizedMode = AppleLyricsBlurPolicy.normalizeMode(mode)
         // 下首预告行在未唱到最后一句（distance >= 2）时遵循歌词模糊设置；
         // 唱到最后一句（distance == 1）或无词独显（distance == 1）时清晰显示不受模糊影响。
-        if ((isNextSongPreview && distance <= 1) ||
+        // 距当前句较远但仍落在视口内的行保持最远档模糊，不再按固定 6 行硬清零。
+        if (!inViewportWindow ||
+            (isNextSongPreview && distance <= 1) ||
             normalizedMode == AppleLyricsBlurPolicy.OFF ||
-            distance <= 0 ||
-            distance > MAX_BLUR_WINDOW_DISTANCE
+            distance <= 0
         ) {
             return 0
         }
@@ -1619,6 +1751,7 @@ internal object StandbyAodPolicy {
         style: AodTextStyleConfig,
         density: Float,
         isNextSongPreview: Boolean = false,
+        inViewportWindow: Boolean = true,
     ): Int = blurRadiusPx(
         distance = distance,
         mode = style.standbyBlurEffect,
@@ -1628,6 +1761,7 @@ internal object StandbyAodPolicy {
         advancedMaxRadiusPx = style.standbyAdvancedBlurMaxRadiusPx,
         density = density,
         isNextSongPreview = isNextSongPreview,
+        inViewportWindow = inViewportWindow,
     )
 
     fun visualForDistance(

@@ -131,18 +131,121 @@ class StandbyAodPolicyTest {
                 density = density,
             ),
         )
+        val maxNativePx = AppleLyricsBlurPolicy.blurRadiusPx(
+            mode = AppleLyricsBlurPolicy.NATIVE,
+            rowDistance = 5,
+            minRadius = 3f,
+            maxRadius = 6.5f,
+            density = density,
+        )
+        // 视口内距离超过 6 行的可见行保持最远档模糊，不得硬清零变成清晰文字。
         assertEquals(
-            0,
+            maxNativePx,
             StandbyAodPolicy.blurRadiusPx(
-                distance = StandbyAodPolicy.MAX_BLUR_WINDOW_DISTANCE + 1,
+                distance = 7,
                 mode = AppleLyricsBlurPolicy.NATIVE,
                 nativeMinRadiusDp = 3f,
                 nativeMaxRadiusDp = 6.5f,
                 advancedMinRadiusPx = 13,
                 advancedMaxRadiusPx = 26,
                 density = density,
+                inViewportWindow = true,
             ),
         )
+        assertEquals(
+            maxNativePx,
+            StandbyAodPolicy.blurRadiusPx(
+                distance = 12,
+                mode = AppleLyricsBlurPolicy.NATIVE,
+                nativeMinRadiusDp = 3f,
+                nativeMaxRadiusDp = 6.5f,
+                advancedMinRadiusPx = 13,
+                advancedMaxRadiusPx = 26,
+                density = density,
+                inViewportWindow = true,
+            ),
+        )
+        // 真正位于视口+出血+预取缓冲之外的行才清零避免浪费模糊层。
+        assertEquals(
+            0,
+            StandbyAodPolicy.blurRadiusPx(
+                distance = 7,
+                mode = AppleLyricsBlurPolicy.NATIVE,
+                nativeMinRadiusDp = 3f,
+                nativeMaxRadiusDp = 6.5f,
+                advancedMinRadiusPx = 13,
+                advancedMaxRadiusPx = 26,
+                density = density,
+                inViewportWindow = false,
+            ),
+        )
+        // 高级材质距离 7 以上同样保持最远档。
+        assertEquals(
+            26,
+            StandbyAodPolicy.blurRadiusPx(
+                distance = 8,
+                mode = AppleLyricsBlurPolicy.ADVANCED_MATERIAL,
+                nativeMinRadiusDp = 3f,
+                nativeMaxRadiusDp = 6.5f,
+                advancedMinRadiusPx = 13,
+                advancedMaxRadiusPx = 26,
+                density = density,
+                inViewportWindow = true,
+            ),
+        )
+        // 未布局兜底与视口相交范围（含平移、出血与预取缓冲）。
+        val rowHeight = 140
+        val count = 20
+        val tops = IntArray(count) { it * rowHeight }
+        val bottoms = IntArray(count) { (it + 1) * rowHeight }
+        assertEquals(
+            null,
+            StandbyAodPolicy.resolveVisibleBlurRange(
+                itemCount = count,
+                viewportHeight = 0,
+                minColumnY = 0f,
+                maxColumnY = 0f,
+                bleedYPx = 12f,
+                prefetchPx = 144f,
+                itemTopAt = { tops[it] },
+                itemBottomAt = { bottoms[it] },
+            ),
+        )
+        assertEquals(0..10, StandbyAodPolicy.fallbackBlurRange(count, activeIndex = 0))
+        val tallRange = StandbyAodPolicy.resolveVisibleBlurRange(
+            itemCount = count,
+            viewportHeight = 1260,
+            minColumnY = 0f,
+            maxColumnY = 0f,
+            bleedYPx = 12f,
+            prefetchPx = 144f,
+            itemTopAt = { tops[it] },
+            itemBottomAt = { bottoms[it] },
+        )!!
+        assertTrue("tallRange=$tallRange must include row 7 and 8", 7 in tallRange && 8 in tallRange)
+        assertTrue("tallRange=$tallRange must exclude far row 19", 19 !in tallRange)
+        val shortRange = StandbyAodPolicy.resolveVisibleBlurRange(
+            itemCount = count,
+            viewportHeight = 560,
+            minColumnY = 0f,
+            maxColumnY = 0f,
+            bleedYPx = 12f,
+            prefetchPx = 144f,
+            itemTopAt = { tops[it] },
+            itemBottomAt = { bottoms[it] },
+        )!!
+        assertTrue("shortRange=$shortRange must be smaller than tallRange=$tallRange", shortRange.last < tallRange.last)
+        val scrolledRange = StandbyAodPolicy.resolveVisibleBlurRange(
+            itemCount = count,
+            viewportHeight = 700,
+            minColumnY = -700f,
+            maxColumnY = -700f,
+            bleedYPx = 12f,
+            prefetchPx = 144f,
+            itemTopAt = { tops[it] },
+            itemBottomAt = { bottoms[it] },
+        )!!
+        assertTrue("scrolledRange=$scrolledRange must advance downward", scrolledRange.first > 0 && scrolledRange.last > shortRange.last)
         assertEquals(
             AppleLyricsBlurPolicy.blurRadiusPx(
                 mode = AppleLyricsBlurPolicy.ADVANCED_MATERIAL,
@@ -1923,7 +2026,7 @@ class StandbyAodPolicyTest {
             0.01f,
         )
         assertEquals(dynamicFullBleed.rightPanelLeft, 1200f - dynamicFullBleed.rightPanelRight, 0.01f)
-        // 704x1568 预览参考画幅（3:4 动态封面）：歌名起点与渐进模糊起点单一来源保持一致（0.62..1.0 的 35% 推进比例）。
+        // 704x1568 预览参考画幅（3:4 动态封面）：歌名起点与渐进模糊起点单一来源保持一致（0.65..1.0 的 38% 推进比例）。
         val preview704 = StandbyAodPolicy.resolveLayoutMetrics(
             canvasWidth = 704f,
             canvasHeight = 1568f,
@@ -1941,8 +2044,8 @@ class StandbyAodPolicyTest {
             0.01f,
         )
         assertTrue(
-            "704x1568 3:4 预览歌名 top 应落在 700..715: actual=${preview704.rightPanelTop}",
-            preview704.rightPanelTop in 700f..715f,
+            "704x1568 3:4 预览歌名 top 应落在 846..862 (0.91 * 938.67): actual=${preview704.rightPanelTop}",
+            preview704.rightPanelTop in 846f..862f,
         )
         val preview704BlurStart = preview704.coverCoreHeight * StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION
         assertTrue(preview704.rightPanelTop > preview704BlurStart && preview704.rightPanelTop < preview704.coverSide)
@@ -2289,8 +2392,12 @@ class StandbyAodPolicyTest {
     fun `extended blur fractions and delayed bleed expansion prevent unblurred bleed exposure`() {
         assertEquals(0.72f, StandbyAodPolicy.FULL_HEIGHT_RIGHT_BLUR_START_CORE_FRACTION, 0.0001f)
         assertEquals(0.77f, StandbyAodPolicy.FULL_HEIGHT_RIGHT_ALPHA_START_CORE_FRACTION, 0.0001f)
-        assertEquals(0.62f, StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION, 0.0001f)
-        assertEquals(0.67f, StandbyAodPolicy.PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.82f, StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.87f, StandbyAodPolicy.PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION, 0.0001f)
+        assertEquals(0.056f, StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_MAX_SIGMA_FRACTION, 0.0001f)
+        assertEquals(0.35f, StandbyAodPolicy.PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS, 0.0001f)
+        assertEquals(0.50f, StandbyAodPolicy.PORTRAIT_DYNAMIC_FULL_BLEED_PANEL_TOP_BLUR_PROGRESS, 0.0001f)
+        assertEquals(0.91f, StandbyAodPolicy.PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION, 0.0001f)
         assertEquals(0.20f, StandbyAodPolicy.FULL_HEIGHT_LEFT_BLUR_MIN_CORE_FRACTION, 0.0001f)
         assertEquals(0.28f, StandbyAodPolicy.FULL_HEIGHT_LEFT_BLUR_MAX_CORE_FRACTION, 0.0001f)
 
@@ -2353,5 +2460,187 @@ class StandbyAodPolicyTest {
             "bleed pixel should be blurred strongly immediately: core=${coreSample.sigmaRightPx} bleed=${bleedSample.sigmaRightPx}",
             bleedSample.sigmaRightPx > coreSample.sigmaRightPx * 1.1f,
         )
+    }
+
+    @Test
+    fun `portrait dynamic full bleed clears 78 percent subject keeps 3_4 and distinguishes explicit source from aspect`() {
+        val dynamic = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+            isAnimatedCoverSource = true,
+        )
+        assertEquals(0f, dynamic.coverLeft, 0.01f)
+        assertEquals(1200f, dynamic.coverWidth, 0.01f)
+        assertEquals(1600f, dynamic.coverCoreHeight, 0.01f)
+        assertEquals(1600f, dynamic.coverSide, 0.01f)
+        assertEquals(1600f * 0.91f, dynamic.rightPanelTop, 0.01f)
+        assertEquals(2670f - StandbyAodPolicy.RIGHT_BOTTOM_PADDING_DP * 3f, dynamic.rightPanelBottom, 0.01f)
+        assertFalse(dynamic.isStaticFullHeightCover)
+
+        val profile = StandbyAodPolicy.resolvePortraitBottomBlurProfile(hasStaticOutwardBleed = false)
+        assertEquals(0.82f, profile.blurStartFrac, 0.0001f)
+        assertEquals(0.87f, profile.alphaStartFrac, 0.0001f)
+        assertEquals(0.056f, profile.maxSigmaFrac, 0.0001f)
+        // 人物主体 78% 处（1248px）必须零模糊、完全不透明。
+        val atSubject78 = StandbyAodPolicy.evaluateVerticalBottomProgressiveBlurSample(
+            yPx = 1600f * 0.78f,
+            widthPx = 1200f,
+            totalHeightPx = 1600f,
+            coreHeightPx = 1600f,
+            fadeFraction = 1f,
+        )
+        val atBlurActive85 = StandbyAodPolicy.evaluateVerticalBottomProgressiveBlurSample(
+            yPx = 1600f * 0.85f,
+            widthPx = 1200f,
+            totalHeightPx = 1600f,
+            coreHeightPx = 1600f,
+            fadeFraction = 1f,
+        )
+        assertEquals(0f, atSubject78.totalSigmaPx, 0.0001f)
+        assertEquals(1f, atSubject78.alpha, 0.0001f)
+        assertTrue(atBlurActive85.totalSigmaPx > 0f)
+        assertEquals(1f, atBlurActive85.alpha, 0.0001f)
+
+        // 明确区分来源：3:4 静态封面仍走静态套动态样式（1.36x 外扩 + 0.78/0.85/0.983）；
+        // 1:1 方形动态源仍走真动态 3:4 布局（无外扩 + 0.82/0.87/0.91）。
+        val staticTall = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+            isAnimatedCoverSource = false,
+        )
+        assertTrue(staticTall.isStaticFullHeightCover)
+        assertEquals(1600f, staticTall.coverCoreHeight, 0.01f)
+        assertEquals(1600f * 1.36f, staticTall.coverSide, 0.01f)
+        assertEquals(1600f * 0.983f, staticTall.rightPanelTop, 0.5f)
+
+        val animatedSquare = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 1f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+            isAnimatedCoverSource = true,
+        )
+        assertFalse(animatedSquare.isStaticFullHeightCover)
+        assertEquals(1600f, animatedSquare.coverCoreHeight, 0.01f)
+        assertEquals(1600f, animatedSquare.coverSide, 0.01f)
+        assertEquals(1600f * 0.91f, animatedSquare.rightPanelTop, 0.01f)
+
+        // 4:3 非方形静态封面保留原比例（1200x900），模糊与面板顶边跟随底边 900px 动态调整。
+        val staticWide = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 4f / 3f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+            isAnimatedCoverSource = false,
+        )
+        assertTrue(staticWide.isStaticFullHeightCover)
+        assertEquals(1200f, staticWide.coverWidth, 0.01f)
+        assertEquals(900f, staticWide.coverCoreHeight, 0.01f)
+        assertEquals(900f * 1.36f, staticWide.coverSide, 0.01f)
+        assertEquals(900f * 0.983f, staticWide.rightPanelTop, 0.5f)
+
+        // 非标准动态源 fitInside=true 时保持原比例不裁切。
+        val (sx, sy, py) = StandbyAodPolicy.computeCropTransformSpec(
+            viewWidth = 1200f,
+            viewHeight = 1600f,
+            contentWidth = 1000,
+            contentHeight = 1000,
+            fitInside = true,
+        )
+        assertEquals(1f, sx, 0.001f)
+        assertEquals(0.75f, sy, 0.001f)
+        assertEquals(0.5f, py, 0.001f)
+
+        // 静态分支保持 0.78 / 0.85 / 0.35 / 0.983 不变。
+        val staticProfile = StandbyAodPolicy.resolvePortraitBottomBlurProfile(hasStaticOutwardBleed = true)
+        assertEquals(0.78f, staticProfile.blurStartFrac, 0.0001f)
+        assertEquals(0.85f, staticProfile.alphaStartFrac, 0.0001f)
+        assertEquals(0.068f, staticProfile.maxSigmaFrac, 0.0001f)
+        val staticLayout = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1080f,
+            canvasHeight = 2400f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 1f,
+            cutoutTop = 120f,
+            cutoutBottom = 0f,
+            isAnimatedCoverSource = false,
+        )
+        assertEquals(1080f * 0.983f, staticLayout.rightPanelTop, 0.5f)
+
+        // 短屏等比缩小居中并保留 3:4 与最小可读歌词区。
+        val shortScreen = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1080f,
+            canvasHeight = 1650f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 1f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 80f,
+            cutoutBottom = 0f,
+            isAnimatedCoverSource = true,
+        )
+        val minReadableH = StandbyAodPolicy.PORTRAIT_MIN_LYRICS_PANEL_HEIGHT_DP * 3f
+        assertTrue(
+            "short screen must preserve minimum readable panel height: actual=${shortScreen.rightPanelBottom - shortScreen.rightPanelTop}",
+            shortScreen.rightPanelBottom - shortScreen.rightPanelTop >= minReadableH - 1f,
+        )
+        assertEquals("short screen must keep exact 3:4 ratio", 0.75f, shortScreen.coverWidth / shortScreen.coverCoreHeight, 0.005f)
+        assertTrue("short screen shrunk cover must be centered", shortScreen.coverLeft > 10f)
+        assertEquals(shortScreen.coverLeft, 1080f - (shortScreen.coverLeft + shortScreen.coverWidth), 0.5f)
+
+        // 进退场插值单调连续。
+        val mid = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 0.5f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+            isAnimatedCoverSource = true,
+        )
+        val std = StandbyAodPolicy.resolveLayoutMetrics(
+            canvasWidth = 1200f,
+            canvasHeight = 2670f,
+            cutoutLeft = 0f,
+            cutoutRight = 0f,
+            density = 3f,
+            fullHeightFraction = 0f,
+            coverAspectRatio = 0.75f,
+            cutoutTop = 140f,
+            cutoutBottom = 0f,
+            isAnimatedCoverSource = true,
+        )
+        assertEquals((std.rightPanelTop + dynamic.rightPanelTop) * 0.5f, mid.rightPanelTop, 0.01f)
     }
 }

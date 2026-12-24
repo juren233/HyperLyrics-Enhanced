@@ -17,6 +17,7 @@
 package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaDataSource
@@ -1207,6 +1208,7 @@ internal class StandbyAnimatedCoverPlayer(
             .roundToLong()
             .coerceAtLeast(1L)
         debugLog { "首帧就绪($trigger)，淡出 staticCoverContainer (alpha=$currentAlpha -> 0f, durationMs=$durationMs)" }
+        boundArtwork?.let { readyArtwork -> onFirstFrameReady?.invoke(readyArtwork) }
         staticCoverContainer.animate().setListener(null).cancel()
         staticCoverContainer.animate()
             .alpha(0f)
@@ -1290,6 +1292,40 @@ internal class StandbyAnimatedCoverPlayer(
         textureView.visibility = View.GONE
     }
 
+    private var portraitFitMode: Boolean = false
+    internal var onFirstFrameReady: ((StandbyAnimatedArtwork) -> Unit)? = null
+    internal val hasDisplayedVideoFrameForTest: Boolean get() = firstFrameShown && textureView.visibility == View.VISIBLE
+
+    internal fun hasDisplayedVideoFrame(): Boolean = firstFrameShown && textureView.visibility == View.VISIBLE
+
+    internal fun isDisplayingVideoUrl(url: String?): Boolean =
+        !url.isNullOrBlank() && firstFrameShown && textureView.visibility == View.VISIBLE && boundArtwork?.videoUrl == url
+
+    internal fun captureLastFrameBitmap(): Bitmap? {
+        if (!firstFrameShown || !textureView.isAvailable || textureView.width <= 0 || textureView.height <= 0) {
+            return null
+        }
+        return runCatching { textureView.bitmap }.getOrNull()
+    }
+
+    /** 切歌等待新封面期间仅暂停旧视频与在途下载，避免重复取消并保留最后一帧画面不回退不闪空。 */
+    internal fun pauseForTrackHandoff() {
+        val hadWork = playbackAllowed || currentCancelFlag != null || playerStarted
+        playbackAllowed = false
+        if (!hadWork) return
+        if (currentCancelFlag != null) {
+            cancelInFlightDownloads()
+        }
+        pausePlayer()
+    }
+
+    /** 竖屏 3:4 全出血动态封面下，非标准比例视频源改用等比 fit 居中以避免裁切主体。 */
+    fun setPortraitFitMode(enabled: Boolean) {
+        if (portraitFitMode == enabled) return
+        portraitFitMode = enabled
+        updateVideoTransform()
+    }
+
     /** 方向切换或容器尺寸变化时就地刷新视频裁剪变换，不重建或重启 MediaPlayer。 */
     fun refreshTransform() {
         updateVideoTransform()
@@ -1300,12 +1336,20 @@ internal class StandbyAnimatedCoverPlayer(
         val viewH = (if (surfaceHeight > 0) surfaceHeight else textureView.height).toFloat()
         if (viewW <= 1f || viewH <= 1f) return
         val fallbackAspect = boundArtwork?.aspectRatio ?: 1f
+        val contentRatio = when {
+            videoWidth > 0 && videoHeight > 0 -> videoWidth.toFloat() / videoHeight.toFloat()
+            fallbackAspect.isFinite() && fallbackAspect > 0f -> fallbackAspect
+            else -> viewW / viewH
+        }
+        val viewRatio = viewW / viewH
+        val fitInside = portraitFitMode && kotlin.math.abs(contentRatio - viewRatio) > 0.03f
         val (scaleX, scaleY, pivotYFraction) = StandbyAodPolicy.computeCropTransformSpec(
             viewWidth = viewW,
             viewHeight = viewH,
             contentWidth = videoWidth,
             contentHeight = videoHeight,
             fallbackAspectRatio = fallbackAspect,
+            fitInside = fitInside,
         )
         val matrix = Matrix()
         matrix.setScale(scaleX, scaleY, viewW / 2f, viewH * pivotYFraction)

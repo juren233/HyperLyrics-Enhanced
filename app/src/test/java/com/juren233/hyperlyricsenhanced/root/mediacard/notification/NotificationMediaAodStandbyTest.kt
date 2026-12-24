@@ -677,7 +677,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Artist",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                fallbackAlbumDrawable = testCoverDrawable(Color.MAGENTA),
                 timeline = timeline,
                 preparedLines = prepared,
                 activeIndex = activeIndex,
@@ -2043,6 +2043,8 @@ class NotificationMediaAodStandbyTest {
 
     @Test
     fun `first mount shows the available fallback album drawable immediately before async loading`() {
+        StandbyPlaceholderFingerprintCache.clearForTest()
+        StandbyPlaceholderFingerprintCache.prewarmForContext(activity, "com.example.music")
         val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
         try {
             standby.bind(
@@ -2050,7 +2052,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Artist",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                fallbackAlbumDrawable = testCoverDrawable(Color.MAGENTA),
                 timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 3),
                 preparedLines = listOf(preparedLine("Line")),
                 activeIndex = 0,
@@ -3155,7 +3157,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Artist",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                fallbackAlbumDrawable = testCoverDrawable(Color.BLUE),
                 timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 7),
                 preparedLines = listOf(preparedLine("Exit Probe Line")),
                 activeIndex = 0,
@@ -3546,7 +3548,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Artist",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.CYAN),
+                fallbackAlbumDrawable = testCoverDrawable(Color.CYAN),
                 timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 11),
                 preparedLines = listOf(preparedLine("Live Exit Line")),
                 activeIndex = 0,
@@ -3760,7 +3762,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Artist",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                fallbackAlbumDrawable = testCoverDrawable(Color.MAGENTA),
                 timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 12),
                 preparedLines = listOf(preparedLine("Card Scale Sync Line")),
                 activeIndex = 0,
@@ -3835,6 +3837,8 @@ class NotificationMediaAodStandbyTest {
     @Test
     @Config(qualifiers = "w400dp-h890dp-xxhdpi")
     fun `direct biometric unlock removes standby synchronously and suppresses exit animation while screen off restores normal lockscreen exit`() {
+        // 进场前确保测试封面可同步显示，避免虚拟时钟先于后台图标校验完成。
+        StandbyPlaceholderFingerprintCache.prewarmForContext(activity, "com.example.music")
         val keyguardManager = activity.getSystemService(KeyguardManager::class.java)
         shadowOf(keyguardManager).setKeyguardLocked(true)
         prefs.edit()
@@ -3861,7 +3865,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Artist",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.GREEN),
+                fallbackAlbumDrawable = testCoverDrawable(Color.GREEN),
                 timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 15),
                 preparedLines = listOf(preparedLine("Direct Unlock Line")),
                 activeIndex = 0,
@@ -3905,7 +3909,7 @@ class NotificationMediaAodStandbyTest {
                     artist = "Artist",
                     packageName = "com.example.music",
                     artworkIcon = null,
-                    fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                    fallbackAlbumDrawable = testCoverDrawable(Color.BLUE),
                     timeline = LyriconDataBridge.LyricTimelineSnapshot(emptyList(), -1, false, 16),
                     preparedLines = listOf(preparedLine("Mid Exit Direct Unlock")),
                     activeIndex = 0,
@@ -5803,7 +5807,7 @@ class NotificationMediaAodStandbyTest {
                     artist = "Artist",
                     packageName = applePkg,
                     artworkIcon = null,
-                    fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                    fallbackAlbumDrawable = testCoverDrawable(Color.BLUE),
                     timeline = timeline,
                     preparedLines = emptyList(),
                     activeIndex = -1,
@@ -6333,7 +6337,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Artist",
                 packageName = "com.example.player",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                fallbackAlbumDrawable = testCoverDrawable(Color.BLUE),
                 timeline = LyriconDataBridge.timelineSnapshot(),
                 preparedLines = emptyList(),
                 activeIndex = -1,
@@ -6384,7 +6388,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Artist",
                 packageName = "com.example.player",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                fallbackAlbumDrawable = testCoverDrawable(Color.BLUE),
                 timeline = LyriconDataBridge.timelineSnapshot(),
                 preparedLines = emptyList(),
                 activeIndex = -1,
@@ -8010,7 +8014,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Tester",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                fallbackAlbumDrawable = testCoverDrawable(Color.BLUE),
                 timeline = timeline,
                 preparedLines = prepared,
                 activeIndex = activeIndex,
@@ -8068,7 +8072,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Tester",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                fallbackAlbumDrawable = testCoverDrawable(Color.BLUE),
                 timeline = timeline,
                 preparedLines = prepared,
                 activeIndex = activeIndex,
@@ -8094,7 +8098,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Tester",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.BLUE),
+                fallbackAlbumDrawable = testCoverDrawable(Color.BLUE),
                 timeline = timeline,
                 preparedLines = prepared,
                 activeIndex = activeIndex,
@@ -8163,7 +8167,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Tester",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                fallbackAlbumDrawable = testCoverDrawable(Color.MAGENTA),
                 timeline = timeline,
                 preparedLines = prepared,
                 activeIndex = activeIndex,
@@ -8195,7 +8199,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Tester",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                fallbackAlbumDrawable = testCoverDrawable(Color.MAGENTA),
                 timeline = timeline,
                 preparedLines = prepared,
                 activeIndex = activeIndex,
@@ -8432,7 +8436,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Tester",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.CYAN),
+                fallbackAlbumDrawable = testCoverDrawable(Color.CYAN),
                 timeline = timeline,
                 preparedLines = prepared,
                 activeIndex = activeIndex,
@@ -8692,7 +8696,7 @@ class NotificationMediaAodStandbyTest {
                 artist = "Tester",
                 packageName = "com.example.music",
                 artworkIcon = null,
-                fallbackAlbumDrawable = ColorDrawable(Color.MAGENTA),
+                fallbackAlbumDrawable = testCoverDrawable(Color.MAGENTA),
                 timeline = timeline,
                 preparedLines = prepared,
                 activeIndex = activeIndex,
@@ -9572,6 +9576,680 @@ class NotificationMediaAodStandbyTest {
             standby.isExiting || state.standbyOverlay == null,
         )
         assertEquals(View.GONE, cardOverlay.root.visibility)
+    }
+
+    private fun testCoverDrawable(color: Int): android.graphics.drawable.BitmapDrawable {
+        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(color)
+        }
+        return android.graphics.drawable.BitmapDrawable(activity.resources, bmp)
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `portrait full height source and aspect changes animate panelTop smoothly without jump or lyrics reset`() {
+        val outDir = java.io.File("build/reports/standby-portrait-geometry-transition").apply { mkdirs() }
+        val sb = StringBuilder()
+        val appleProvider = com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
+            .OFFICIAL_PROVIDER_PACKAGE_PREFIX + "applemusic"
+        val applePkg = com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
+            .APPLE_MUSIC_PACKAGE_NAME
+        val origLyricPkg = LyriconDataBridge.currentLyricPackageName
+        val origSong = LyriconDataBridge.currentSong
+        val prefs = activity.getSharedPreferences("test_standby_geo", android.content.Context.MODE_PRIVATE)
+        com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.clearPlayers(setOf(applePkg))
+        val rootContainer = FrameLayout(activity)
+        activity.setContentView(rootContainer)
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            standby.root.layoutParams = FrameLayout.LayoutParams(1200, 2670)
+            standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT)
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY)
+            val heightSpec = View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY)
+            fun doLayout() {
+                rootContainer.measure(widthSpec, heightSpec)
+                rootContainer.layout(0, 0, 1200, 2670)
+            }
+            doLayout()
+
+            LyriconDataBridge.currentLyricPackageName = appleProvider
+            LyriconDataBridge.updateSong(
+                Song(
+                    id = "geo-song-1",
+                    name = "Geometry Song",
+                    artist = "Artist",
+                    lyrics = (0..5).map { idx ->
+                        RichLyricLine(begin = idx * 3_000L, end = (idx + 1) * 3_000L, text = "Lyric line $idx")
+                    },
+                ),
+            )
+            val lines = (0..5).map { idx -> preparedLine("Lyric line $idx") }
+            val style = lockScreenAodTextStyle(prefs).copy(
+                lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+                standbyAnimatedCoverMode = RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
+                standbyOrientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            )
+            val timeline = LyriconDataBridge.timelineSnapshot()
+            fun bind(title: String = "Geometry Song") {
+                standby.bind(
+                    title = title,
+                    artist = "Artist",
+                    packageName = applePkg,
+                    artworkIcon = null,
+                    fallbackAlbumDrawable = null,
+                    timeline = timeline,
+                    preparedLines = lines,
+                    activeIndex = 2,
+                    style = style,
+                    simplifyTraditional = false,
+                    removeCjkSpaces = false,
+                    playing = true,
+                    aodActive = true,
+                    mainTypeface = null,
+                    secondaryTypeface = null,
+                )
+                doLayout()
+            }
+            fun cacheAnimated(aspect: Float) {
+                val frame = com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
+                    .decodeAnimatedArtwork(
+                        com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
+                            .encodeAnimatedArtwork(
+                                currentId = "geo-song-1",
+                                currentTitle = "Geometry Song",
+                                currentArtist = "Artist",
+                                albumId = "alb-geo",
+                                videoUrl = "https://127.0.0.1/geo.m3u8",
+                                aspectRatio = aspect,
+                            ),
+                    )!!
+                com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.accept(
+                    providerPackageName = appleProvider,
+                    playerPackageName = applePkg,
+                    frame = frame,
+                )
+            }
+
+            // 初始绑定：静态 1:1 全高样式（直接落位）。
+            bind()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            doLayout()
+            val expectedStatic = StandbyAodPolicy.resolveLayoutMetrics(
+                canvasWidth = 1200f,
+                canvasHeight = 2670f,
+                cutoutLeft = 0f,
+                cutoutRight = 0f,
+                density = activity.resources.displayMetrics.density,
+                fullHeightFraction = 1f,
+                coverAspectRatio = 1f,
+                isAnimatedCoverSource = false,
+            )
+            val expectedDyn = StandbyAodPolicy.resolveLayoutMetrics(
+                canvasWidth = 1200f,
+                canvasHeight = 2670f,
+                cutoutLeft = 0f,
+                cutoutRight = 0f,
+                density = activity.resources.displayMetrics.density,
+                fullHeightFraction = 1f,
+                coverAspectRatio = 0.75f,
+                isAnimatedCoverSource = true,
+            )
+            val staticPanelTop = expectedStatic.rightPanelTop
+            val dynPanelTop = expectedDyn.rightPanelTop
+            val fixedBottom = expectedStatic.rightPanelBottom
+            assertEquals(fixedBottom, expectedDyn.rightPanelBottom, 0.5f)
+            assertTrue("Expected dynamic 3:4 panelTop > static 1:1 panelTop", dynPanelTop > staticPanelTop + 100f)
+            assertEquals(staticPanelTop, standby.currentDisplayedPanelTopForTest, 1f)
+
+            // 模拟已初始化滚动位置，验证过渡期间不会被逐帧重置。
+            standby.lyricsColumn.translationY = -123.5f
+
+            // 1) 静态 1:1 → 动态 3:4：首帧无跳、底边固定、单调下移、歌词 translationY 不被重置。
+            cacheAnimated(0.75f)
+            bind()
+            assertTrue("Portrait source change must animate smoothly", standby.isPortraitGeometryAnimatingForTest)
+            val firstFrameTop = standby.currentDisplayedPanelTopForTest
+            assertEquals("Frame 0 must stay at old static panelTop (zero jump)", staticPanelTop, firstFrameTop, 1f)
+
+            val samplesStaticToDyn = ArrayList<Float>()
+            samplesStaticToDyn += firstFrameTop
+            repeat(12) { step ->
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40))
+                doLayout()
+                val topNow = standby.currentDisplayedPanelTopForTest
+                samplesStaticToDyn += topNow
+                assertEquals("Bottom edge must stay fixed during transition", fixedBottom, standby.rightPanel.bottom.toFloat(), 2f)
+                assertEquals("Lyrics translationY must not be reset on panel resize frame", -123.5f, standby.lyricsColumn.translationY, 0.5f)
+                if (step == 2) {
+                    // 重复 bind 同目标不得重启或回跳
+                    bind()
+                    assertTrue("Duplicate bind must keep animation running", standby.isPortraitGeometryAnimatingForTest)
+                    assertTrue("Duplicate bind must not jump back", standby.currentDisplayedPanelTopForTest >= topNow - 0.5f)
+                }
+            }
+            for (i in 1 until samplesStaticToDyn.size) {
+                assertTrue(
+                    "Static->Dynamic panelTop must be monotonically non-decreasing: $samplesStaticToDyn",
+                    samplesStaticToDyn[i] >= samplesStaticToDyn[i - 1] - 0.5f,
+                )
+            }
+            assertEquals(dynPanelTop, standby.currentDisplayedPanelTopForTest, 1.5f)
+            sb.appendLine("STATIC_TO_DYN: $samplesStaticToDyn")
+
+            // 2) 动态 3:4 → 静态 1:1，并在 ~120ms 快速反向回动态 3:4，检查无缝续接。
+            com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.clearPlayers(setOf(applePkg))
+            bind()
+            assertTrue(standby.isPortraitGeometryAnimatingForTest)
+            assertEquals("Reverse start must stay at dynamic panelTop", dynPanelTop, standby.currentDisplayedPanelTopForTest, 1.5f)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
+            doLayout()
+            val midBeforeReverse = standby.currentDisplayedPanelTopForTest
+            assertTrue("Should be mid-flight before reverse: $midBeforeReverse (between $staticPanelTop and $dynPanelTop)", midBeforeReverse > staticPanelTop + 10f && midBeforeReverse < dynPanelTop - 10f)
+
+            cacheAnimated(0.75f)
+            bind()
+            assertTrue(standby.isPortraitGeometryAnimatingForTest)
+            val afterReverseStart = standby.currentDisplayedPanelTopForTest
+            assertEquals("Mid-flight reverse must continue from exact displayed panelTop", midBeforeReverse, afterReverseStart, 1.5f)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS + 100L))
+            doLayout()
+            assertEquals(dynPanelTop, standby.currentDisplayedPanelTopForTest, 1.5f)
+            sb.appendLine("MID_REVERSE: mid=$midBeforeReverse afterReverseStart=$afterReverseStart final=${standby.currentDisplayedPanelTopForTest}")
+
+            // 3) 隐藏/释放取消检查。
+            com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.clearPlayers(setOf(applePkg))
+            bind()
+            assertTrue(standby.isPortraitGeometryAnimatingForTest)
+            standby.onHostVisibilityChanged(false)
+            assertFalse("Hide must cancel portrait geometry animation", standby.isPortraitGeometryAnimatingForTest)
+
+            // 4) 输出真实 Standby View 渲染帧序列（首帧 / 中间 / 完成，含合成测试封面与标题/歌词）。
+            val thumbW = 300
+            val thumbH = 668
+            val synthCover = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888).apply {
+                val c = android.graphics.Canvas(this)
+                c.drawColor(Color.rgb(34, 62, 108))
+                c.drawCircle(200f, 175f, 110f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(220, 150, 92) })
+                c.drawRect(0f, 290f, 400f, 400f, android.graphics.Paint().apply { color = Color.rgb(24, 38, 66) })
+            }
+            standby.commitArtworkForTest(synthCover, MediaFlowArtwork.prepare(synthCover, blur = false))
+            val labels = listOf("首帧(静态1:1)", "过渡中(~120ms)", "完成(动态3:4)")
+            val sheet = Bitmap.createBitmap(thumbW * 3, thumbH + 56, Bitmap.Config.ARGB_8888)
+            val sc = android.graphics.Canvas(sheet)
+            sc.drawColor(Color.rgb(12, 12, 16))
+            val lp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.LTGRAY; textSize = 18f }
+            fun snapView(col: Int, caption: String) {
+                val full = Bitmap.createBitmap(1200, 2670, Bitmap.Config.ARGB_8888)
+                standby.root.draw(android.graphics.Canvas(full))
+                val scaled = Bitmap.createScaledBitmap(full, thumbW, thumbH, true)
+                sc.drawBitmap(scaled, (col * thumbW).toFloat(), 0f, null)
+                sc.drawText(caption, col * thumbW + 10f, thumbH + 28f, lp)
+                full.recycle()
+                scaled.recycle()
+            }
+            // 重新从静态 1:1 切到动态 3:4 采集真实 View 渲染帧
+            com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.clearPlayers(setOf(applePkg))
+            standby.onHostVisibilityChanged(true)
+            bind()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS + 100L))
+            doLayout()
+            cacheAnimated(0.75f)
+            bind()
+            snapView(0, "${labels[0]} y=${standby.currentDisplayedPanelTopForTest.toInt()}")
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
+            doLayout()
+            snapView(1, "${labels[1]} y=${standby.currentDisplayedPanelTopForTest.toInt()}")
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS + 100L))
+            doLayout()
+            snapView(2, "${labels[2]} y=${standby.currentDisplayedPanelTopForTest.toInt()}")
+            sc.drawText("Synthetic cover + Robolectric View render (not real GPU/OLED)", 10f, thumbH + 50f, lp)
+            java.io.FileOutputStream(java.io.File(outDir, "transition_frames.png")).use {
+                sheet.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            java.io.File(outDir, "transition_report.txt").writeText(sb.toString())
+        } finally {
+            standby.release()
+            com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.clearPlayers(setOf(applePkg))
+            LyriconDataBridge.currentLyricPackageName = origLyricPkg
+            LyriconDataBridge.currentSong = origSong
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w400dp-h890dp-xxhdpi")
+    fun `standby artwork rejects app icon and system placeholders without dropping real low res art and handles stale callbacks`() {
+        // 1) 占位 drawable 过滤验证：不按小尺寸/颜色盲删真实低清封面。
+        assertTrue(
+            "ColorDrawable placeholder must be rejected",
+            isStandbyFallbackPlaceholderDrawable(activity, activity.packageName, android.graphics.drawable.ColorDrawable(Color.BLACK)),
+        )
+        assertTrue(
+            "GradientDrawable placeholder must be rejected",
+            isStandbyFallbackPlaceholderDrawable(activity, activity.packageName, android.graphics.drawable.GradientDrawable()),
+        )
+        val vector = android.graphics.drawable.VectorDrawable()
+        assertTrue(
+            "VectorDrawable placeholder must be rejected",
+            isStandbyFallbackPlaceholderDrawable(activity, activity.packageName, vector),
+        )
+        val adaptive = android.graphics.drawable.AdaptiveIconDrawable(
+            android.graphics.drawable.ColorDrawable(Color.DKGRAY),
+            android.graphics.drawable.ColorDrawable(Color.WHITE),
+        )
+        assertTrue(
+            "AdaptiveIconDrawable app icon must be rejected",
+            isStandbyFallbackPlaceholderDrawable(activity, activity.packageName, adaptive),
+        )
+        val layeredPlaceholder = android.graphics.drawable.LayerDrawable(
+            arrayOf(android.graphics.drawable.ColorDrawable(Color.BLACK), android.graphics.drawable.VectorDrawable()),
+        )
+        assertTrue(
+            "LayerDrawable of only placeholders must be rejected",
+            isStandbyFallbackPlaceholderDrawable(activity, activity.packageName, layeredPlaceholder),
+        )
+
+        // 与当前包桌面图标一致的位图必须被拦截。
+        val appIconBmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            val c = android.graphics.Canvas(this)
+            c.drawColor(Color.rgb(20, 140, 220))
+            c.drawCircle(32f, 32f, 18f, android.graphics.Paint().apply { color = Color.WHITE })
+        }
+        val appIconDrawable = android.graphics.drawable.BitmapDrawable(activity.resources, appIconBmp)
+        shadowOf(activity.packageManager).setApplicationIcon(activity.packageName, appIconDrawable)
+        val sameAsAppIcon = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            val c = android.graphics.Canvas(this)
+            c.drawColor(Color.rgb(20, 140, 220))
+            c.drawCircle(32f, 32f, 18f, android.graphics.Paint().apply { color = Color.WHITE })
+        }
+        assertTrue(
+            "Bitmap matching launcher app icon must be rejected",
+            isStandbyFallbackPlaceholderDrawable(
+                activity,
+                activity.packageName,
+                android.graphics.drawable.BitmapDrawable(activity.resources, sameAsAppIcon),
+                snapshotBitmap = sameAsAppIcon,
+            ),
+        )
+
+        // 真实低清封面（即便只有 48×48、偏暗配色）绝不误杀。
+        val realLowRes = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888).apply {
+            val c = android.graphics.Canvas(this)
+            c.drawColor(Color.rgb(32, 24, 28))
+            c.drawRect(4f, 6f, 44f, 30f, android.graphics.Paint().apply { color = Color.rgb(190, 90, 70) })
+            c.drawCircle(18f, 36f, 8f, android.graphics.Paint().apply { color = Color.rgb(70, 160, 130) })
+        }
+        assertFalse(
+            "Real low-res album cover must NOT be dropped",
+            isStandbyFallbackPlaceholderDrawable(
+                activity,
+                activity.packageName,
+                android.graphics.drawable.BitmapDrawable(activity.resources, realLowRes),
+                snapshotBitmap = realLowRes,
+            ),
+        )
+        // LayerDrawable 包裹真实封面也不得误杀。
+        val layeredReal = android.graphics.drawable.LayerDrawable(
+            arrayOf(
+                android.graphics.drawable.ColorDrawable(Color.BLACK),
+                android.graphics.drawable.BitmapDrawable(activity.resources, realLowRes),
+            ),
+        )
+        assertFalse(
+            "LayerDrawable wrapping real bitmap must NOT be dropped",
+            isStandbyFallbackPlaceholderDrawable(activity, activity.packageName, layeredReal, snapshotBitmap = realLowRes),
+        )
+
+        // 1b) artworkIcon 入口：仅过滤可证实匹配应用图标/已知占位的资源或位图，不泛杀矢量或小图。
+        StandbyPlaceholderFingerprintCache.clearForTest()
+        assertFalse(
+            "artworkIcon entry must NOT blanket-reject arbitrary VectorDrawable",
+            isStandbyConfirmedPlaceholderDrawable(activity, activity.packageName, android.graphics.drawable.VectorDrawable()),
+        )
+        assertFalse(
+            "artworkIcon entry must NOT reject real small 48x48 cover",
+            isStandbyConfirmedPlaceholderDrawable(
+                activity,
+                activity.packageName,
+                android.graphics.drawable.BitmapDrawable(activity.resources, realLowRes),
+                snapshotBitmap = realLowRes,
+            ),
+        )
+        assertTrue(
+            "artworkIcon entry MUST reject bitmap matching launcher app icon",
+            isStandbyConfirmedPlaceholderDrawable(
+                activity,
+                activity.packageName,
+                android.graphics.drawable.BitmapDrawable(activity.resources, sameAsAppIcon),
+                snapshotBitmap = sameAsAppIcon,
+            ),
+        )
+
+        // 1c) 未预热（未确认）包在主线程禁止首帧直出 fallback，避免闪出占位。
+        val unseenPkg = "com.example.unseen.placeholder"
+        StandbyPlaceholderFingerprintCache.clearForTest()
+        assertFalse(
+            "Unconfirmed package fallback must NOT instant-display on main thread",
+            StandbyPlaceholderFingerprintCache.isConfirmedSafeForInstantDisplay(
+                activity,
+                unseenPkg,
+                android.graphics.drawable.BitmapDrawable(activity.resources, realLowRes),
+            ),
+        )
+        StandbyPlaceholderFingerprintCache.prewarmForContext(activity, unseenPkg)
+        assertTrue(
+            "Verified real BitmapDrawable may instant-display once fingerprint cache is warmed",
+            StandbyPlaceholderFingerprintCache.isConfirmedSafeForInstantDisplay(
+                activity,
+                unseenPkg,
+                android.graphics.drawable.BitmapDrawable(activity.resources, realLowRes),
+            ),
+        )
+
+        // 2) 验证 loadCoverBitmap 末尾已彻底删除 getApplicationIcon 兜底。
+        val loadMethod = Class.forName(
+            "com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAodStandbyOverlayKt",
+        ).getDeclaredMethod(
+            "loadCoverBitmap",
+            android.content.Context::class.java,
+            String::class.java,
+            android.graphics.drawable.Icon::class.java,
+            String::class.java,
+            Bitmap::class.java,
+        ).apply { isAccessible = true }
+        val loadedNull = loadMethod.invoke(null, activity, "No Cover Track", null, activity.packageName, null)
+        assertNull("loadCoverBitmap must return null instead of falling back to appIcon", loadedNull)
+
+        // 3) 真实 StandbyOverlay 生命周期：冷启动无图用背景、切歌等待保持旧封面与原几何、延迟/空结果/重复刷新/快切A→B→C、缓存命中失效旧请求、交叉淡入连续帧、释放清理。
+        StandbyArtworkCache.clear()
+        val outDir = java.io.File("build/reports/standby-cover-handoff").apply { mkdirs() }
+        val report = StringBuilder()
+        val prefs = activity.getSharedPreferences("test_standby_handoff", android.content.Context.MODE_PRIVATE)
+        val rootContainer = FrameLayout(activity)
+        activity.setContentView(rootContainer)
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            standby.root.layoutParams = FrameLayout.LayoutParams(1200, 2670)
+            standby.root.updateOrientationMode(RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT)
+            val widthSpec = View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY)
+            val heightSpec = View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY)
+            fun doLayout() {
+                rootContainer.measure(widthSpec, heightSpec)
+                rootContainer.layout(0, 0, 1200, 2670)
+            }
+            doLayout()
+            val updateArtworkMethod = StandbyOverlay::class.java.getDeclaredMethod(
+                "updateArtwork",
+                String::class.java,
+                String::class.java,
+                String::class.java,
+                android.graphics.drawable.Icon::class.java,
+                android.graphics.drawable.Drawable::class.java,
+                Boolean::class.javaPrimitiveType,
+            ).apply { isAccessible = true }
+            val commitMethod = StandbyOverlay::class.java.getDeclaredMethod(
+                "commitArtwork",
+                Bitmap::class.java,
+                MediaFlowArtwork::class.java,
+                Boolean::class.javaPrimitiveType,
+            ).apply { isAccessible = true }
+            val style = lockScreenAodTextStyle(prefs).copy(
+                lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+                standbyAnimatedCoverMode = RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS,
+                standbyOrientationMode = RootConstants.AOD_STANDBY_ORIENTATION_PORTRAIT,
+            )
+            fun bindTrack(title: String, artist: String, fallback: android.graphics.drawable.Drawable? = null, ver: Int) {
+                LyriconDataBridge.updateSong(
+                    Song(
+                        id = "song-$ver",
+                        name = title,
+                        artist = artist,
+                        lyrics = listOf(RichLyricLine(begin = 0L, end = 5_000L, text = "Line of $title")),
+                    ),
+                )
+                standby.bind(
+                    title = title,
+                    artist = artist,
+                    packageName = activity.packageName,
+                    artworkIcon = null,
+                    fallbackAlbumDrawable = fallback,
+                    timeline = LyriconDataBridge.timelineSnapshot(),
+                    preparedLines = listOf(preparedLine("Line of $title")),
+                    activeIndex = 0,
+                    style = style,
+                    simplifyTraditional = false,
+                    removeCjkSpaces = false,
+                    playing = true,
+                    aodActive = true,
+                    mainTypeface = null,
+                    secondaryTypeface = null,
+                )
+                doLayout()
+            }
+
+            // (a) 冷启动 + 占位 ColorDrawable：不得直出占位，背景保持透明由流体承接。
+            updateArtworkMethod.invoke(standby, "Cold", "A", activity.packageName, null, android.graphics.drawable.ColorDrawable(Color.BLACK), true)
+            assertNull("Cold start placeholder must not render in coverImageView", standby.coverImageView.drawable)
+            assertNull("Cold start no-cover staticCoverContainer background must stay transparent", standby.staticCoverBackgroundColorForTest)
+            report.appendLine("COLD_START: drawable=null bg=null (fluid bg shows through)")
+
+            // 同 token 空结果有界重试：超过 3 次后停止重复投递。
+            standby.commitArtworkForTest(null, null)
+            repeat(6) {
+                updateArtworkMethod.invoke(standby, "Cold", "A", activity.packageName, null, null, true)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+            }
+            assertTrue("Empty artwork retries must be bounded (<=3), got ${standby.artworkEmptyRetryCountForTest}", standby.artworkEmptyRetryCountForTest <= 3)
+
+            // (b) Song A（合成纹理暖红 1:1 真实封面）就绪并显示，记录原几何 panelTop。
+            bindTrack("SongA", "ArtistA", fallback = null, ver = 1)
+            val songABmp = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888).apply {
+                val c = android.graphics.Canvas(this)
+                c.drawColor(Color.rgb(122, 34, 42))
+                c.drawCircle(200f, 165f, 108f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(228, 124, 96) })
+                c.drawRect(0f, 285f, 400f, 400f, android.graphics.Paint().apply { color = Color.rgb(74, 20, 28) })
+            }
+            val songAFlow = MediaFlowArtwork.prepare(songABmp, blur = false)!!
+            standby.commitArtworkForTest(songABmp, songAFlow)
+            doLayout()
+            assertSame(songABmp, standby.currentCoverBitmapForTest)
+            assertNotNull("Real cover should restore backing color", standby.staticCoverBackgroundColorForTest)
+            val panelTopA = standby.currentDisplayedPanelTopForTest
+
+            // (b2) 同曲目仅歌词版本号变化（isSongVersionChanged）不得进入封面等待。
+            bindTrack("SongA", "ArtistA", fallback = null, ver = 2)
+            assertFalse(
+                "Same-track songVersion change must NOT enter waitingForNewTrackCover",
+                standby.waitingForNewTrackCoverForTest,
+            )
+
+            // (c) 切歌 Song A -> Song B（无封面/占位/空结果/重复刷新）：标题歌词更新，A 封面与原几何全程保持不清空/不回收/不淡出！
+            bindTrack("SongB", "ArtistB", fallback = android.graphics.drawable.ColorDrawable(Color.BLACK), ver = 3)
+            assertTrue("Switch to SongB with visible SongA must enter waiting state", standby.waitingForNewTrackCoverForTest)
+            val seqB = standby.artworkRequestSeqForTest
+            commitMethod.invoke(standby, null, null, true)
+            repeat(4) {
+                bindTrack("SongB", "ArtistB", fallback = null, ver = 3)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(30))
+                doLayout()
+            }
+            assertFalse("SongA bitmap must NOT be recycled while waiting for SongB", songABmp.isRecycled)
+            assertSame("SongA must stay displayed while SongB has empty/placeholder result", songABmp, standby.currentCoverBitmapForTest)
+            assertNotNull("Backing color must stay intact while holding SongA", standby.staticCoverBackgroundColorForTest)
+            assertEquals("Geometry panelTop must NOT change while waiting for SongB", panelTopA, standby.currentDisplayedPanelTopForTest, 1f)
+            assertEquals(1f, standby.coverImageView.alpha, 0.001f)
+            report.appendLine("HOLD_A_FOR_B: waiting=${standby.waitingForNewTrackCoverForTest} recycled=${songABmp.isRecycled} panelTop=$panelTopA")
+
+            // 拍摄真实 View 帧图（首帧 A / 等待 B 保留 A 封面+B 标题歌词 / C 交叉淡入中 / 完成 C）
+            val thumbW = 280
+            val thumbH = 623
+            val sheet = Bitmap.createBitmap(4 * thumbW, thumbH + 56, Bitmap.Config.ARGB_8888)
+            val sc = android.graphics.Canvas(sheet)
+            sc.drawColor(Color.rgb(12, 12, 16))
+            val lp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.LTGRAY; textSize = 17f }
+            fun snapRealView(col: Int, caption: String) {
+                val full = Bitmap.createBitmap(1200, 2670, Bitmap.Config.ARGB_8888)
+                standby.root.draw(android.graphics.Canvas(full))
+                val scaled = Bitmap.createScaledBitmap(full, thumbW, thumbH, true)
+                sc.drawBitmap(scaled, (col * thumbW).toFloat(), 0f, null)
+                sc.drawText(caption, col * thumbW + 10f, thumbH + 28f, lp)
+                full.recycle()
+                scaled.recycle()
+            }
+            // 先切回 A 拍首帧，再切 B 拍等待帧
+            bindTrack("SongA", "ArtistA", fallback = null, ver = 4)
+            standby.commitArtworkForTest(songABmp, songAFlow)
+            doLayout()
+            snapRealView(0, "首帧 SongA")
+            bindTrack("SongB", "ArtistB", fallback = android.graphics.drawable.ColorDrawable(Color.BLACK), ver = 5)
+            commitMethod.invoke(standby, null, null, true)
+            doLayout()
+            snapRealView(1, "等待 B(保持A+B词)")
+
+            // (d) 快切 B -> C（新曲 C 合成纹理蓝 4:5 封面到达）：B 序列号已失效，A 与 C 平滑交叉淡入并同步推进布局。
+            bindTrack("SongC", "ArtistC", fallback = null, ver = 6)
+            val seqC = standby.artworkRequestSeqForTest
+            assertTrue("Fast switch B->C must invalidate B requestSeq ($seqC > $seqB)", seqC > seqB)
+            assertSame("SongA must hold until SongC arrives", songABmp, standby.currentCoverBitmapForTest)
+
+            val songCBmp = Bitmap.createBitmap(400, 500, Bitmap.Config.ARGB_8888).apply {
+                val c = android.graphics.Canvas(this)
+                c.drawColor(Color.rgb(28, 72, 134))
+                c.drawCircle(200f, 195f, 118f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(112, 186, 240) })
+                c.drawRect(0f, 350f, 400f, 500f, android.graphics.Paint().apply { color = Color.rgb(18, 42, 82) })
+            }
+            val songCFlow = MediaFlowArtwork.prepare(songCBmp, blur = false)!!
+            commitMethod.invoke(standby, songCBmp, songCFlow, true)
+            assertFalse("Waiting state must clear when SongC real cover commits", standby.waitingForNewTrackCoverForTest)
+            assertTrue("Crossfade A->C must start when SongC arrives", standby.isCoverCrossfadeRunningForTest)
+            assertSame("Underlay must hold SongA during crossfade", songABmp, (standby.coverUnderlayView.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap)
+            assertSame("Overlay must hold SongC during crossfade", songCBmp, (standby.coverImageView.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap)
+
+            val frameAlphas = ArrayList<Float>()
+            val stepMs = listOf(0L, 60L, 80L, 80L, 80L, 140L)
+            stepMs.forEachIndexed { idx, dt ->
+                if (dt > 0L) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(dt))
+                doLayout()
+                val a = standby.coverImageView.alpha
+                frameAlphas += a
+                if (idx == 2) snapRealView(2, "交叉淡入 a=${"%.2f".format(a)}")
+            }
+            snapRealView(3, "完成 SongC")
+            sc.drawText("Synthetic covers + real Robolectric Standby View render (not real GPU/OLED/video)", 10f, thumbH + 50f, lp)
+            assertEquals("Crossfade must end opaque at alpha=1", 1f, frameAlphas.last(), 0.001f)
+            assertTrue("Crossfade start must be near 0", frameAlphas.first() <= 0.05f)
+            for (i in 1 until frameAlphas.size) {
+                assertTrue("Crossfade alpha must be monotonically non-decreasing: $frameAlphas", frameAlphas[i] >= frameAlphas[i - 1] - 0.001f)
+            }
+            java.io.FileOutputStream(java.io.File(outDir, "handoff_crossfade_frames.png")).use {
+                sheet.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            report.appendLine("CROSSFADE_A_TO_C_ALPHAS: $frameAlphas")
+
+            // (d2) 动态视频状态可控替身验证：
+            // - 同 URL 复用直接结束等待；
+            // - 稳定播放时迟到同曲静图只更新隐藏后备，不改变 staticCoverContainer.alpha (保持 0f)；
+            // - 新视频尚未首帧时新曲静图先到，几何先跟可见静态，再随首帧切到动态；
+            // - 抓帧失败且无静态后备时 pauseForTrackHandoff 不清空唯一旧视频帧。
+            val player = requireNotNull(standby.animatedCoverPlayerForTest)
+            val boundArtworkField = StandbyAnimatedCoverPlayer::class.java.getDeclaredField("boundArtwork").apply { isAccessible = true }
+            val firstFrameField = StandbyAnimatedCoverPlayer::class.java.getDeclaredField("firstFrameShown").apply { isAccessible = true }
+            val artSameUrl = com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtwork(
+                currentId = "id-same",
+                currentTitle = "Same",
+                currentArtist = "Artist",
+                albumId = "alb-same",
+                videoUrl = "https://127.0.0.1/same.m3u8",
+                previewImageUrl = "",
+                aspectRatio = 0.75f,
+            )
+            boundArtworkField.set(player, artSameUrl)
+            firstFrameField.setBoolean(player, true)
+            standby.coverTextureView?.visibility = View.VISIBLE
+            standby.staticCoverContainer.alpha = 0f
+
+            // 稳定视频时迟到同曲静图 -> 只更新隐藏后备，alpha 保持 0f，且仍继续走共有尾部更新流体背景（避免沿用旧曲 A 背景）
+            standby.flowBackground.syncToHandoffFrame(0f, artwork = songCFlow)
+            val flowBeforeLateStatic = standby.flowBackground.displayedArtwork
+            assertSame("Before late static arrives, flow still matches SongC", songCFlow, flowBeforeLateStatic)
+            val waitingField = StandbyOverlay::class.java.getDeclaredField("waitingForNewTrackCover").apply { isAccessible = true }
+            waitingField.setBoolean(standby, false)
+            val lateStaticBmp = Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.MAGENTA) }
+            val lateStaticFlow = MediaFlowArtwork.prepare(lateStaticBmp, blur = false)!!
+            commitMethod.invoke(standby, lateStaticBmp, lateStaticFlow, true)
+            assertEquals("Late same-track static art must NOT cover active video", 0f, standby.staticCoverContainer.alpha, 0.001f)
+            assertEquals("Active video TextureView must remain VISIBLE", View.VISIBLE, standby.textureViewVisibilityForTest)
+            assertSame(lateStaticBmp, standby.currentCoverBitmapForTest)
+            assertSame("Shared tail must update flowBackground to new artwork even while video is playing", lateStaticFlow, standby.flowBackground.displayedArtwork)
+            assertTrue("Flow artwork must have updated from previous track", standby.flowBackground.displayedArtwork !== flowBeforeLateStatic)
+
+            // 同 URL 复用直接结束等待
+            waitingField.setBoolean(standby, true)
+            val applyAnimMethod = StandbyOverlay::class.java.getDeclaredMethod(
+                "applyAnimatedCoverState",
+                com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtwork::class.java,
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+            ).apply { isAccessible = true }
+            applyAnimMethod.invoke(standby, artSameUrl, RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS, true)
+            assertFalse("Reusing currently displayed video URL must immediately exit waiting state", standby.waitingForNewTrackCoverForTest)
+
+            // 抓帧失败且无静态后备 -> 保持唯一旧视频帧（TextureView 仍可见）
+            standby.coverImageView.setImageDrawable(null)
+            StandbyOverlay::class.java.getDeclaredField("ownedCoverBitmap").apply { isAccessible = true }.set(standby, null)
+            firstFrameField.setBoolean(player, true)
+            standby.coverTextureView?.visibility = View.VISIBLE
+            waitingField.setBoolean(standby, true)
+            val artNewUrl = com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtwork(
+                currentId = "id-new",
+                currentTitle = "New",
+                currentArtist = "Artist",
+                albumId = "alb-new",
+                videoUrl = "https://127.0.0.1/new.m3u8",
+                previewImageUrl = "",
+                aspectRatio = 0.75f,
+            )
+            applyAnimMethod.invoke(standby, artNewUrl, RootConstants.AOD_STANDBY_ANIMATED_COVER_ALWAYS, true)
+            assertEquals("Capture failure with no static backing must keep old TextureView VISIBLE", View.VISIBLE, standby.textureViewVisibilityForTest)
+            assertTrue("Must remain waiting until new real frame/static arrives", standby.waitingForNewTrackCoverForTest)
+
+            // 新视频未首帧前新曲静图先到 -> 几何先跟可见静态，再随首帧切动态
+            firstFrameField.setBoolean(player, false)
+            StandbyOverlay::class.java.getDeclaredField("pendingTrackAnimatedArtwork").apply { isAccessible = true }.set(standby, artNewUrl)
+            val preVideoStatic = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.YELLOW) }
+            commitMethod.invoke(standby, preVideoStatic, MediaFlowArtwork.prepare(preVideoStatic, blur = false)!!, true)
+            assertTrue("Static arriving before pending video first frame must set showingStaticWhileAwaitingVideo", standby.showingStaticWhileAwaitingVideoForTest)
+            assertEquals("Geometry must follow visible static cover first", false, standby.currentIsAnimatedCoverSourceForTest)
+            player.onFirstFrameReady?.invoke(artNewUrl)
+            assertFalse("First frame ready must clear showingStaticWhileAwaitingVideo", standby.showingStaticWhileAwaitingVideoForTest)
+            assertEquals("Geometry must switch to dynamic once first frame arrives", true, standby.currentIsAnimatedCoverSourceForTest)
+            report.appendLine("DYNAMIC_GUARDS: lateStaticAlpha=0.0 sameUrlCleared=true captureFailKeptTex=true staticBeforeVideo->firstFrame=OK")
+
+            // (e) 快切到缓存命中的 Song D：artworkRequestSeq 必须立刻递增，使旧在途请求失效。
+            val songDBmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+            val songDFlow = MediaFlowArtwork.prepare(songDBmp, blur = false)!!
+            val seqBeforeHit = standby.artworkRequestSeqForTest
+            val tokenD = "${activity.packageName}:SongD:ArtistD:0:0"
+            StandbyArtworkCache.put(tokenD, songDBmp.copy(Bitmap.Config.ARGB_8888, false), songDFlow)
+            updateArtworkMethod.invoke(standby, "SongD", "ArtistD", activity.packageName, null, null, true)
+            assertTrue(
+                "Cache hit on new token must immediately increment artworkRequestSeq to invalidate prior in-flight request",
+                standby.artworkRequestSeqForTest > seqBeforeHit,
+            )
+            assertNotNull("Cache hit cover must display", standby.coverImageView.drawable)
+
+            // (f) 释放清理：释放后 bitmap/waiting 状态必须全部清理。
+            standby.release()
+            assertFalse(standby.waitingForNewTrackCoverForTest)
+            assertNull(standby.currentCoverBitmapForTest)
+            assertNull(standby.coverImageView.drawable)
+            java.io.File(outDir, "handoff_report.txt").writeText(report.toString())
+        } finally {
+            if (!standby.isReleased()) standby.release()
+            StandbyArtworkCache.clear()
+            appIconBmp.recycle()
+            sameAsAppIcon.recycle()
+            realLowRes.recycle()
+        }
     }
 
 }

@@ -497,6 +497,10 @@ internal fun lockScreenAodTextStyle(prefs: SharedPreferences?): AodTextStyleConf
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
     ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
+    standbyWordHighlightHdr = prefs?.getBoolean(
+        RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_HIGHLIGHT_HDR,
+        RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_HIGHLIGHT_HDR,
+    ) ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_HIGHLIGHT_HDR,
     standbyInterludeDots = prefs?.getBoolean(
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS,
         RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS,

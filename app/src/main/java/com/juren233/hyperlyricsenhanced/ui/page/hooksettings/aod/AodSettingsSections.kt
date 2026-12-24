@@ -103,6 +103,20 @@ internal fun LazyListScope.aodSettingsTabContent(
                 Column {
                     SmallTitle(text = stringResource(R.string.title_aod_section_lyric_motion))
                     AodDynamicEffectsCard(state)
+                    AnimatedVisibility(
+                        visible = state.isStandbyStyle && state.standbyWordSyncEffect,
+                        enter = SectionEnter,
+                        exit = SectionExit,
+                    ) {
+                        WorkspaceCard {
+                            SwitchPreference(
+                                title = stringResource(R.string.title_aod_standby_word_highlight_hdr),
+                                summary = stringResource(R.string.summary_aod_standby_word_highlight_hdr),
+                                checked = state.standbyWordHighlightHdr,
+                                onCheckedChange = state::updateStandbyWordHighlightHdr,
+                            )
+                        }
+                    }
                     if (state.isStandbyStyle) {
                         WorkspaceCard {
                             SwitchPreference(

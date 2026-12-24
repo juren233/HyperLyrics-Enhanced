@@ -401,6 +401,9 @@ object SettingsSearchCatalog {
                             }
                         }
                         setting(R.string.title_aod_word_sync_effect, R.string.summary_aod_word_sync_effect)
+                        if (spec.hasStyleSelector) {
+                            setting(R.string.title_aod_standby_word_highlight_hdr, R.string.summary_aod_standby_word_highlight_hdr)
+                        }
                         setting(R.string.title_aod_interlude_dots, R.string.summary_aod_interlude_dots)
                         setting(R.string.title_aod_lyric_scroll, R.string.summary_aod_lyric_scroll)
                         if (spec.hasStyleSelector) {

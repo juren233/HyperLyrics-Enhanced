@@ -26,9 +26,16 @@ import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.AnimatedVectorDrawable
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.ShapeDrawable
+import android.graphics.drawable.VectorDrawable
 import android.hardware.SensorManager
 import android.os.BatteryManager
 import android.os.Build
@@ -93,6 +100,7 @@ import com.juren233.hyperlyricsenhanced.root.mediacard.background.MediaFlowTone
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.WeakHashMap
@@ -149,6 +157,10 @@ internal class StandbyOverlay(
 ) {
     private val density = root.resources.displayMetrics.density
     private val blurController = StandbyBlurController()
+    internal var hdrWindowController = StandbyHdrWindowController()
+    private var hdrDisplayStateAllowed: Boolean = false
+    private var hdrOverlayDirty: Boolean = false
+    private var lastWordSyncPlaying: Boolean = false
     private val animatedCoverPlayer: StandbyAnimatedCoverPlayer? = coverTextureView?.let { textureView ->
         StandbyAnimatedCoverPlayer(
             context = root.context.applicationContext ?: root.context,
@@ -162,8 +174,13 @@ internal class StandbyOverlay(
     private var fullHeightCoverActive: Boolean = false
     private var fullHeightCoverFraction: Float = 0f
     private var fullHeightStyleTargetFraction: Float = 0f
+    private var fullHeightStyleFromMetrics: StandbyLayoutMetrics? = null
     private var hasBoundCoverStyle: Boolean = false
     private var fullHeightStyleAnimator: ValueAnimator? = null
+    private var portraitGeometryAnimator: ValueAnimator? = null
+    private var portraitGeometryTargetAspectRatio: Float = 1f
+    private var portraitGeometryTargetIsAnimated: Boolean? = null
+    private var currentDisplayedLayoutMetrics: StandbyLayoutMetrics? = null
     private var lastBindTitle: String = ""
     private var lastBindArtist: String = ""
     private var lastBindPackageName: String? = null
@@ -189,6 +206,11 @@ internal class StandbyOverlay(
     private var appliedTimelineVersion: Int = -1
     private var appliedSongVersion: Int = -1
     private var appliedCurrentIndex: Int = -1
+    private var lastAppliedBlurRange: IntRange = IntRange.EMPTY
+    private var lastAppliedBlurActiveIndex: Int = Int.MIN_VALUE
+    private var lastAppliedBlurMode: Int = -1
+    private val blurBleedYPx: Float = StandbyAodPolicy.LYRIC_BLUR_BLEED_Y_DP * density
+    private val blurPrefetchYPx: Float = StandbyAodPolicy.BLUR_VIEWPORT_PREFETCH_DP * density
     private var appliedPlaying: Boolean = false
     private var minimalModeActive: Boolean = false
     private var appliedUntimedLyrics: Boolean = false
@@ -325,13 +347,22 @@ internal class StandbyOverlay(
     /** 提前移除的前奏/间奏幽灵退场列表（位于 `lyricsViewport.exitingLayer`）。 */
     private val exitingInterludeGhosts = ArrayList<ExitingInterludeGhost>()
 
+    @Volatile
     private var lastArtworkToken: String? = null
     private var handoffFlowArtworkToken: String? = null
-    private var artworkRequestSeq: Int = 0
+    private val artworkRequestSeq = AtomicInteger(0)
+    @Volatile
+    private var artworkInFlightToken: String? = null
+    private var currentTokenLoadedMaxSide: Int = 0
+    private var artworkEmptyRetryCount: Int = 0
+    private var waitingForNewTrackCover: Boolean = false
+    private var showingStaticWhileAwaitingVideo: Boolean = false
+    private var pendingTrackAnimatedArtwork: StandbyAnimatedArtwork? = null
     private var currentCoverMaxSide: Int = 0
     private var ownedCoverBitmap: Bitmap? = null
     private var underlayBitmap: Bitmap? = null
     private var coverFadeAnimator: ValueAnimator? = null
+    @Volatile
     private var released: Boolean = false
 
     @Suppress("DEPRECATION")
@@ -396,6 +427,9 @@ internal class StandbyOverlay(
     private var lastAppliedNotificationHeroClamp: Boolean = false
     private var notificationFrameRefresh: (() -> Unit)? = null
     private var currentCoverAspectRatio: Float = 1f
+    private var currentStaticCoverAspectRatio: Float = 1f
+    private var currentAnimatedCoverAspectRatio: Float = 0f
+    private var currentIsAnimatedCoverSource: Boolean? = null
 
     private var chargingAnimator: ValueAnimator? = null
     private var pendingChargingPreDraw: ViewTreeObserver.OnPreDrawListener? = null
@@ -494,11 +528,26 @@ internal class StandbyOverlay(
         handoffCardTone?.let { return it == MediaFlowTone.LIGHT }
         return NotificationMediaAmbientFlowHooker.isLightCustomFlowActive(root.context)
     }
-    internal fun setCoverAspectRatioForTest(aspectRatio: Float) {
-        currentCoverAspectRatio = aspectRatio
-        root.heroCoverLayer.setCoverAspectRatio(aspectRatio)
-        contentRowView?.setCoverAspectRatio(aspectRatio)
+    internal fun setCoverAspectRatioForTest(aspectRatio: Float, isAnimatedSource: Boolean? = null) {
+        val safe = aspectRatio.takeIf { it.isFinite() && it >= 0.01f } ?: 1f
+        if (isAnimatedSource == true) {
+            currentAnimatedCoverAspectRatio = safe
+        } else if (isAnimatedSource == false) {
+            currentStaticCoverAspectRatio = safe
+        }
+        currentIsAnimatedCoverSource = isAnimatedSource
+        currentCoverAspectRatio = safe
+        root.heroCoverLayer.setCoverGeometry(safe, isAnimatedSource)
+        contentRowView?.setCoverGeometry(safe, isAnimatedSource)
         applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = true)
+    }
+
+    private fun resolveEffectiveCoverAspectRatio(isAnimatedSource: Boolean): Float = if (isAnimatedSource) {
+        currentAnimatedCoverAspectRatio.takeIf { it.isFinite() && it >= 0.01f }
+            ?: currentStaticCoverAspectRatio.takeIf { it.isFinite() && it >= 0.01f }
+            ?: 1f
+    } else {
+        currentStaticCoverAspectRatio.takeIf { it.isFinite() && it >= 0.01f } ?: 1f
     }
     internal var isMorphBlurAppliedForTest: Boolean = false
         private set
@@ -527,6 +576,20 @@ internal class StandbyOverlay(
     internal val isFullHeightCoverActiveForTest: Boolean get() = fullHeightCoverActive
     internal val fullHeightCoverFractionForTest: Float get() = fullHeightCoverFraction
     internal val isFullHeightStyleAnimatingForTest: Boolean get() = fullHeightStyleAnimator?.isRunning == true
+    internal val isPortraitGeometryAnimatingForTest: Boolean get() = portraitGeometryAnimator?.isRunning == true
+    internal val currentDisplayedPanelTopForTest: Float
+        get() = currentDisplayedLayoutMetrics?.rightPanelTop
+            ?: contentRowView?.lastMetricsForTest?.rightPanelTop
+            ?: Float.NaN
+    internal val artworkRequestSeqForTest: Int get() = artworkRequestSeq.get()
+    internal val artworkEmptyRetryCountForTest: Int get() = artworkEmptyRetryCount
+    internal val animatedCoverPlayerForTest: StandbyAnimatedCoverPlayer? get() = animatedCoverPlayer
+    internal val currentIsAnimatedCoverSourceForTest: Boolean? get() = currentIsAnimatedCoverSource
+    internal val waitingForNewTrackCoverForTest: Boolean get() = waitingForNewTrackCover
+    internal val showingStaticWhileAwaitingVideoForTest: Boolean get() = showingStaticWhileAwaitingVideo
+    internal val isCoverCrossfadeRunningForTest: Boolean get() = coverFadeAnimator?.isRunning == true
+    internal val staticCoverBackgroundColorForTest: Int?
+        get() = (staticCoverContainer.background as? ColorDrawable)?.color
     internal val isProgressiveRenderEffectAttachedForTest: Boolean
         get() = (coverCard as? StandbyCoverFadeFrameLayout)?.isProgressiveRenderEffectAttachedForTest == true
     internal val staticCoverAlphaForTest: Float get() = staticCoverContainer.alpha
@@ -703,6 +766,8 @@ internal class StandbyOverlay(
             handleRootOrientationStateChanged()
         }
         root.onDetachedFromWindowCallback = {
+            hdrDisplayStateAllowed = false
+            clearHighlightHdrImmediately()
             cancelOrientationTransition(resetTransforms = true)
             releaseHandoffCardFreeze()
             syncOrientationListener()
@@ -738,10 +803,16 @@ internal class StandbyOverlay(
             if (pending != null) {
                 consumePendingScroll(if (appliedCurrentIndex >= 0) appliedCurrentIndex else pending)
             } else if (sizeChanged && hasInitializedFocus) {
-                if (scrollAnimator != null || orientationAnimator != null) {
-                    invalidateActiveWaveForOrientationRelayout()
+                val portraitGeoOnlyHeightChange = portraitGeometryAnimator?.isRunning == true && width == oldWidth
+                if (!portraitGeoOnlyHeightChange) {
+                    if (scrollAnimator != null || orientationAnimator != null) {
+                        invalidateActiveWaveForOrientationRelayout()
+                    }
+                    reanchorLyricsForCurrentLayout()
                 }
-                reanchorLyricsForCurrentLayout()
+            }
+            if (sizeChanged && hasInitializedFocus && !minimalModeActive && !timedReviewActive && !appliedUntimedLyrics) {
+                refreshBlurWindow(animate = false)
             }
         }
         lyricsColumn.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -750,8 +821,12 @@ internal class StandbyOverlay(
                 consumePendingStructural()
                 return@addOnLayoutChangeListener
             }
-            val pending = pendingScrollIndex ?: return@addOnLayoutChangeListener
-            consumePendingScroll(pending)
+            val pending = pendingScrollIndex
+            if (pending != null) {
+                consumePendingScroll(pending)
+            } else if (hasInitializedFocus && !minimalModeActive && !timedReviewActive && !appliedUntimedLyrics) {
+                refreshBlurWindow(animate = false)
+            }
         }
         coverCard.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
             if (v.width > 0 && v.height > 0) {
@@ -1214,6 +1289,7 @@ internal class StandbyOverlay(
     internal fun cancelOrientationTransition(resetTransforms: Boolean = true) {
         pendingOrientationFrom = null
         pendingOrientationTo = null
+        cancelPortraitGeometryTransition(snapToTarget = false)
         val running = orientationAnimator
         orientationAnimator = null
         running?.cancel()
@@ -1242,6 +1318,7 @@ internal class StandbyOverlay(
         if (transitionProgress < 0.999f) {
             applyMorphFrame(transitionProgress, entering = !isExiting)
         } else {
+            cancelPortraitGeometryTransition(snapToTarget = false)
             applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = false)
         }
         animatedCoverPlayer?.refreshTransform()
@@ -1376,13 +1453,19 @@ internal class StandbyOverlay(
         lastBindTrackKey = nextTrackKey
         lastBindAnimatedCoverMode = StandbyAodPolicy.sanitizeAnimatedCoverMode(style.standbyAnimatedCoverMode)
         ensureAnimatedArtworkListenerRegistered()
+        if (isTrackIdentityChanged && hasVisibleRealCover()) {
+            waitingForNewTrackCover = true
+            showingStaticWhileAwaitingVideo = false
+        }
+        val nextAnimatedArtwork = resolveCurrentAnimatedArtwork(
+            mode = lastBindAnimatedCoverMode,
+            packageName = packageName,
+            title = title,
+            artist = artist,
+        )
+        pendingTrackAnimatedArtwork = nextAnimatedArtwork
         applyAnimatedCoverState(
-            artwork = resolveCurrentAnimatedArtwork(
-                mode = lastBindAnimatedCoverMode,
-                packageName = packageName,
-                title = title,
-                artist = artist,
-            ),
+            artwork = nextAnimatedArtwork,
             animatedMode = lastBindAnimatedCoverMode,
             playbackActive = activePlayback,
         )
@@ -1662,12 +1745,18 @@ internal class StandbyOverlay(
         appliedCurrentIndex = effectiveActiveIndex
 
         if (minimalMode) {
-            itemViews.forEach { it.unbindWordSync() }
+            clearHighlightHdrImmediately()
+            itemViews.forEach {
+                it.unbindWordSync()
+            }
             scrollAnimator?.cancel()
             scrollAnimator = null
             hasInitializedFocus = true
         } else if (untimedMode) {
-            itemViews.forEach { it.unbindWordSync() }
+            clearHighlightHdrImmediately()
+            itemViews.forEach {
+                it.unbindWordSync()
+            }
             scrollAnimator?.cancel()
             scrollAnimator = null
             if (indexChanged || structureChanged || untimedModeChanged) {
@@ -1760,6 +1849,7 @@ internal class StandbyOverlay(
             coverAspectRatio = currentCoverAspectRatio,
             cutoutTop = insets.top.toFloat(),
             cutoutBottom = insets.bottom.toFloat(),
+            isAnimatedCoverSource = currentIsAnimatedCoverSource,
         ).isPortraitLayout
         applyMinimalOrientationMetrics(isPortrait)
     }
@@ -2864,6 +2954,74 @@ internal class StandbyOverlay(
         mainHandler.postDelayed(fallback, ENTER_PREDRAW_FALLBACK_MS)
     }
 
+    fun setHdrDisplayStateAllowed(allowed: Boolean) {
+        val effective = allowed && !released && !isExiting && lifetime.allowsUpdates
+        if (!effective) {
+            val hadState = hdrDisplayStateAllowed ||
+                hdrOverlayDirty ||
+                hdrWindowController.isWindowHdrRequested ||
+                hdrWindowController.isHdrWindowActive
+            hdrDisplayStateAllowed = false
+            if (hadState) {
+                clearHighlightHdrImmediately()
+            }
+            return
+        }
+        val wasAllowed = hdrDisplayStateAllowed
+        hdrDisplayStateAllowed = true
+        if (!wasAllowed) {
+            refreshHighlightHdrState()
+        }
+    }
+
+    private fun clearHighlightHdrImmediately() {
+        hdrWindowController.release()
+        itemViews.forEach { it.setStandbyWordHighlightHdr(false, 1f) }
+        hdrOverlayDirty = false
+    }
+
+    private fun refreshHighlightHdrState() {
+        val style = appliedStyle ?: return
+        if (released || isExiting || minimalModeActive || appliedUntimedLyrics) {
+            clearHighlightHdrImmediately()
+            return
+        }
+        syncHighlightHdr(style = style, activeIndex = appliedCurrentIndex, playing = lastWordSyncPlaying)
+    }
+
+    private fun syncHighlightHdr(
+        style: AodTextStyleConfig,
+        activeIndex: Int,
+        playing: Boolean,
+    ) {
+        val standbyMotion = style.standbyWordSyncEffect
+        val mainHasRealWords = standbyMotion && AodWordProgress.mainWords() != null
+        val overlappingHasRealWords = standbyMotion && AodWordProgress.overlappingMainWords() != null
+        val liveDisplayOn = root.display?.state == Display.STATE_ON
+        val hdrWanted = hdrDisplayStateAllowed &&
+            liveDisplayOn &&
+            standbyMotion &&
+            style.standbyWordHighlightHdr &&
+            playing &&
+            !released &&
+            !isExiting &&
+            !minimalModeActive &&
+            !appliedUntimedLyrics &&
+            (mainHasRealWords || overlappingHasRealWords)
+        val hdrRatio = hdrWindowController.update(root, shouldRequestHdr = hdrWanted)
+        val hdrEnabledForViews = hdrWanted && hdrWindowController.isHdrWindowActive && hdrRatio > 1.01f
+        var anyEnabled = false
+        itemViews.forEachIndexed { index, itemView ->
+            val rowEnabled = hdrEnabledForViews && index == activeIndex
+            if (rowEnabled) anyEnabled = true
+            itemView.setStandbyWordHighlightHdr(
+                enabled = rowEnabled,
+                ratio = if (rowEnabled) hdrRatio else 1f,
+            )
+        }
+        hdrOverlayDirty = anyEnabled
+    }
+
     fun setManualLockScreenMode(
         touchExitEnabled: Boolean,
         preventScreenOffEnabled: Boolean,
@@ -2881,6 +3039,8 @@ internal class StandbyOverlay(
         onSkipToPreviousRequestedCallback = if (interactive) onSkipToPreviousRequested else null
         onTogglePlayPauseRequestedCallback = if (interactive) onTogglePlayPauseRequested else null
         if (!interactive) {
+            // 仅作为息屏交接/退出交互态的额外否决（绝不作为开启依据），幂等撤销窗口请求与所有行 HDR。
+            setHdrDisplayStateAllowed(false)
             cancelTimedLyricsReview()
             clearPendingSeekGuard()
             resetTrackSwipeOffsetImmediate()
@@ -2936,6 +3096,8 @@ internal class StandbyOverlay(
     ) {
         if (released || isExiting) return
         isExiting = true
+        hdrDisplayStateAllowed = false
+        clearHighlightHdrImmediately()
         syncOrientationListener()
         onChargingPlaybackCompleted = null
         onChargingCancelledByUnplug = null
@@ -2948,6 +3110,8 @@ internal class StandbyOverlay(
         unregisterAnimatedArtworkListener()
         fullHeightStyleAnimator?.cancel()
         fullHeightStyleAnimator = null
+        fullHeightStyleFromMetrics = null
+        cancelPortraitGeometryTransition(snapToTarget = false)
         cancelOrientationTransition(resetTransforms = true)
         cancelNotification()
         stopChargingUpdates()
@@ -3188,6 +3352,7 @@ internal class StandbyOverlay(
             coverAspectRatio = currentCoverAspectRatio,
             cutoutTop = insets.top.toFloat(),
             cutoutBottom = insets.bottom.toFloat(),
+            isAnimatedCoverSource = currentIsAnimatedCoverSource,
         ), geometry.canvasHeight.toFloat())
     }
 
@@ -4201,6 +4366,8 @@ internal class StandbyOverlay(
 
     fun release() {
         if (released) return
+        hdrDisplayStateAllowed = false
+        clearHighlightHdrImmediately()
         onChargingPlaybackCompleted = null
         onChargingCancelledByUnplug = null
         cancelNotification()
@@ -4252,6 +4419,8 @@ internal class StandbyOverlay(
         unregisterAnimatedArtworkListener()
         fullHeightStyleAnimator?.cancel()
         fullHeightStyleAnimator = null
+        fullHeightStyleFromMetrics = null
+        cancelPortraitGeometryTransition(snapToTarget = false)
         minimalTransitionAnimator?.cancel()
         minimalTransitionAnimator = null
         minimalRhythmView?.release()
@@ -4293,6 +4462,9 @@ internal class StandbyOverlay(
         clearExitingInterludeGhosts()
         coverFadeAnimator?.cancel()
         coverFadeAnimator = null
+        waitingForNewTrackCover = false
+        showingStaticWhileAwaitingVideo = false
+        pendingTrackAnimatedArtwork = null
         blurController.clearAll(itemViews)
         itemViews.forEach { item ->
             item.cancelVisualAnimation()
@@ -4367,39 +4539,227 @@ internal class StandbyOverlay(
         return StandbyAnimatedArtworkCache.find(pkg, keys)
     }
 
+    private fun hasVisibleRealCover(): Boolean =
+        ownedCoverBitmap != null ||
+            coverImageView.drawable != null ||
+            animatedCoverPlayer?.hasDisplayedVideoFrame() == true
+
+    /**
+     * 尝试把当前正在显示的动态视频末帧冻结到静态层，以便安全交出旧视频。
+     * 返回 true 表示静态层已持有可展示画面（新截取末帧或已有静态后备）；
+     * 返回 false 表示截取失败且无静态后备，调用方必须保持旧 TextureView 不得 reset。
+     */
+    private fun freezeDynamicFrameToStaticIfNeeded(): Boolean {
+        val player = animatedCoverPlayer ?: return ownedCoverBitmap != null && coverImageView.drawable != null
+        if (!player.hasDisplayedVideoFrame()) {
+            return ownedCoverBitmap != null && coverImageView.drawable != null
+        }
+        val frozen = player.captureLastFrameBitmap()
+        if (frozen != null && !frozen.isRecycled) {
+            val previous = ownedCoverBitmap
+            ownedCoverBitmap = frozen
+            coverImageView.setImageBitmap(frozen)
+            coverImageView.alpha = 1f
+            staticCoverContainer.setBackgroundColor(0xFF1C1C1E.toInt())
+            staticCoverContainer.alpha = 1f
+            refreshStaticCoverCropMatrices()
+            if (previous != null && previous !== frozen && !previous.isRecycled) {
+                previous.recycle()
+            }
+            return true
+        }
+        if (ownedCoverBitmap != null && coverImageView.drawable != null) {
+            staticCoverContainer.alpha = 1f
+            return true
+        }
+        return false
+    }
+
+    private fun applyCoverGeometryOnly(
+        targetAspectRatio: Float,
+        targetIsAnimated: Boolean,
+    ) {
+        val prevIsAnimated = currentIsAnimatedCoverSource
+        val prevAspect = currentCoverAspectRatio
+        if (prevIsAnimated == targetIsAnimated && abs(prevAspect - targetAspectRatio) <= 0.001f) {
+            return
+        }
+        val useFullHeight = StandbyAodPolicy.shouldUseFullHeightFadeStyle(
+            mode = lastBindAnimatedCoverMode,
+            hasAnimatedCover = targetIsAnimated,
+        )
+        val targetFraction = if (useFullHeight) 1f else 0f
+        fullHeightCoverActive = useFullHeight
+        if (isCurrentContainerPortrait() && fullHeightCoverFraction > 0.999f && abs(targetFraction - 1f) <= 0.001f) {
+            startPortraitGeometryTransitionOrSnap(
+                targetAspectRatio = targetAspectRatio,
+                targetIsAnimated = targetIsAnimated,
+            )
+        } else {
+            currentIsAnimatedCoverSource = targetIsAnimated
+            currentCoverAspectRatio = targetAspectRatio
+            root.heroCoverLayer.setCoverGeometry(targetAspectRatio, targetIsAnimated)
+            contentRowView?.setCoverGeometry(targetAspectRatio, targetIsAnimated)
+            applyFullHeightVisualState(targetFraction, requestRelayout = true)
+        }
+    }
+
     private fun applyAnimatedCoverState(
         artwork: StandbyAnimatedArtwork?,
         animatedMode: Int,
         playbackActive: Boolean,
     ) {
+        pendingTrackAnimatedArtwork = artwork
+        animatedCoverPlayer?.onFirstFrameReady = { readyArtwork ->
+            if (!released &&
+                !isExiting &&
+                pendingTrackAnimatedArtwork?.videoUrl == readyArtwork.videoUrl
+            ) {
+                val wasHolding = waitingForNewTrackCover || showingStaticWhileAwaitingVideo
+                waitingForNewTrackCover = false
+                showingStaticWhileAwaitingVideo = false
+                if (wasHolding) {
+                    applyAnimatedCoverState(
+                        artwork = readyArtwork,
+                        animatedMode = lastBindAnimatedCoverMode,
+                        playbackActive = appliedPlaying,
+                    )
+                }
+            }
+        }
+        // 新曲动态首帧尚未就绪，但新曲真实静态图已先到：几何按可见静态图走，同时后台继续准备新视频。
+        if (showingStaticWhileAwaitingVideo && artwork != null) {
+            if (animatedCoverPlayer?.isDisplayingVideoUrl(artwork.videoUrl) == true) {
+                showingStaticWhileAwaitingVideo = false
+            } else {
+                val canPlayNext = !released &&
+                    !isExiting &&
+                    lifetime.allowsUpdates &&
+                    playbackActive &&
+                    StandbyAodPolicy.sanitizeAnimatedCoverMode(animatedMode) !=
+                        RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF &&
+                    (!coverCard.isAttachedToWindow || root.isShown)
+                val targetSidePx = resolveAnimatedCoverTargetSidePx()
+                animatedCoverPlayer?.update(
+                    artwork = artwork,
+                    playbackActive = canPlayNext,
+                    targetSidePx = targetSidePx,
+                )
+                return
+            }
+        }
+        // 切歌等待新封面期间：保持旧封面与原几何不变，旧动态视频仅暂停保留末帧、不继续播放。
+        if (waitingForNewTrackCover && hasVisibleRealCover()) {
+            if (artwork == null) {
+                animatedCoverPlayer?.pauseForTrackHandoff()
+                return
+            }
+            // 新歌若复用相同已显示视频 URL，update 同 URL 不会再触发首帧，直接确认可用并结束等待。
+            if (animatedCoverPlayer?.isDisplayingVideoUrl(artwork.videoUrl) == true) {
+                waitingForNewTrackCover = false
+            } else {
+                // 仅在静态层确实持有可用画面（成功抓帧或已有静态后备）时才允许切换到新视频 URL；
+                // 否则暂停保留唯一旧视频帧，等待新曲静态图到达后再接管。
+                val canSafelySwapOutOldVideo = freezeDynamicFrameToStaticIfNeeded()
+                if (!canSafelySwapOutOldVideo) {
+                    animatedCoverPlayer?.pauseForTrackHandoff()
+                    return
+                }
+                val canPlayNext = !released &&
+                    !isExiting &&
+                    lifetime.allowsUpdates &&
+                    playbackActive &&
+                    StandbyAodPolicy.sanitizeAnimatedCoverMode(animatedMode) !=
+                        RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF &&
+                    (!coverCard.isAttachedToWindow || root.isShown)
+                val targetSidePx = resolveAnimatedCoverTargetSidePx()
+                animatedCoverPlayer?.update(
+                    artwork = artwork,
+                    playbackActive = canPlayNext,
+                    targetSidePx = targetSidePx,
+                )
+                return
+            }
+        }
+
         val useFullHeight = StandbyAodPolicy.shouldUseFullHeightFadeStyle(
             mode = animatedMode,
             hasAnimatedCover = artwork != null,
         )
         val targetFraction = if (useFullHeight) 1f else 0f
-        val targetAspectRatio = artwork?.aspectRatio?.takeIf {
-            useFullHeight && it.isFinite() && it >= 0.01f
-        } ?: 1f
+        val isAnimatedSource = useFullHeight && artwork != null
+        currentAnimatedCoverAspectRatio = artwork?.aspectRatio?.takeIf {
+            it.isFinite() && it >= 0.01f
+        } ?: 0f
+        val targetAspectRatio = if (useFullHeight) {
+            resolveEffectiveCoverAspectRatio(isAnimatedSource)
+        } else {
+            currentStaticCoverAspectRatio.takeIf { it.isFinite() && it >= 0.01f } ?: 1f
+        }
+        val prevIsAnimatedSource = currentIsAnimatedCoverSource
+        val prevAspectRatio = currentCoverAspectRatio
+        val sourceChanged = prevIsAnimatedSource != isAnimatedSource
         val styleChanged = fullHeightCoverActive != useFullHeight || !hasBoundCoverStyle
         // 同比例的动态封面到达或消失时，也需要刷新静态占位图。
         val artworkChanged = hasAnimatedArtwork != (artwork != null)
         hasAnimatedArtwork = artwork != null
-        val aspectChanged = abs(currentCoverAspectRatio - targetAspectRatio) > 0.001f
-        currentCoverAspectRatio = targetAspectRatio
-        root.heroCoverLayer.setCoverAspectRatio(targetAspectRatio)
-        contentRowView?.setCoverAspectRatio(targetAspectRatio)
+        val aspectChanged = abs(prevAspectRatio - targetAspectRatio) > 0.001f
+        val isPortrait = isCurrentContainerPortrait()
         fullHeightCoverActive = useFullHeight
-        if (!hasBoundCoverStyle || !root.isShown || !hasInitializedFocus) {
+
+        val shouldSnapNow = !hasBoundCoverStyle || !root.isShown || !hasInitializedFocus
+        if (shouldSnapNow) {
             hasBoundCoverStyle = true
             fullHeightStyleAnimator?.cancel()
             fullHeightStyleAnimator = null
-            if (styleChanged || artworkChanged || aspectChanged || abs(fullHeightCoverFraction - targetFraction) > 0.001f) {
+            fullHeightStyleFromMetrics = null
+            cancelPortraitGeometryTransition(snapToTarget = false)
+            currentIsAnimatedCoverSource = isAnimatedSource
+            currentCoverAspectRatio = targetAspectRatio
+            root.heroCoverLayer.setCoverGeometry(targetAspectRatio, isAnimatedSource)
+            contentRowView?.setCoverGeometry(targetAspectRatio, isAnimatedSource)
+            if (styleChanged || sourceChanged || artworkChanged || aspectChanged || abs(fullHeightCoverFraction - targetFraction) > 0.001f) {
                 applyFullHeightVisualState(targetFraction, requestRelayout = true)
             }
         } else if (styleChanged || abs(fullHeightCoverFraction - targetFraction) > 0.001f) {
-            animateFullHeightStyleTo(targetFraction)
-        } else if (aspectChanged || artworkChanged) {
-            applyFullHeightVisualState(targetFraction, requestRelayout = true)
+            val fromMidFlightMetrics = if (
+                isPortrait &&
+                fullHeightCoverFraction > 0.001f &&
+                (sourceChanged || aspectChanged)
+            ) {
+                resolveCurrentlyDisplayedMetrics()
+            } else {
+                null
+            }
+            cancelPortraitGeometryTransition(snapToTarget = false)
+            currentIsAnimatedCoverSource = isAnimatedSource
+            currentCoverAspectRatio = targetAspectRatio
+            if (fromMidFlightMetrics == null) {
+                root.heroCoverLayer.setCoverGeometry(targetAspectRatio, isAnimatedSource)
+                contentRowView?.setCoverGeometry(targetAspectRatio, isAnimatedSource)
+            }
+            animateFullHeightStyleTo(targetFraction, fromPortraitMetrics = fromMidFlightMetrics)
+        } else if (sourceChanged || aspectChanged) {
+            if (isPortrait && fullHeightCoverFraction > 0.999f) {
+                startPortraitGeometryTransitionOrSnap(
+                    targetAspectRatio = targetAspectRatio,
+                    targetIsAnimated = isAnimatedSource,
+                )
+            } else {
+                cancelPortraitGeometryTransition(snapToTarget = false)
+                currentIsAnimatedCoverSource = isAnimatedSource
+                currentCoverAspectRatio = targetAspectRatio
+                root.heroCoverLayer.setCoverGeometry(targetAspectRatio, isAnimatedSource)
+                contentRowView?.setCoverGeometry(targetAspectRatio, isAnimatedSource)
+                applyFullHeightVisualState(targetFraction, requestRelayout = true)
+            }
+        } else if (artworkChanged) {
+            val targetMatchesRunning = portraitGeometryAnimator?.isRunning == true &&
+                portraitGeometryTargetIsAnimated == isAnimatedSource &&
+                abs(portraitGeometryTargetAspectRatio - targetAspectRatio) <= 0.001f
+            if (!targetMatchesRunning) {
+                applyFullHeightVisualState(targetFraction, requestRelayout = true)
+            }
         }
 
         val canPlayVideo = !released &&
@@ -4410,15 +4770,7 @@ internal class StandbyOverlay(
                 RootConstants.AOD_STANDBY_ANIMATED_COVER_OFF &&
             artwork != null &&
             (!coverCard.isAttachedToWindow || root.isShown)
-        val targetSidePx = (coverCard as? StandbyCoverFadeFrameLayout)?.resolvedCoreWidthPx(
-            coverCard.width.coerceAtLeast(1),
-        )?.takeIf { coverCard.width > 0 && coverCard.height > 0 }
-            ?: coverCard.height.takeIf { it > 0 }
-            ?: root.contentMorphFrame.landscapeCanvas.height.takeIf { it > 0 }
-            ?: minOf(
-                root.resources.displayMetrics.widthPixels,
-                root.resources.displayMetrics.heightPixels,
-            )
+        val targetSidePx = resolveAnimatedCoverTargetSidePx()
         val enterInProgress = !isExiting && (
             enterAnimator != null ||
                 pendingEnterPreDraw != null ||
@@ -4443,23 +4795,208 @@ internal class StandbyOverlay(
         }
     }
 
-    private fun animateFullHeightStyleTo(targetFraction: Float) {
+    private fun resolveAnimatedCoverTargetSidePx(): Int =
+        (coverCard as? StandbyCoverFadeFrameLayout)?.resolvedCoreWidthPx(
+            coverCard.width.coerceAtLeast(1),
+        )?.takeIf { coverCard.width > 0 && coverCard.height > 0 }
+            ?: coverCard.height.takeIf { it > 0 }
+            ?: root.contentMorphFrame.landscapeCanvas.height.takeIf { it > 0 }
+            ?: minOf(
+                root.resources.displayMetrics.widthPixels,
+                root.resources.displayMetrics.heightPixels,
+            )
+
+    private fun isCurrentContainerPortrait(): Boolean {
+        val (containerW, containerH) = resolveContainerDimensions()
+        val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
+        return geometry.canvasHeight > geometry.canvasWidth
+    }
+
+    private fun resolveCurrentlyDisplayedMetrics(): StandbyLayoutMetrics {
+        currentDisplayedLayoutMetrics?.let { return it }
+        val (containerW, containerH) = resolveContainerDimensions()
+        val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
+        val insets = root.landscapeCutoutInsets
+        return applyPortraitNoLyricPlanAToMetrics(
+            StandbyAodPolicy.resolveLayoutMetrics(
+                canvasWidth = geometry.canvasWidth.toFloat(),
+                canvasHeight = geometry.canvasHeight.toFloat(),
+                cutoutLeft = insets.left.toFloat(),
+                cutoutRight = insets.right.toFloat(),
+                density = density,
+                fullHeightFraction = fullHeightCoverFraction,
+                coverAspectRatio = currentCoverAspectRatio,
+                cutoutTop = insets.top.toFloat(),
+                cutoutBottom = insets.bottom.toFloat(),
+                isAnimatedCoverSource = currentIsAnimatedCoverSource,
+            ),
+            geometry.canvasHeight.toFloat(),
+        )
+    }
+
+    private fun resolveTargetLayoutMetrics(
+        fraction: Float,
+        aspectRatio: Float,
+        isAnimatedSource: Boolean?,
+    ): StandbyLayoutMetrics {
+        val (containerW, containerH) = resolveContainerDimensions()
+        val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
+        val insets = root.landscapeCutoutInsets
+        return applyPortraitNoLyricPlanAToMetrics(
+            StandbyAodPolicy.resolveLayoutMetrics(
+                canvasWidth = geometry.canvasWidth.toFloat(),
+                canvasHeight = geometry.canvasHeight.toFloat(),
+                cutoutLeft = insets.left.toFloat(),
+                cutoutRight = insets.right.toFloat(),
+                density = density,
+                fullHeightFraction = fraction,
+                coverAspectRatio = aspectRatio,
+                cutoutTop = insets.top.toFloat(),
+                cutoutBottom = insets.bottom.toFloat(),
+                isAnimatedCoverSource = isAnimatedSource,
+            ),
+            geometry.canvasHeight.toFloat(),
+        )
+    }
+
+    private fun cancelPortraitGeometryTransition(snapToTarget: Boolean) {
+        val running = portraitGeometryAnimator
+        portraitGeometryAnimator = null
+        running?.cancel()
+        currentDisplayedLayoutMetrics = null
+        root.heroCoverLayer.setLayoutMetricsOverride(null)
+        contentRowView?.setLayoutMetricsOverride(null)
+        if (snapToTarget && !released) {
+            root.heroCoverLayer.setCoverGeometry(currentCoverAspectRatio, currentIsAnimatedCoverSource)
+            contentRowView?.setCoverGeometry(currentCoverAspectRatio, currentIsAnimatedCoverSource)
+            applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = true)
+        }
+    }
+
+    private fun startPortraitGeometryTransitionOrSnap(
+        targetAspectRatio: Float,
+        targetIsAnimated: Boolean?,
+    ) {
+        val running = portraitGeometryAnimator
+        if (running != null && running.isRunning &&
+            portraitGeometryTargetIsAnimated == targetIsAnimated &&
+            abs(portraitGeometryTargetAspectRatio - targetAspectRatio) <= 0.001f
+        ) {
+            return
+        }
+        val canAnimate = !released &&
+            !isExiting &&
+            root.isShown &&
+            hasInitializedFocus &&
+            transitionProgress >= 0.999f &&
+            isCurrentContainerPortrait() &&
+            fullHeightCoverFraction > 0.999f
+        if (!canAnimate) {
+            cancelPortraitGeometryTransition(snapToTarget = false)
+            currentCoverAspectRatio = targetAspectRatio
+            currentIsAnimatedCoverSource = targetIsAnimated
+            root.heroCoverLayer.setCoverGeometry(targetAspectRatio, targetIsAnimated)
+            contentRowView?.setCoverGeometry(targetAspectRatio, targetIsAnimated)
+            applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = true)
+            return
+        }
+        val fromMetrics = resolveCurrentlyDisplayedMetrics()
+        val toMetrics = resolveTargetLayoutMetrics(
+            fraction = fullHeightCoverFraction,
+            aspectRatio = targetAspectRatio,
+            isAnimatedSource = targetIsAnimated,
+        )
+        running?.cancel()
+        portraitGeometryAnimator = null
+        currentCoverAspectRatio = targetAspectRatio
+        currentIsAnimatedCoverSource = targetIsAnimated
+        portraitGeometryTargetAspectRatio = targetAspectRatio
+        portraitGeometryTargetIsAnimated = targetIsAnimated
+
+        // 先应用 p=0 的真实起始帧，杜绝首帧几何或模糊参数跳变。
+        val startOverride = StandbyAodPolicy.lerpLayoutMetrics(
+            from = fromMetrics,
+            to = toMetrics,
+            fraction = 0f,
+            keepFromStaticFlag = true,
+        )
+        currentDisplayedLayoutMetrics = startOverride
+        root.heroCoverLayer.setLayoutMetricsOverride(startOverride)
+        contentRowView?.setLayoutMetricsOverride(startOverride)
+        applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = true, metricsOverride = startOverride)
+
+        val animator = ValueAnimator.ofFloat(0f, 1f)
+        animator.duration = StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS
+        animator.interpolator = LinearInterpolator()
+        animator.addUpdateListener { anim ->
+            if (released || isExiting) return@addUpdateListener
+            val p = StandbyAodPolicy.easeOut(anim.animatedValue as Float)
+            val stepMetrics = StandbyAodPolicy.lerpLayoutMetrics(
+                from = fromMetrics,
+                to = toMetrics,
+                fraction = p,
+                keepFromStaticFlag = true,
+            )
+            currentDisplayedLayoutMetrics = stepMetrics
+            root.heroCoverLayer.setLayoutMetricsOverride(stepMetrics)
+            contentRowView?.setLayoutMetricsOverride(stepMetrics)
+            applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = true, metricsOverride = stepMetrics)
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var canceled = false
+            override fun onAnimationCancel(animation: Animator) {
+                canceled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                if (portraitGeometryAnimator === animator) {
+                    portraitGeometryAnimator = null
+                }
+                if (!canceled && !released && !isExiting) {
+                    currentDisplayedLayoutMetrics = null
+                    root.heroCoverLayer.setLayoutMetricsOverride(null)
+                    contentRowView?.setLayoutMetricsOverride(null)
+                    root.heroCoverLayer.setCoverGeometry(targetAspectRatio, targetIsAnimated)
+                    contentRowView?.setCoverGeometry(targetAspectRatio, targetIsAnimated)
+                    applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = true)
+                }
+            }
+        })
+        portraitGeometryAnimator = animator
+        acquireDrawWakeLock()
+        animator.start()
+    }
+
+    private fun animateFullHeightStyleTo(
+        targetFraction: Float,
+        fromPortraitMetrics: StandbyLayoutMetrics? = null,
+    ) {
         val clampedTarget = targetFraction.coerceIn(0f, 1f)
         val startFraction = fullHeightCoverFraction
         if (abs(startFraction - clampedTarget) <= 0.001f) {
             fullHeightStyleAnimator?.cancel()
             fullHeightStyleAnimator = null
+            fullHeightStyleFromMetrics = null
             applyFullHeightVisualState(clampedTarget, requestRelayout = true)
             return
         }
         val running = fullHeightStyleAnimator
         if (running != null && running.isRunning &&
-            abs(fullHeightStyleTargetFraction - clampedTarget) <= 0.001f
+            abs(fullHeightStyleTargetFraction - clampedTarget) <= 0.001f &&
+            fromPortraitMetrics == null
         ) {
             return
         }
         fullHeightStyleAnimator?.cancel()
         fullHeightStyleTargetFraction = clampedTarget
+        fullHeightStyleFromMetrics = fromPortraitMetrics
+        val targetMetrics = fromPortraitMetrics?.let {
+            resolveTargetLayoutMetrics(
+                fraction = clampedTarget,
+                aspectRatio = currentCoverAspectRatio,
+                isAnimatedSource = currentIsAnimatedCoverSource,
+            )
+        }
         val animator = ValueAnimator.ofFloat(0f, 1f)
         animator.duration = StandbyAodPolicy.FULL_HEIGHT_STYLE_TRANSITION_DURATION_MS
         animator.interpolator = LinearInterpolator()
@@ -4467,7 +5004,20 @@ internal class StandbyOverlay(
             if (released) return@addUpdateListener
             val p = StandbyAodPolicy.easeOut(anim.animatedValue as Float)
             val next = StandbyAodPolicy.lerp(startFraction, clampedTarget, p)
-            applyFullHeightVisualState(next, requestRelayout = true)
+            if (fromPortraitMetrics != null && targetMetrics != null) {
+                val step = StandbyAodPolicy.lerpLayoutMetrics(
+                    from = fromPortraitMetrics,
+                    to = targetMetrics,
+                    fraction = p,
+                    keepFromStaticFlag = true,
+                )
+                currentDisplayedLayoutMetrics = step
+                root.heroCoverLayer.setLayoutMetricsOverride(step)
+                contentRowView?.setLayoutMetricsOverride(step)
+                applyFullHeightVisualState(next, requestRelayout = true, metricsOverride = step)
+            } else {
+                applyFullHeightVisualState(next, requestRelayout = true)
+            }
         }
         animator.addListener(object : AnimatorListenerAdapter() {
             private var canceled = false
@@ -4478,8 +5028,14 @@ internal class StandbyOverlay(
             override fun onAnimationEnd(animation: Animator) {
                 if (fullHeightStyleAnimator === animator) {
                     fullHeightStyleAnimator = null
+                    fullHeightStyleFromMetrics = null
                 }
                 if (!canceled && !released) {
+                    currentDisplayedLayoutMetrics = null
+                    root.heroCoverLayer.setLayoutMetricsOverride(null)
+                    contentRowView?.setLayoutMetricsOverride(null)
+                    root.heroCoverLayer.setCoverGeometry(currentCoverAspectRatio, currentIsAnimatedCoverSource)
+                    contentRowView?.setCoverGeometry(currentCoverAspectRatio, currentIsAnimatedCoverSource)
                     applyFullHeightVisualState(clampedTarget, requestRelayout = true)
                 }
             }
@@ -4489,11 +5045,17 @@ internal class StandbyOverlay(
         animator.start()
     }
 
-    private fun applyFullHeightVisualState(fraction: Float, requestRelayout: Boolean) {
+    private fun applyFullHeightVisualState(
+        fraction: Float,
+        requestRelayout: Boolean,
+        metricsOverride: StandbyLayoutMetrics? = null,
+    ) {
         val clamped = fraction.coerceIn(0f, 1f)
         fullHeightCoverFraction = clamped
-        root.heroCoverLayer.setFullHeightFraction(clamped)
-        contentRowView?.setFullHeightFraction(clamped)
+        if (metricsOverride == null) {
+            root.heroCoverLayer.setFullHeightFraction(clamped)
+            contentRowView?.setFullHeightFraction(clamped)
+        }
 
         if (transitionProgress < 0.999f) {
             applyMorphFrame(transitionProgress, entering = !isExiting)
@@ -4501,7 +5063,7 @@ internal class StandbyOverlay(
             val (containerW, containerH) = resolveContainerDimensions()
             val geometry = root.resolveCanvasGeometryForContainer(containerW, containerH)
             val insets = root.landscapeCutoutInsets
-            val metrics = applyPortraitNoLyricPlanAToMetrics(StandbyAodPolicy.resolveLayoutMetrics(
+            val metrics = metricsOverride ?: applyPortraitNoLyricPlanAToMetrics(StandbyAodPolicy.resolveLayoutMetrics(
                 canvasWidth = geometry.canvasWidth.toFloat(),
                 canvasHeight = geometry.canvasHeight.toFloat(),
                 cutoutLeft = insets.left.toFloat(),
@@ -4511,7 +5073,9 @@ internal class StandbyOverlay(
                 coverAspectRatio = currentCoverAspectRatio,
                 cutoutTop = insets.top.toFloat(),
                 cutoutBottom = insets.bottom.toFloat(),
+                isAnimatedCoverSource = currentIsAnimatedCoverSource,
             ), geometry.canvasHeight.toFloat())
+            currentDisplayedLayoutMetrics = metrics
             val elevationFraction = StandbyAodPolicy.resolveCoverElevationFraction(clamped, 1f)
             coverCard.elevation = StandbyAodPolicy.COVER_SHADOW_ELEVATION_DP * density * elevationFraction
             val coreExpandFraction = StandbyAodPolicy.resolveCoverCoreExpandFraction(clamped, 1f)
@@ -4546,6 +5110,7 @@ internal class StandbyOverlay(
                 coreHeightPx = resolvedCoreH,
             )
             portraitCoverLayout = metrics.isPortraitLayout
+            animatedCoverPlayer?.setPortraitFitMode(metrics.isPortraitLayout)
             lastStaticCoverVisibleWidthPx = visibleCoreW
             lastStaticCoverVisibleHeightPx = visibleCoreH
             lastStaticCoverCoreExpandFraction = coreExpandFraction
@@ -4618,6 +5183,7 @@ internal class StandbyOverlay(
         }
         syncOrientationListener()
         if (!visible) {
+            cancelPortraitGeometryTransition(snapToTarget = false)
             animatedCoverPlayer?.stopAndResetSurfaceState()
         } else if (appliedPlaying) {
             refreshAnimatedArtworkFromCache()
@@ -4910,21 +5476,37 @@ internal class StandbyOverlay(
         val token = "${packageName.orEmpty()}:$title:$artist:$iconIdentity:$fallbackIdentity"
         val context = root.context.applicationContext ?: root.context
 
+        val requestId: Int
         if (token == lastArtworkToken) {
             val cachedHit = StandbyArtworkCache.obtain(token)
-            if (cachedHit != null && maxOf(cachedHit.cover.width, cachedHit.cover.height) > currentCoverMaxSide) {
+            if (cachedHit != null && maxOf(cachedHit.cover.width, cachedHit.cover.height) > currentTokenLoadedMaxSide) {
+                artworkRequestSeq.incrementAndGet()
+                artworkInFlightToken = null
                 commitArtwork(cachedHit.cover, cachedHit.flow, crossfade = true)
                 return true
             }
-            val canUpgrade = currentCoverMaxSide < LOW_RES_UPGRADE_THRESHOLD_PX &&
-                hasHigherResMediaArtwork(context, packageName, title, currentCoverMaxSide)
-            if (!canUpgrade) {
+            val canUpgrade = currentTokenLoadedMaxSide in 1 until LOW_RES_UPGRADE_THRESHOLD_PX &&
+                hasHigherResMediaArtwork(context, packageName, title, currentTokenLoadedMaxSide)
+            val canRetryEmpty = currentTokenLoadedMaxSide == 0 &&
+                artworkInFlightToken != token &&
+                (artworkEmptyRetryCount < MAX_EMPTY_ARTWORK_RETRIES ||
+                    hasHigherResMediaArtwork(context, packageName, title, 0))
+            if (!canUpgrade && !canRetryEmpty) {
                 flowBackground.update(tone = MediaFlowTone.DARK, playing = playing)
                 return false
             }
+            if (canRetryEmpty && artworkEmptyRetryCount < MAX_EMPTY_ARTWORK_RETRIES) {
+                artworkEmptyRetryCount++
+            }
+            requestId = artworkRequestSeq.incrementAndGet()
         } else {
             lastArtworkToken = token
             handoffFlowArtworkToken = null
+            currentTokenLoadedMaxSide = 0
+            artworkEmptyRetryCount = 0
+            artworkInFlightToken = null
+            // token 变更立即递增序列号，包括命中缓存的场景也立即令上一曲在途请求失效。
+            requestId = artworkRequestSeq.incrementAndGet()
             // 1 槽位最近曲目缓存命中：同步提交封面与流光，进场首帧不再黑闪；
             // 若命中为低分图且 MediaMetadataHelper 已有更高清版本，仍放行一次热升级加载。
             val hit = StandbyArtworkCache.obtain(token)
@@ -4939,33 +5521,66 @@ internal class StandbyOverlay(
             }
         }
 
-        val requestId = ++artworkRequestSeq
-        val fallbackSnapshot = fallbackAlbumDrawable?.let(::drawableToScaledBitmap)
-
-        // 首次挂载异步加载未完成前，若有可用的原生封面则先即时显示，避免首帧黑框。
-        if (ownedCoverBitmap == null && fallbackSnapshot != null && !fallbackSnapshot.isRecycled) {
-            val instant = runCatching { fallbackSnapshot.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        // 主线程仅做零成本快速校验（非位图占位 + 已缓存指纹），未确认的占位不可首帧直出，重活全部挪到后台。
+        val instantFallbackBitmap = if (ownedCoverBitmap == null &&
+            fallbackAlbumDrawable != null &&
+            StandbyPlaceholderFingerprintCache.isConfirmedSafeForInstantDisplay(context, packageName, fallbackAlbumDrawable)
+        ) {
+            drawableToScaledBitmap(fallbackAlbumDrawable)
+        } else {
+            null
+        }
+        if (ownedCoverBitmap == null && instantFallbackBitmap != null && !instantFallbackBitmap.isRecycled) {
+            val instant = runCatching { instantFallbackBitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
             if (instant != null) {
                 commitArtwork(instant, MediaFlowArtwork.prepare(instant, blur = false), crossfade = false)
             }
         }
 
+        artworkInFlightToken = token
         StandbyArtworkLoader.execute {
+            if (released || !lifetime.allowsUpdates || artworkRequestSeq.get() != requestId || lastArtworkToken != token) {
+                if (instantFallbackBitmap != null && !instantFallbackBitmap.isRecycled) instantFallbackBitmap.recycle()
+                return@execute
+            }
+            val verifiedFallbackSnapshot = when {
+                instantFallbackBitmap != null && !instantFallbackBitmap.isRecycled -> instantFallbackBitmap
+                fallbackAlbumDrawable != null &&
+                    !isStandbyFallbackPlaceholderDrawable(context, packageName, fallbackAlbumDrawable, snapshotBitmap = null)
+                -> drawableToScaledBitmap(fallbackAlbumDrawable)?.takeUnless { bmp ->
+                    val rejected = isStandbyFallbackPlaceholderDrawable(context, packageName, fallbackAlbumDrawable, snapshotBitmap = bmp)
+                    if (rejected && !bmp.isRecycled) bmp.recycle()
+                    rejected
+                }
+                else -> null
+            }
             val loadedCover = loadCoverBitmap(
                 context = context,
                 title = title,
                 artworkIcon = artworkIcon,
                 packageName = packageName,
-                fallbackSnapshot = fallbackSnapshot,
+                fallbackSnapshot = verifiedFallbackSnapshot,
             )
             val loaded = loadedCover?.bitmap
+            if (released || !lifetime.allowsUpdates || artworkRequestSeq.get() != requestId || lastArtworkToken != token) {
+                if (loaded != null && !loaded.isRecycled) loaded.recycle()
+                mainHandler.post {
+                    if (artworkInFlightToken == token && artworkRequestSeq.get() == requestId) {
+                        artworkInFlightToken = null
+                    }
+                }
+                return@execute
+            }
             val flowArtwork = loaded?.let { MediaFlowArtwork.prepare(it, blur = false) }
             if (loaded != null && flowArtwork != null) {
                 runCatching { loaded.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
                     ?.let { copy -> StandbyArtworkCache.put(token, copy, flowArtwork) }
             }
             mainHandler.post {
-                if (released || !lifetime.allowsUpdates || artworkRequestSeq != requestId) {
+                if (artworkInFlightToken == token && artworkRequestSeq.get() == requestId) {
+                    artworkInFlightToken = null
+                }
+                if (released || !lifetime.allowsUpdates || artworkRequestSeq.get() != requestId || lastArtworkToken != token) {
                     if (loaded != null && !loaded.isRecycled) loaded.recycle()
                     return@post
                 }
@@ -4993,34 +5608,137 @@ internal class StandbyOverlay(
         return maxOf(art.width, art.height) > currentMaxSide
     }
 
-    /** 提交封面与流光；已有封面时做约 380ms 的柔和交叉淡变而不是硬换图。 */
+    /**
+     * 提交封面与流光：
+     * - 新曲真实封面到达时与旧封面（或冻结的旧动态末帧）做交叉淡入并同步触发平滑布局过渡；
+     * - 已有真实封面时遇到空结果/占位/超时，严格保持上一张可见封面与原几何不变，绝不提前淡出清空；
+     * - 仅冷启动无真实旧封面时保持透明由流体背景承接。
+     */
     private fun commitArtwork(loaded: Bitmap?, flowArtwork: MediaFlowArtwork?, crossfade: Boolean) {
         if (released) return
         if (loaded != null) {
-            currentCoverMaxSide = maxOf(loaded.width, loaded.height)
-            val previous = ownedCoverBitmap
-            ownedCoverBitmap = loaded
-            if (crossfade && previous != null && previous !== loaded &&
-                !previous.isRecycled && root.isShown && coverImageView.drawable != null
-            ) {
-                startCoverCrossfade(previous, loaded)
+            artworkEmptyRetryCount = 0
+            val loadedMax = maxOf(loaded.width, loaded.height)
+            currentCoverMaxSide = loadedMax
+            currentTokenLoadedMaxSide = loadedMax
+            val wasWaitingForNewTrack = waitingForNewTrackCover
+            val wasShowingDynamicFrame = animatedCoverPlayer?.hasDisplayedVideoFrame() == true
+            val nextStaticRatio = if (!loaded.isRecycled && loaded.width > 0 && loaded.height > 0) {
+                loaded.width.toFloat() / loaded.height.toFloat()
             } else {
+                1f
+            }
+            val staticRatioChanged = abs(currentStaticCoverAspectRatio - nextStaticRatio) > 0.001f
+            currentStaticCoverAspectRatio = nextStaticRatio
+
+            // 稳定播放同曲动态视频期间到达的迟到高清静图：只更新隐藏后备并继续走共有尾部刷新流光，不读回 Texture、不改容器 alpha、不中断视频。
+            if (!wasWaitingForNewTrack && wasShowingDynamicFrame) {
+                val previous = ownedCoverBitmap
+                ownedCoverBitmap = loaded
                 finishCoverCrossfade()
                 coverImageView.setImageBitmap(loaded)
                 refreshStaticCoverCropMatrices()
                 if (previous != null && previous !== loaded && !previous.isRecycled) {
                     previous.recycle()
                 }
+            } else {
+                // 仅在真正需要交出旧动态视频时冻结末帧并停止旧视频播放。
+                val handingOffOldDynamic = wasWaitingForNewTrack && wasShowingDynamicFrame
+                if (handingOffOldDynamic) {
+                    val pendingArt = pendingTrackAnimatedArtwork
+                    val sameUrl = pendingArt != null && animatedCoverPlayer?.isDisplayingVideoUrl(pendingArt.videoUrl) == true
+                    if (!sameUrl) {
+                        freezeDynamicFrameToStaticIfNeeded()
+                        animatedCoverPlayer?.stopAndResetSurfaceState()
+                    }
+                }
+
+                staticCoverContainer.setBackgroundColor(0xFF1C1C1E.toInt())
+                val previous = ownedCoverBitmap
+                ownedCoverBitmap = loaded
+                if (crossfade && previous != null && previous !== loaded &&
+                    !previous.isRecycled && root.isShown && coverImageView.drawable != null
+                ) {
+                    startCoverCrossfade(previous, loaded)
+                } else {
+                    finishCoverCrossfade()
+                    coverImageView.setImageBitmap(loaded)
+                    refreshStaticCoverCropMatrices()
+                    if (previous != null && previous !== loaded && !previous.isRecycled) {
+                        previous.recycle()
+                    }
+                }
+                if (wasWaitingForNewTrack) {
+                    waitingForNewTrackCover = false
+                    val pendingArt = pendingTrackAnimatedArtwork
+                    if (pendingArt != null && animatedCoverPlayer?.isDisplayingVideoUrl(pendingArt.videoUrl) != true) {
+                        // 新视频尚未首帧时新曲静图先到：几何按可见静态图走，并继续准备新视频待首帧再切动态。
+                        showingStaticWhileAwaitingVideo = true
+                        applyCoverGeometryOnly(
+                            targetAspectRatio = nextStaticRatio,
+                            targetIsAnimated = false,
+                        )
+                        applyAnimatedCoverState(
+                            artwork = pendingArt,
+                            animatedMode = lastBindAnimatedCoverMode,
+                            playbackActive = appliedPlaying,
+                        )
+                    } else {
+                        showingStaticWhileAwaitingVideo = false
+                        applyAnimatedCoverState(
+                            artwork = pendingArt,
+                            animatedMode = lastBindAnimatedCoverMode,
+                            playbackActive = appliedPlaying,
+                        )
+                    }
+                } else if (staticRatioChanged && currentIsAnimatedCoverSource != true) {
+                    val effectiveRatio = resolveEffectiveCoverAspectRatio(false)
+                    if (isCurrentContainerPortrait() && fullHeightCoverFraction > 0.999f) {
+                        startPortraitGeometryTransitionOrSnap(
+                            targetAspectRatio = effectiveRatio,
+                            targetIsAnimated = currentIsAnimatedCoverSource,
+                        )
+                    } else {
+                        currentCoverAspectRatio = effectiveRatio
+                        root.heroCoverLayer.setCoverGeometry(effectiveRatio, currentIsAnimatedCoverSource)
+                        contentRowView?.setCoverGeometry(effectiveRatio, currentIsAnimatedCoverSource)
+                        if (fullHeightCoverFraction > 0.001f) {
+                            applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = true)
+                        }
+                    }
+                }
             }
         } else {
-            currentCoverMaxSide = 0
-            finishCoverCrossfade()
-            coverImageView.setImageDrawable(null)
-            refreshStaticCoverCropMatrices()
-            ownedCoverBitmap?.let { previous ->
-                if (!previous.isRecycled) previous.recycle()
+            // 已有真实封面时遇到空结果/占位/超时：保持上一张可见封面与原几何不变，绝不提前清空/回收/淡出。
+            if (hasVisibleRealCover()) {
+                flowBackground.update(
+                    artwork = null,
+                    tone = MediaFlowTone.DARK,
+                    playing = appliedPlaying,
+                )
+                return
             }
-            ownedCoverBitmap = null
+            currentCoverMaxSide = 0
+            currentTokenLoadedMaxSide = 0
+            val staticRatioChanged = abs(currentStaticCoverAspectRatio - 1f) > 0.001f
+            currentStaticCoverAspectRatio = 1f
+            if (staticRatioChanged && currentIsAnimatedCoverSource != true) {
+                val effectiveRatio = resolveEffectiveCoverAspectRatio(false)
+                if (isCurrentContainerPortrait() && fullHeightCoverFraction > 0.999f) {
+                    startPortraitGeometryTransitionOrSnap(
+                        targetAspectRatio = effectiveRatio,
+                        targetIsAnimated = currentIsAnimatedCoverSource,
+                    )
+                } else {
+                    currentCoverAspectRatio = effectiveRatio
+                    root.heroCoverLayer.setCoverGeometry(effectiveRatio, currentIsAnimatedCoverSource)
+                    contentRowView?.setCoverGeometry(effectiveRatio, currentIsAnimatedCoverSource)
+                    if (fullHeightCoverFraction > 0.001f) {
+                        applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = true)
+                    }
+                }
+            }
+            clearCoverImmediately()
         }
         val keepHandoffFlowArtwork = handoffFlowArtworkToken != null &&
             handoffFlowArtworkToken == lastArtworkToken &&
@@ -5038,6 +5756,18 @@ internal class StandbyOverlay(
         if (!appliedPlaying && root.isShown) {
             acquireDrawWakeLock()
         }
+    }
+
+    private fun clearCoverImmediately() {
+        finishCoverCrossfade()
+        coverImageView.setImageDrawable(null)
+        coverImageView.alpha = 1f
+        staticCoverContainer.background = null
+        refreshStaticCoverCropMatrices()
+        ownedCoverBitmap?.let { previous ->
+            if (!previous.isRecycled) previous.recycle()
+        }
+        ownedCoverBitmap = null
     }
 
     private fun startCoverCrossfade(previous: Bitmap, next: Bitmap) {
@@ -5491,21 +6221,28 @@ internal class StandbyOverlay(
                 acquireDrawWakeLock()
             }
         }
+        val standbyMotion = style.standbyWordSyncEffect
+        val mainHasRealWords = standbyMotion && AodWordProgress.mainWords() != null
+        lastWordSyncPlaying = playing
+        syncHighlightHdr(style = style, activeIndex = activeIndex, playing = playing)
         val standbyStyle = style.copy(
-            wordSyncEffect = style.standbyWordSyncEffect,
+            wordSyncEffect = standbyMotion,
             interludeDots = style.standbyInterludeDots,
         )
         itemViews.forEachIndexed { index, itemView ->
+            itemView.setStandbyWordMotion(standbyMotion)
             // 关闭动效时和歌词卡片一样绘制原文「•••」，不绑定逐字进度或间奏动画。
             val staticDots = itemView.isInterludeRow && !style.standbyInterludeDots
             itemView.main.interludePlaceholderMode = itemView.isInterludeRow && style.standbyInterludeDots
             if (index != activeIndex || staticDots) {
-                itemView.unbindWordSync()
+                itemView.unbindWordSync(
+                    allowSettleBack = standbyMotion && !staticDots && !itemView.isInterludeRow && !released && !isExiting,
+                )
                 return@forEachIndexed
             }
             val prepared = preparedLines.getOrNull(index)
             if (prepared == null || prepared.isNextSongPreview) {
-                itemView.unbindWordSync()
+                itemView.unbindWordSync(allowSettleBack = false)
                 return@forEachIndexed
             }
             val words = AodLyricRowsApply.currentWords(
@@ -5519,6 +6256,8 @@ internal class StandbyOverlay(
                 words = words,
                 playing = playing,
                 keepAlive = keepAlive,
+                mainMotionEligible = mainHasRealWords,
+                wordMotionEnabled = standbyMotion,
             )
         }
     }
@@ -5535,8 +6274,29 @@ internal class StandbyOverlay(
             }
         }
         val animateBlur = animate && style.standbyBlurAnimation
+        val currentColumnY = lyricsColumn.translationY
+        val targetColumnY = if (!appliedUntimedLyrics && lyricsViewport.height > 0) {
+            val anchor = if (activeIndex >= 0) itemViews.getOrNull(activeIndex) else itemViews.firstOrNull()
+            if (anchor != null && anchor.height > 0) {
+                StandbyAodPolicy.computeScrollTranslationY(
+                    itemTop = anchor.top,
+                    itemHeight = anchor.height,
+                    viewportHeight = lyricsViewport.height,
+                )
+            } else {
+                currentColumnY
+            }
+        } else {
+            currentColumnY
+        }
+        val blurRange = computeBlurWindowRange(
+            activeIndex = activeIndex,
+            minColumnY = minOf(currentColumnY, targetColumnY),
+            maxColumnY = maxOf(currentColumnY, targetColumnY),
+        )
         itemViews.forEachIndexed { index, item ->
             val distance = StandbyAodPolicy.lineDistance(index = index, currentIndex = activeIndex)
+            val inBlurWindow = index in blurRange
             if (appliedUntimedLyrics) {
                 if (item.isNextSongPreviewRow) {
                     val targetAlpha = StandbyAodPolicy.alphaForDistance(distance)
@@ -5546,6 +6306,7 @@ internal class StandbyOverlay(
                         style = style,
                         density = density,
                         isNextSongPreview = true,
+                        inViewportWindow = inBlurWindow,
                     )
                     blurController.apply(
                         view = item,
@@ -5582,6 +6343,7 @@ internal class StandbyOverlay(
                 style = style,
                 density = density,
                 isNextSongPreview = item.isNextSongPreviewRow,
+                inViewportWindow = inBlurWindow,
             )
             blurController.apply(
                 view = item,
@@ -5648,6 +6410,103 @@ internal class StandbyOverlay(
                 item.scaleY = targetScale
             }
         }
+        if (!appliedUntimedLyrics) {
+            lastAppliedBlurRange = blurRange
+            lastAppliedBlurActiveIndex = activeIndex
+            lastAppliedBlurMode = style.standbyBlurEffect
+        }
+    }
+
+    private fun computeBlurWindowRange(
+        activeIndex: Int,
+        minColumnY: Float,
+        maxColumnY: Float,
+    ): IntRange {
+        val count = itemViews.size
+        if (count == 0) return IntRange.EMPTY
+        return StandbyAodPolicy.resolveVisibleBlurRange(
+            itemCount = count,
+            viewportHeight = lyricsViewport.height,
+            minColumnY = minColumnY,
+            maxColumnY = maxColumnY,
+            bleedYPx = blurBleedYPx,
+            prefetchPx = blurPrefetchYPx,
+            itemTopAt = { itemViews[it].top },
+            itemBottomAt = { itemViews[it].bottom },
+        ) ?: StandbyAodPolicy.fallbackBlurRange(count, activeIndex)
+    }
+
+    private fun refreshBlurWindow(
+        animate: Boolean,
+        minColumnY: Float = lyricsColumn.translationY,
+        maxColumnY: Float = lyricsColumn.translationY,
+        force: Boolean = false,
+    ) {
+        val style = appliedStyle ?: return
+        if (released || isExiting || minimalModeActive || timedReviewActive || appliedUntimedLyrics) return
+        if (AppleLyricsBlurPolicy.normalizeMode(style.standbyBlurEffect) == AppleLyricsBlurPolicy.OFF) {
+            if (lastAppliedBlurMode != AppleLyricsBlurPolicy.OFF) {
+                blurController.clearAll(itemViews)
+                lastAppliedBlurRange = IntRange.EMPTY
+                lastAppliedBlurMode = AppleLyricsBlurPolicy.OFF
+                lastAppliedBlurActiveIndex = appliedCurrentIndex
+            }
+            return
+        }
+        val range = computeBlurWindowRange(
+            activeIndex = appliedCurrentIndex,
+            minColumnY = minColumnY,
+            maxColumnY = maxColumnY,
+        )
+        if (!force &&
+            range == lastAppliedBlurRange &&
+            appliedCurrentIndex == lastAppliedBlurActiveIndex &&
+            style.standbyBlurEffect == lastAppliedBlurMode
+        ) {
+            return
+        }
+        val prevRange = lastAppliedBlurRange
+        val modeChanged = style.standbyBlurEffect != lastAppliedBlurMode
+        val activeChanged = appliedCurrentIndex != lastAppliedBlurActiveIndex
+        val wakeLockForBlur = {
+            if (!released && !isExiting && lifetime.allowsUpdates && root.isShown) {
+                acquireDrawWakeLock()
+            }
+        }
+        val animateBlur = animate && style.standbyBlurAnimation
+        // 仅更新新旧范围并集（模式/当前句变更时覆盖可见范围），避免长歌词逐次全表扫描。
+        val updateStart: Int
+        val updateEnd: Int
+        if (modeChanged || activeChanged || prevRange.isEmpty() || range.isEmpty()) {
+            updateStart = 0
+            updateEnd = itemViews.lastIndex
+        } else {
+            updateStart = minOf(prevRange.first, range.first).coerceAtLeast(0)
+            updateEnd = maxOf(prevRange.last, range.last).coerceAtMost(itemViews.lastIndex)
+        }
+        for (index in updateStart..updateEnd) {
+            val item = itemViews[index]
+            val distance = StandbyAodPolicy.lineDistance(index = index, currentIndex = appliedCurrentIndex)
+            val inWindow = index in range
+            val targetRadiusPx = StandbyAodPolicy.blurRadiusPx(
+                distance = distance,
+                style = style,
+                density = density,
+                isNextSongPreview = item.isNextSongPreviewRow,
+                inViewportWindow = inWindow,
+            )
+            blurController.apply(
+                view = item,
+                mode = style.standbyBlurEffect,
+                targetRadiusPx = targetRadiusPx,
+                animate = animateBlur && inWindow,
+                isShown = root.isShown,
+                onAnimationStartWakeLock = wakeLockForBlur,
+            )
+        }
+        lastAppliedBlurRange = range
+        lastAppliedBlurActiveIndex = appliedCurrentIndex
+        lastAppliedBlurMode = style.standbyBlurEffect
     }
 
     private fun setLyricsTranslationY(translationY: Float) {
@@ -5720,6 +6579,8 @@ internal class StandbyOverlay(
 
     private fun applyTimedReviewVisuals() {
         val style = appliedStyle ?: return
+        lastAppliedBlurRange = IntRange.EMPTY
+        lastAppliedBlurActiveIndex = Int.MIN_VALUE
         val wakeLockForBlur = {
             if (!released && !isExiting && lifetime.allowsUpdates && root.isShown) {
                 acquireDrawWakeLock()
@@ -6202,6 +7063,7 @@ internal class StandbyOverlay(
         )
         resetItemTranslations()
         setLyricsTranslationY(targetY)
+        refreshBlurWindow(animate = false, minColumnY = targetY, maxColumnY = targetY)
     }
 
     private fun scrollToActiveLine(activeIndex: Int, animate: Boolean) {
@@ -6305,8 +7167,15 @@ internal class StandbyOverlay(
             resetItemTranslations()
             setLyricsTranslationY(targetY)
             finalizeWaveInserts(activeInserts)
+            refreshBlurWindow(animate = false, minColumnY = targetY, maxColumnY = targetY)
             return
         }
+        // 波浪滚动前把起点与终点的视口并集都提前挂上模糊，避免新进视口行在动画中段闪清晰。
+        refreshBlurWindow(
+            animate = false,
+            minColumnY = minOf(startColumnY, targetY),
+            maxColumnY = maxOf(startColumnY, targetY),
+        )
         val activeRef = activeIndex.coerceIn(0, count - 1)
         val insertedAtTopPushingDown = activeIndex == 0 &&
             count > 1 &&
@@ -6426,6 +7295,7 @@ internal class StandbyOverlay(
                     resetItemTranslations()
                     setLyricsTranslationY(targetY)
                     finalizeWaveInserts(activeInserts)
+                    refreshBlurWindow(animate = false, minColumnY = targetY, maxColumnY = targetY)
                 }
             }
         })
@@ -7047,7 +7917,15 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
     private var density: Float = context.resources.displayMetrics.density
     private var fullHeightFraction: Float = 0f
     private var coverAspectRatio: Float = 1f
+    private var isAnimatedCoverSource: Boolean? = null
+    private var layoutMetricsOverride: StandbyLayoutMetrics? = null
     private var lastMetrics: StandbyLayoutMetrics? = null
+
+    fun setLayoutMetricsOverride(override: StandbyLayoutMetrics?) {
+        layoutMetricsOverride = override
+        lastMetrics = override
+        requestLayout()
+    }
 
     init {
         clipChildren = false
@@ -7094,11 +7972,16 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
     }
 
     fun setCoverAspectRatio(aspectRatio: Float) {
+        setCoverGeometry(aspectRatio, isAnimatedCoverSource)
+    }
+
+    fun setCoverGeometry(aspectRatio: Float, isAnimatedSource: Boolean?) {
         val safe = aspectRatio.takeIf { it.isFinite() && it >= 0.01f } ?: 1f
-        if (abs(coverAspectRatio - safe) <= 0.001f) {
+        if (abs(coverAspectRatio - safe) <= 0.001f && isAnimatedCoverSource == isAnimatedSource) {
             return
         }
         coverAspectRatio = safe
+        isAnimatedCoverSource = isAnimatedSource
         lastMetrics = null
         requestLayout()
     }
@@ -7110,7 +7993,7 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
         val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
         val card = coverCard
         if (card != null) {
-            val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+            val metrics = layoutMetricsOverride ?: StandbyAodPolicy.resolveLayoutMetrics(
                 canvasWidth = width.toFloat(),
                 canvasHeight = height.toFloat(),
                 cutoutLeft = cutoutInsets.left.toFloat(),
@@ -7120,6 +8003,7 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
                 coverAspectRatio = coverAspectRatio,
                 cutoutTop = cutoutInsets.top.toFloat(),
                 cutoutBottom = cutoutInsets.bottom.toFloat(),
+                isAnimatedCoverSource = isAnimatedCoverSource,
             )
             lastMetrics = applyPortraitNoLyricPlanA(metrics, height)
             val adjustedMetrics = lastMetrics!!
@@ -7146,7 +8030,7 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
         val card = coverCard ?: return
         val width = (r - l).coerceAtLeast(1)
         val height = (b - t).coerceAtLeast(1)
-        val metrics = lastMetrics ?: StandbyAodPolicy.resolveLayoutMetrics(
+        val metrics = layoutMetricsOverride ?: lastMetrics ?: StandbyAodPolicy.resolveLayoutMetrics(
             canvasWidth = width.toFloat(),
             canvasHeight = height.toFloat(),
             cutoutLeft = cutoutInsets.left.toFloat(),
@@ -7156,6 +8040,7 @@ internal class StandbyHeroCanvas(context: Context) : ViewGroup(context) {
             coverAspectRatio = coverAspectRatio,
             cutoutTop = cutoutInsets.top.toFloat(),
             cutoutBottom = cutoutInsets.bottom.toFloat(),
+            isAnimatedCoverSource = isAnimatedCoverSource,
         ).let { applyPortraitNoLyricPlanA(it, height) }.also { lastMetrics = it }
         (card as? StandbyCoverFadeFrameLayout)?.setCoreLayoutMetrics(
             coreLeftOffsetPx = metrics.coverCoreLeftOffset,
@@ -7217,6 +8102,14 @@ internal class StandbyHeroCoverLayer(context: Context) : FrameLayout(context) {
 
     fun setCoverAspectRatio(aspectRatio: Float) {
         heroCanvas.setCoverAspectRatio(aspectRatio)
+    }
+
+    fun setCoverGeometry(aspectRatio: Float, isAnimatedSource: Boolean?) {
+        heroCanvas.setCoverGeometry(aspectRatio, isAnimatedSource)
+    }
+
+    fun setLayoutMetricsOverride(override: StandbyLayoutMetrics?) {
+        heroCanvas.setLayoutMetricsOverride(override)
     }
 
     fun setPortraitNoLyricPlanA(fraction: Float, infoHeightPx: Float) {
@@ -8152,6 +9045,30 @@ internal class StandbyLyricsColumn(
     }
 }
 
+/**
+ * 亮屏锁屏 Standby 局部 HDR 唯一准入判定：
+ * - 任一条件缺失、未知或为 false 时一律返回 false；
+ * - 仅允许：锁屏已锁定、未解锁/未 goingAway、`interactive=true`、显示器 `STATE_ON`、
+ *   非 `fullAod`、非 doze/息屏（`!aodActive`）、非充电非锁屏（`!chargingWakeStandby`）、且处于 `manualLockScreenStandby`。
+ */
+internal fun isStandbyHdrDisplayStateAllowed(
+    manualLockScreenStandby: Boolean,
+    interactive: Boolean,
+    fullAod: Boolean,
+    aodActive: Boolean,
+    chargingWakeStandby: Boolean,
+    keyguardLocked: Boolean?,
+    keyguardGoingAway: Boolean,
+    displayState: Int?,
+): Boolean = manualLockScreenStandby &&
+    interactive &&
+    !fullAod &&
+    !aodActive &&
+    !chargingWakeStandby &&
+    keyguardLocked == true &&
+    !keyguardGoingAway &&
+    displayState == Display.STATE_ON
+
 internal fun computeStandbyGlyphTopInsetPx(
     paint: Paint,
     sampleText: String,
@@ -8614,8 +9531,17 @@ internal class StandbyContentRow(
     private var cutoutInsets = StandbyLandscapeCutoutInsets(0, 0, 0, 0)
     private var fullHeightFraction: Float = 0f
     private var coverAspectRatio: Float = 1f
+    private var isAnimatedCoverSource: Boolean? = null
+    private var layoutMetricsOverride: StandbyLayoutMetrics? = null
     private var lastMetrics: StandbyLayoutMetrics? = null
+    internal val lastMetricsForTest: StandbyLayoutMetrics? get() = lastMetrics
     private var portraitNoLyricFraction: Float = 0f
+
+    fun setLayoutMetricsOverride(override: StandbyLayoutMetrics?) {
+        layoutMetricsOverride = override
+        lastMetrics = override
+        requestLayout()
+    }
 
     fun setPortraitNoLyricFraction(fraction: Float) {
         val f = fraction.coerceIn(0f, 1f)
@@ -8681,9 +9607,14 @@ internal class StandbyContentRow(
     }
 
     fun setCoverAspectRatio(aspectRatio: Float) {
+        setCoverGeometry(aspectRatio, isAnimatedCoverSource)
+    }
+
+    fun setCoverGeometry(aspectRatio: Float, isAnimatedSource: Boolean?) {
         val safe = aspectRatio.takeIf { it.isFinite() && it >= 0.01f } ?: 1f
-        if (abs(coverAspectRatio - safe) <= 0.001f) return
+        if (abs(coverAspectRatio - safe) <= 0.001f && isAnimatedCoverSource == isAnimatedSource) return
         coverAspectRatio = safe
+        isAnimatedCoverSource = isAnimatedSource
         lastMetrics = null
         requestLayout()
     }
@@ -8691,7 +9622,7 @@ internal class StandbyContentRow(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         val height = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
-        val metrics = StandbyAodPolicy.resolveLayoutMetrics(
+        val metrics = layoutMetricsOverride ?: StandbyAodPolicy.resolveLayoutMetrics(
             canvasWidth = width.toFloat(),
             canvasHeight = height.toFloat(),
             cutoutLeft = cutoutInsets.left.toFloat(),
@@ -8701,6 +9632,7 @@ internal class StandbyContentRow(
             coverAspectRatio = coverAspectRatio,
             cutoutTop = cutoutInsets.top.toFloat(),
             cutoutBottom = cutoutInsets.bottom.toFloat(),
+            isAnimatedCoverSource = isAnimatedCoverSource,
         )
         lastMetrics = metrics
         beforePanelMeasure?.invoke(metrics.isPortraitLayout)
@@ -8733,7 +9665,7 @@ internal class StandbyContentRow(
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val width = (r - l).coerceAtLeast(1)
         val height = (b - t).coerceAtLeast(1)
-        val metrics = lastMetrics ?: StandbyAodPolicy.resolveLayoutMetrics(
+        val metrics = layoutMetricsOverride ?: lastMetrics ?: StandbyAodPolicy.resolveLayoutMetrics(
             canvasWidth = width.toFloat(),
             canvasHeight = height.toFloat(),
             cutoutLeft = cutoutInsets.left.toFloat(),
@@ -8743,6 +9675,7 @@ internal class StandbyContentRow(
             coverAspectRatio = coverAspectRatio,
             cutoutTop = cutoutInsets.top.toFloat(),
             cutoutBottom = cutoutInsets.bottom.toFloat(),
+            isAnimatedCoverSource = isAnimatedCoverSource,
         ).also { lastMetrics = it }
         val rightLeft = metrics.rightPanelLeft.roundToInt()
         val rightTop = metrics.rightPanelTop.roundToInt()
@@ -8810,6 +9743,8 @@ private class StandbyLyricItemView(
     val main = AodWordSyncTextView(context).apply {
         includeFontPadding = false
         smoothInterludeCollapse = true
+        standbyWordMotion = true
+        standbyBackgroundRow = false
     }
     private var translation: TextView? = null
     private var backing: AodWordSyncTextView? = null
@@ -8840,8 +9775,12 @@ private class StandbyLyricItemView(
 
     private fun createPlainTextView(): TextView = TextView(context).apply { includeFontPadding = false }
 
-    private fun createWordSyncTextView(): AodWordSyncTextView =
-        AodWordSyncTextView(context).apply { includeFontPadding = false }
+    private fun createWordSyncTextView(isBackground: Boolean): AodWordSyncTextView =
+        AodWordSyncTextView(context).apply {
+            includeFontPadding = false
+            standbyWordMotion = true
+            standbyBackgroundRow = isBackground
+        }
 
     private fun bindLazyRow(
         current: TextView?,
@@ -8895,7 +9834,7 @@ private class StandbyLyricItemView(
         )
         bindLazyRow(
             current = backing,
-            create = ::createWordSyncTextView,
+            create = { createWordSyncTextView(isBackground = true) },
             assign = { backing = it as AodWordSyncTextView },
             text = content.backing,
             alignment = content.backingAlignment,
@@ -8915,7 +9854,7 @@ private class StandbyLyricItemView(
         )
         bindLazyRow(
             current = overlappingMain,
-            create = ::createWordSyncTextView,
+            create = { createWordSyncTextView(isBackground = false) },
             assign = { overlappingMain = it as AodWordSyncTextView },
             text = content.overlappingMain,
             alignment = content.overlappingAlignment,
@@ -8935,7 +9874,7 @@ private class StandbyLyricItemView(
         )
         bindLazyRow(
             current = overlappingBacking,
-            create = ::createWordSyncTextView,
+            create = { createWordSyncTextView(isBackground = true) },
             assign = { overlappingBacking = it as AodWordSyncTextView },
             text = content.overlappingBacking,
             alignment = content.overlappingBackingAlignment,
@@ -9034,11 +9973,31 @@ private class StandbyLyricItemView(
         return frame
     }
 
+    fun setStandbyWordMotion(enabled: Boolean) {
+        main.standbyWordMotion = enabled
+        backing?.standbyWordMotion = enabled
+        overlappingMain?.standbyWordMotion = enabled
+        overlappingBacking?.standbyWordMotion = enabled
+    }
+
+    fun setStandbyWordHighlightHdr(enabled: Boolean, ratio: Float) {
+        main.standbyWordHighlightHdr = enabled
+        main.standbyWordHighlightHdrRatio = if (enabled) ratio else 1f
+        overlappingMain?.standbyWordHighlightHdr = enabled
+        overlappingMain?.standbyWordHighlightHdrRatio = if (enabled) ratio else 1f
+        backing?.standbyWordHighlightHdr = false
+        backing?.standbyWordHighlightHdrRatio = 1f
+        overlappingBacking?.standbyWordHighlightHdr = false
+        overlappingBacking?.standbyWordHighlightHdrRatio = 1f
+    }
+
     fun bindWordSync(
         content: AodLyricContent,
         words: AodRowWords,
         playing: Boolean,
         keepAlive: () -> Unit,
+        mainMotionEligible: Boolean = main.standbyWordMotion,
+        wordMotionEnabled: Boolean = main.standbyWordMotion,
     ) {
         main.bindWordSync(
             row = "standby_main",
@@ -9047,6 +10006,7 @@ private class StandbyLyricItemView(
             interlude = words.interlude,
             playing = playing,
             keepAlive = keepAlive,
+            wordMotionEligible = mainMotionEligible,
         )
         backing?.bindWordSync(
             row = "standby_backing",
@@ -9054,6 +10014,7 @@ private class StandbyLyricItemView(
             words = words.backing,
             playing = playing,
             keepAlive = keepAlive,
+            wordMotionEligible = wordMotionEnabled,
         )
         overlappingMain?.bindWordSync(
             row = "standby_overlapping_main",
@@ -9061,6 +10022,7 @@ private class StandbyLyricItemView(
             words = words.overlappingMain,
             playing = playing,
             keepAlive = keepAlive,
+            wordMotionEligible = wordMotionEnabled,
         )
         overlappingBacking?.bindWordSync(
             row = "standby_overlapping_backing",
@@ -9068,17 +10030,56 @@ private class StandbyLyricItemView(
             words = words.overlappingBacking,
             playing = playing,
             keepAlive = keepAlive,
+            wordMotionEligible = wordMotionEnabled,
         )
     }
 
-    fun unbindWordSync() {
-        main.bindWordSync("standby_main", main.text.toString(), null, null, false) {}
-        backing?.let { it.bindWordSync("standby_backing", it.text.toString(), null, null, false) {} }
+    fun unbindWordSync(allowSettleBack: Boolean = false) {
+        main.bindWordSync(
+            row = "standby_main",
+            text = main.text.toString(),
+            words = null,
+            interlude = null,
+            playing = false,
+            keepAlive = {},
+            wordMotionEligible = false,
+            allowSettleBack = allowSettleBack,
+        )
+        backing?.let {
+            it.bindWordSync(
+                row = "standby_backing",
+                text = it.text.toString(),
+                words = null,
+                interlude = null,
+                playing = false,
+                keepAlive = {},
+                wordMotionEligible = false,
+                allowSettleBack = allowSettleBack,
+            )
+        }
         overlappingMain?.let {
-            it.bindWordSync("standby_overlapping_main", it.text.toString(), null, null, false) {}
+            it.bindWordSync(
+                row = "standby_overlapping_main",
+                text = it.text.toString(),
+                words = null,
+                interlude = null,
+                playing = false,
+                keepAlive = {},
+                wordMotionEligible = false,
+                allowSettleBack = allowSettleBack,
+            )
         }
         overlappingBacking?.let {
-            it.bindWordSync("standby_overlapping_backing", it.text.toString(), null, null, false) {}
+            it.bindWordSync(
+                row = "standby_overlapping_backing",
+                text = it.text.toString(),
+                words = null,
+                interlude = null,
+                playing = false,
+                keepAlive = {},
+                wordMotionEligible = false,
+                allowSettleBack = allowSettleBack,
+            )
         }
     }
 
@@ -9240,7 +10241,14 @@ private fun loadCoverBitmap(
         null
     }
     val iconBitmap = runCatching {
-        artworkIcon?.loadDrawable(context)?.let(::drawableToScaledBitmap)
+        val loadedDrawable = artworkIcon?.loadDrawable(context) ?: return@runCatching null
+        val scaled = drawableToScaledBitmap(loadedDrawable) ?: return@runCatching null
+        if (isStandbyConfirmedPlaceholderDrawable(context, packageName, loadedDrawable, snapshotBitmap = scaled)) {
+            if (!scaled.isRecycled) scaled.recycle()
+            null
+        } else {
+            scaled
+        }
     }.getOrNull()
 
     val selected = selectStandbyCoverBitmap(
@@ -9257,21 +10265,273 @@ private fun loadCoverBitmap(
         }
         return selected
     }
-    if (!packageName.isNullOrBlank()) {
-        val appIcon = runCatching {
-            context.packageManager.getApplicationIcon(packageName).let(::drawableToScaledBitmap)
-        }.getOrNull()
-        if (appIcon != null) {
-            if (BuildConfig.DEBUG) {
-                HookLogger.i(
-                    "StandbyArtwork",
-                    "source=appIcon size=${appIcon.width}x${appIcon.height} pkg=$packageName",
-                )
-            }
-            return StandbyLoadedCover(appIcon, "appIcon")
-        }
-    }
     return null
+}
+
+private const val MAX_EMPTY_ARTWORK_RETRIES = 3
+private const val PLACEHOLDER_COMPARE_SIDE = 16
+private val KNOWN_PLACEHOLDER_DRAWABLE_NAMES = arrayOf(
+    "media_album_default",
+    "default_album_art",
+    "ic_music_note",
+    "ic_media_album_default",
+    "ic_media_default_album",
+    "album_art_default",
+    "ic_audio_notification",
+    "notification_media_default_artwork",
+)
+
+private fun isNonBitmapPlaceholderDrawable(drawable: Drawable): Boolean {
+    return when (drawable) {
+        is AdaptiveIconDrawable,
+        is VectorDrawable,
+        is AnimatedVectorDrawable,
+        is ShapeDrawable,
+        is ColorDrawable,
+        is GradientDrawable,
+        -> true
+        is LayerDrawable -> {
+            val count = drawable.numberOfLayers
+            if (count <= 0) return true
+            for (i in 0 until count) {
+                val layer = drawable.getDrawable(i) ?: continue
+                if (!isNonBitmapPlaceholderDrawable(layer)) return false
+            }
+            true
+        }
+        else -> false
+    }
+}
+
+private fun sampleDrawableGrid16(drawable: Drawable): IntArray? {
+    val bmp = runCatching {
+        Bitmap.createBitmap(PLACEHOLDER_COMPARE_SIDE, PLACEHOLDER_COMPARE_SIDE, Bitmap.Config.ARGB_8888)
+    }.getOrNull() ?: return null
+    val oldBounds = Rect(drawable.bounds)
+    return try {
+        drawable.setBounds(0, 0, PLACEHOLDER_COMPARE_SIDE, PLACEHOLDER_COMPARE_SIDE)
+        drawable.draw(Canvas(bmp))
+        IntArray(PLACEHOLDER_COMPARE_SIDE * PLACEHOLDER_COMPARE_SIDE).also { out ->
+            bmp.getPixels(out, 0, PLACEHOLDER_COMPARE_SIDE, 0, 0, PLACEHOLDER_COMPARE_SIDE, PLACEHOLDER_COMPARE_SIDE)
+        }
+    } catch (_: Throwable) {
+        null
+    } finally {
+        drawable.bounds = oldBounds
+        bmp.recycle()
+    }
+}
+
+private fun sampleBitmapGrid16(bitmap: Bitmap): IntArray? {
+    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+    val scaled = if (bitmap.width == PLACEHOLDER_COMPARE_SIDE && bitmap.height == PLACEHOLDER_COMPARE_SIDE) {
+        bitmap
+    } else {
+        runCatching {
+            Bitmap.createScaledBitmap(bitmap, PLACEHOLDER_COMPARE_SIDE, PLACEHOLDER_COMPARE_SIDE, true)
+        }.getOrNull() ?: return null
+    }
+    return try {
+        IntArray(PLACEHOLDER_COMPARE_SIDE * PLACEHOLDER_COMPARE_SIDE).also { out ->
+            scaled.getPixels(out, 0, PLACEHOLDER_COMPARE_SIDE, 0, 0, PLACEHOLDER_COMPARE_SIDE, PLACEHOLDER_COMPARE_SIDE)
+        }
+    } catch (_: Throwable) {
+        null
+    } finally {
+        if (scaled !== bitmap && !scaled.isRecycled) scaled.recycle()
+    }
+}
+
+private fun gridsMatchClosely(a: IntArray, b: IntArray): Boolean {
+    if (a.size != b.size || a.isEmpty()) return false
+    var totalDiff = 0L
+    var closePixels = 0
+    for (i in a.indices) {
+        val pa = a[i]
+        val pb = b[i]
+        val da = abs(Color.alpha(pa) - Color.alpha(pb))
+        val dr = abs(Color.red(pa) - Color.red(pb))
+        val dg = abs(Color.green(pa) - Color.green(pb))
+        val db = abs(Color.blue(pa) - Color.blue(pb))
+        totalDiff += da + dr + dg + db
+        if (maxOf(da, dr, dg, db) <= 24) closePixels++
+    }
+    val meanChannelDiff = totalDiff.toDouble() / (a.size * 4.0)
+    return meanChannelDiff <= 8.0 && closePixels >= (a.size * 0.92).roundToInt()
+}
+
+private fun matchesReferenceDrawable(
+    candidate: Drawable,
+    candidateGrid: IntArray?,
+    reference: Drawable,
+): Boolean {
+    val cState = candidate.constantState
+    val rState = reference.constantState
+    if (cState != null && rState != null && cState == rState) return true
+    if (candidateGrid == null) return false
+    val refGrid = sampleDrawableGrid16(reference) ?: return false
+    return gridsMatchClosely(candidateGrid, refGrid)
+}
+
+/** 有界参考指纹缓存：按 `(包名/配置)` 缓存桌面图标与已知默认占位的 `ConstantState` 和 `16×16` 网格，避免主线程重复扫资源与重渲染图标。 */
+internal object StandbyPlaceholderFingerprintCache {
+    private const val MAX_ENTRIES = 16
+
+    internal class ReferenceFingerprint(
+        val constantState: Drawable.ConstantState?,
+        val grid16: IntArray?,
+    )
+
+    private class SystemPlaceholders(
+        val entries: List<ReferenceFingerprint>,
+    )
+
+    private val appIconCache = object : LinkedHashMap<String, ReferenceFingerprint>(MAX_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ReferenceFingerprint>?): Boolean =
+            size > MAX_ENTRIES
+    }
+    private val systemPlaceholderCache = object : LinkedHashMap<String, SystemPlaceholders>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SystemPlaceholders>?): Boolean =
+            size > 4
+    }
+
+    private fun configKey(context: Context): String {
+        val cfg = context.resources.configuration
+        return "${cfg.densityDpi}:${cfg.uiMode}"
+    }
+
+    @Synchronized
+    internal fun clearForTest() {
+        appIconCache.clear()
+        systemPlaceholderCache.clear()
+    }
+
+    /** 预热指定包与系统占位指纹（仅供后台线程或测试使用）。 */
+    fun ensurePackageFingerprint(context: Context, packageName: String?): ReferenceFingerprint? {
+        if (packageName.isNullOrBlank()) return null
+        val key = "$packageName|${configKey(context)}"
+        synchronized(this) {
+            appIconCache[key]?.let { return it }
+        }
+        val icon = runCatching { context.packageManager.getApplicationIcon(packageName) }.getOrNull()
+        val fp = if (icon != null) {
+            ReferenceFingerprint(icon.constantState, sampleDrawableGrid16(icon))
+        } else {
+            ReferenceFingerprint(null, null)
+        }
+        synchronized(this) {
+            appIconCache[key] = fp
+        }
+        return fp
+    }
+
+    private fun ensureSystemPlaceholders(context: Context): List<ReferenceFingerprint> {
+        val key = "${context.packageName}|${configKey(context)}"
+        synchronized(this) {
+            systemPlaceholderCache[key]?.let { return it.entries }
+        }
+        val pkgs = listOfNotNull(
+            context.packageName.takeIf { it.isNotBlank() },
+            "com.android.systemui",
+            "android",
+        ).distinct()
+        val res = context.resources
+        val collected = ArrayList<ReferenceFingerprint>()
+        for (pkg in pkgs) {
+            for (name in KNOWN_PLACEHOLDER_DRAWABLE_NAMES) {
+                val resId = runCatching { res.getIdentifier(name, "drawable", pkg) }.getOrDefault(0)
+                if (resId == 0) continue
+                val ref = runCatching { context.getDrawable(resId) }.getOrNull() ?: continue
+                collected += ReferenceFingerprint(ref.constantState, sampleDrawableGrid16(ref))
+            }
+        }
+        synchronized(this) {
+            systemPlaceholderCache[key] = SystemPlaceholders(collected)
+        }
+        return collected
+    }
+
+    /** 主线程 O(1) 快速核验：未缓存指纹时视为未确认，禁止首帧直出。 */
+    fun isConfirmedSafeForInstantDisplay(
+        context: Context,
+        packageName: String?,
+        drawable: Drawable,
+    ): Boolean {
+        if (isNonBitmapPlaceholderDrawable(drawable)) return false
+        val cfg = configKey(context)
+        val appFp: ReferenceFingerprint?
+        val sysEntries: List<ReferenceFingerprint>?
+        synchronized(this) {
+            appFp = if (!packageName.isNullOrBlank()) appIconCache["$packageName|$cfg"] else null
+            sysEntries = systemPlaceholderCache["${context.packageName}|$cfg"]?.entries
+        }
+        if (sysEntries == null || (!packageName.isNullOrBlank() && appFp == null)) {
+            return false
+        }
+        val cState = drawable.constantState
+        if (cState != null) {
+            if (appFp?.constantState != null && cState == appFp.constantState) return false
+            if (sysEntries.any { it.constantState != null && cState == it.constantState }) return false
+        }
+        val bmp = (drawable as? BitmapDrawable)?.bitmap
+        val grid = bmp?.let(::sampleBitmapGrid16) ?: return true
+        if (appFp?.grid16 != null && gridsMatchClosely(grid, appFp.grid16)) return false
+        if (sysEntries.any { it.grid16 != null && gridsMatchClosely(grid, it.grid16) }) return false
+        return true
+    }
+
+    fun prewarmForContext(context: Context, packageName: String?) {
+        ensurePackageFingerprint(context, packageName)
+        ensureSystemPlaceholders(context)
+    }
+
+    fun matchesConfirmedPlaceholder(
+        context: Context,
+        packageName: String?,
+        drawable: Drawable,
+        snapshotBitmap: Bitmap?,
+    ): Boolean {
+        val appFp = ensurePackageFingerprint(context, packageName)
+        val sysEntries = ensureSystemPlaceholders(context)
+        val cState = drawable.constantState
+        if (cState != null) {
+            if (appFp?.constantState != null && cState == appFp.constantState) return true
+            if (sysEntries.any { it.constantState != null && cState == it.constantState }) return true
+        }
+        val candidateGrid = snapshotBitmap?.let(::sampleBitmapGrid16) ?: return false
+        if (appFp?.grid16 != null && gridsMatchClosely(candidateGrid, appFp.grid16)) return true
+        if (sysEntries.any { it.grid16 != null && gridsMatchClosely(candidateGrid, it.grid16) }) return true
+        return false
+    }
+}
+
+/** 仅供 artworkIcon 入口：仅过滤可证实匹配应用图标或已知占位的资源/位图，不泛杀矢量或小图。 */
+internal fun isStandbyConfirmedPlaceholderDrawable(
+    context: Context,
+    packageName: String?,
+    drawable: Drawable,
+    snapshotBitmap: Bitmap? = null,
+): Boolean = StandbyPlaceholderFingerprintCache.matchesConfirmedPlaceholder(
+    context = context,
+    packageName = packageName,
+    drawable = drawable,
+    snapshotBitmap = snapshotBitmap,
+)
+
+/** 仅供 SystemUI fallbackAlbumDrawable 入口：除确认占位外同时过滤非位图占位类型。 */
+internal fun isStandbyFallbackPlaceholderDrawable(
+    context: Context,
+    packageName: String?,
+    drawable: Drawable,
+    snapshotBitmap: Bitmap? = null,
+): Boolean {
+    if (isNonBitmapPlaceholderDrawable(drawable)) return true
+    return StandbyPlaceholderFingerprintCache.matchesConfirmedPlaceholder(
+        context = context,
+        packageName = packageName,
+        drawable = drawable,
+        snapshotBitmap = snapshotBitmap,
+    )
 }
 
 private fun drawableToScaledBitmap(drawable: Drawable): Bitmap? {
@@ -9346,7 +10606,7 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
         scaleType = ImageView.ScaleType.CENTER_CROP
     }
     val staticCoverContainer = FrameLayout(context).apply {
-        setBackgroundColor(0xFF1C1C1E.toInt())
+        background = null
         addView(
             coverUnderlayView,
             FrameLayout.LayoutParams(

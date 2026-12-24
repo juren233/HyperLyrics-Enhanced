@@ -68,6 +68,7 @@ internal data class AodSettingsSpec(
     val standbyLockScreenCoverTapKey: String? = null,
     val standbyPreventScreenOffKey: String? = null,
     val standbyWordSyncEffectKey: String? = null,
+    val standbyWordHighlightHdrKey: String? = null,
     val standbyInterludeDotsKey: String? = null,
     val standbyLyricScrollKey: String? = null,
     val standbyBurnInProtectionKey: String? = null,
@@ -134,6 +135,8 @@ internal data class AodSettingsSpec(
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_PREVENT_SCREEN_OFF,
             standbyWordSyncEffectKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
+            standbyWordHighlightHdrKey =
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_HIGHLIGHT_HDR,
             standbyInterludeDotsKey =
                 RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS,
             standbyLyricScrollKey =
@@ -383,6 +386,12 @@ internal class AodSettingsState(
         } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT
     )
         private set
+    var standbyWordHighlightHdr by mutableStateOf(
+        spec.standbyWordHighlightHdrKey?.let {
+            prefs.getBoolean(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_HIGHLIGHT_HDR)
+        } ?: RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_HIGHLIGHT_HDR
+    )
+        private set
     var standbyInterludeDots by mutableStateOf(
         spec.standbyInterludeDotsKey?.let {
             prefs.getBoolean(it, RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_INTERLUDE_DOTS)
@@ -605,6 +614,11 @@ internal class AodSettingsState(
     fun updateStandbyWordSyncEffect(value: Boolean) {
         val key = spec.standbyWordSyncEffectKey ?: return
         standbyWordSyncEffect = value
+        save(key, value)
+    }
+    fun updateStandbyWordHighlightHdr(value: Boolean) {
+        val key = spec.standbyWordHighlightHdrKey ?: return
+        standbyWordHighlightHdr = value
         save(key, value)
     }
     fun updateStandbyInterludeDots(value: Boolean) {

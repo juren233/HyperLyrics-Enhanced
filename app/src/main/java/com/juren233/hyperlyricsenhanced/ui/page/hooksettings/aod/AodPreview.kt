@@ -501,6 +501,8 @@ private fun LockScreenStandbyScreen(
     } else {
         1f
     }
+    val previewIsAnimatedSource = state.standbyAnimatedCoverMode ==
+        RootConstants.AOD_STANDBY_ANIMATED_COVER_ON
     val landscapeMetrics = StandbyAodPolicy.resolveLayoutMetrics(
         canvasWidth = landscapeW,
         canvasHeight = landscapeH,
@@ -509,6 +511,7 @@ private fun LockScreenStandbyScreen(
         density = 1f,
         fullHeightFraction = fullHeightFraction,
         coverAspectRatio = previewCoverAspectRatio,
+        isAnimatedCoverSource = previewIsAnimatedSource,
     )
     val portraitMetrics = StandbyAodPolicy.resolveLayoutMetrics(
         canvasWidth = landscapeH,
@@ -518,6 +521,7 @@ private fun LockScreenStandbyScreen(
         density = 1f,
         fullHeightFraction = fullHeightFraction,
         coverAspectRatio = previewCoverAspectRatio,
+        isAnimatedCoverSource = previewIsAnimatedSource,
     )
     val metrics = when {
         p <= 0.0001f -> landscapeMetrics

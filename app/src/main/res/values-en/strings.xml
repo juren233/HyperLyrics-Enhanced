@@ -855,6 +855,8 @@
     <string name="sample_aod_next_2_translation">Holding onto an undying light</string>
     <string name="sample_aod_next_3_translation">Let us walk into the dream ahead</string>
     <string name="title_aod_word_sync_effect">Word-by-Word</string>
+    <string name="title_aod_standby_word_highlight_hdr">Enable highlight HDR on lock screen Standby</string>
+    <string name="summary_aod_standby_word_highlight_hdr">Only works on devices that support local HDR</string>
     <string name="title_aod_interlude_dots">Dynamic Dots</string>
     <string name="title_aod_lyric_scroll">Lyric Scroll</string>
     <string name="title_lock_screen_aod_style">Display Style</string>
@@ -885,7 +887,7 @@
     <string name="title_aod_standby_lock_screen_cover_tap">Tap Lock Screen Cover to Enter Standby</string>
     <string name="summary_aod_standby_lyric_scroll">Scroll smoothly to the current lyric line</string>
     <string name="title_aod_standby_burn_in_protection">Reduce burn-in risk</string>
-    <string name="summary_aod_standby_burn_in_protection">Shift lyrics, song information, and the time and date independently by a few pixels every minute</string>
+    <string name="summary_aod_standby_burn_in_protection">Slightly shift the text in the lyrics area every minute</string>
     <string name="title_aod_standby_prevent_screen_off">Prevent Screen Timeout in Lock Screen Standby</string>
     <string name="title_aod_standby_manual_exit_mode">Exit Action</string>
     <string name="option_aod_standby_manual_exit_cover_tap">Tap Cover</string>

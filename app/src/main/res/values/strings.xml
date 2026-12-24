@@ -845,6 +845,8 @@
     <string name="sample_aod_next_2_translation">怀抱着不灭的光芒</string>
     <string name="sample_aod_next_3_translation">继续走向梦的延续</string>
     <string name="title_aod_word_sync_effect">逐字效果</string>
+    <string name="title_aod_standby_word_highlight_hdr">在锁屏Standby启用高光HDR</string>
+    <string name="summary_aod_standby_word_highlight_hdr">只有支持局部HDR的设备有效</string>
     <string name="title_aod_interlude_dots">灵动圆点</string>
     <string name="title_aod_lyric_scroll">歌词滚动</string>
     <string name="title_lock_screen_aod_style">显示样式</string>
@@ -875,7 +877,7 @@
     <string name="title_aod_standby_lock_screen_cover_tap">锁屏封面点击进入Standby</string>
     <string name="summary_aod_standby_lyric_scroll">换句时平滑滚动到当前歌词</string>
     <string name="title_aod_standby_burn_in_protection">减少烧屏可能性</string>
-    <string name="summary_aod_standby_burn_in_protection">每分钟将歌词、歌曲信息和时间日期分别随机移动几个像素</string>
+    <string name="summary_aod_standby_burn_in_protection">每分钟轻微移动歌词区域的文字</string>
     <string name="title_aod_standby_prevent_screen_off">阻止锁屏状态下Standby息屏</string>
     <string name="title_aod_standby_manual_exit_mode">退出方式</string>
     <string name="option_aod_standby_manual_exit_cover_tap">点击封面</string>

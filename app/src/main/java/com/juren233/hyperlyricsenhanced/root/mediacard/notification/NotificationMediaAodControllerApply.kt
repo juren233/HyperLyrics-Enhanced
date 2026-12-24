@@ -866,6 +866,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
             !keyguardGoingAway &&
             (state.playing || textStyle.pauseStyle == RootConstants.AOD_PAUSE_STYLE_KEEP_LYRICS)
         if (graceActive) {
+            state.standbyOverlay?.setHdrDisplayStateAllowed(false)
             state.standbyOverlay?.setManualLockScreenMode(
                 touchExitEnabled = false,
                 preventScreenOffEnabled = false,
@@ -878,6 +879,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
         state.manualLockScreenStandby = false
         NotificationMediaAodLyricHooker.clearChargingWakeState(state)
         state.pendingFullAodGraceUntilMs = 0L
+        state.standbyOverlay?.setHdrDisplayStateAllowed(false)
         state.standbyOverlay?.setManualLockScreenMode(
             touchExitEnabled = false,
             preventScreenOffEnabled = false,
@@ -964,6 +966,17 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     }
     val standbyActive = state.aodActive || state.manualLockScreenStandby || state.chargingWakeStandby
     val manualInteractive = state.manualLockScreenStandby && interactive && !state.fullAod
+    val displayState = rootContainer.display?.state ?: player.display?.state
+    val hdrDisplayAllowed = isStandbyHdrDisplayStateAllowed(
+        manualLockScreenStandby = state.manualLockScreenStandby,
+        interactive = interactive,
+        fullAod = state.fullAod,
+        aodActive = state.aodActive,
+        chargingWakeStandby = state.chargingWakeStandby,
+        keyguardLocked = keyguardLocked,
+        keyguardGoingAway = keyguardGoingAway,
+        displayState = displayState,
+    )
     val frameRefresh = {
         if (!interactive || state.fullAod) {
             requestAodFrameRefresh(controller.javaClass.classLoader)
@@ -996,6 +1009,9 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
             liveAnchorProvider = liveAnchorProvider,
         )
     }
+    // 放在 cancelExitAndAnimateEnter 解除 isExiting 之后、setManualLockScreenMode 与 bind 之前，
+    // 避免退场反向接续时正向准入被陈旧 isExiting 拒绝。
+    standby.setHdrDisplayStateAllowed(hdrDisplayAllowed)
     val controllerRef = WeakReference(controller)
     val stateRef = WeakReference(state)
     standby.setManualLockScreenMode(

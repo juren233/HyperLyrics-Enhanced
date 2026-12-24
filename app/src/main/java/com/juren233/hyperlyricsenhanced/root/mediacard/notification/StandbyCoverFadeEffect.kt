@@ -34,12 +34,23 @@ import kotlin.math.roundToInt
 internal object StandbyCoverFadeEffect {
 
     private const val FADE_QUANTIZE_STEPS = 256f
+    /** 动态封面最终 alpha 溶解区的逐像素零均值高频抖色幅度（约 1 个 8-bit 色阶峰峰值：±0.5/255）。 */
+    internal const val ALPHA_DITHER_AMPLITUDE = 1f / 255f
+    private val AGSL_ALPHA_DITHER_HELPER = """
+        float alphaDither(float2 pixelCoord) {
+            float2 p = floor(pixelCoord);
+            float ign = fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715))));
+            return ign - 0.5;
+        }
+    """.trimIndent()
     private val loggedInitialBuild = AtomicBoolean(false)
 
     private val AGSL_PASS_H1 = buildPassAgsl(stage = 1, vertical = false, applyFinalAlpha = false)
 
     internal fun agslPassH1SourceForTest(): String = AGSL_PASS_H1
+    internal fun agslPassV2SourceForTest(): String = AGSL_PASS_V2
     internal fun agslVertPassH1SourceForTest(): String = AGSL_VERT_PASS_H1
+    internal fun agslVertPassV2SourceForTest(): String = AGSL_VERT_PASS_V2
     private val AGSL_PASS_V1 = buildPassAgsl(stage = 1, vertical = true, applyFinalAlpha = false)
     private val AGSL_PASS_H2 = buildPassAgsl(stage = 2, vertical = false, applyFinalAlpha = false)
     private val AGSL_PASS_V2 = buildPassAgsl(stage = 2, vertical = true, applyFinalAlpha = true)
@@ -67,6 +78,22 @@ internal object StandbyCoverFadeEffect {
         if (clamped <= 0.001f) return 0f
         if (clamped >= 0.999f) return 1f
         return (clamped * FADE_QUANTIZE_STEPS).roundToInt() / FADE_QUANTIZE_STEPS
+    }
+
+    internal fun resolveDitherAmplitudes(
+        verticalFade: Boolean,
+        heightPx: Float,
+        coreBottomPx: Float,
+        isStaticCover: Boolean,
+    ): Pair<Float, Float> {
+        val safeCoreRight = if (verticalFade) coreBottomPx.coerceIn(1f, heightPx.coerceAtLeast(1f)) else heightPx
+        val hasStaticVerticalBleed = verticalFade && heightPx > safeCoreRight + 0.5f
+        val useStaticDither = isStaticCover || hasStaticVerticalBleed
+        return if (useStaticDither) {
+            0f to ALPHA_DITHER_AMPLITUDE
+        } else {
+            ALPHA_DITHER_AMPLITUDE to 0f
+        }
     }
 
     fun buildHardwareProgressiveFadeEffect(
@@ -104,13 +131,17 @@ internal object StandbyCoverFadeEffect {
         val safeClipRight = clipRightPx.coerceIn(safeClipLeft + 1f, widthPx)
         val safeClipBottom = clipBottomPx.coerceIn(safeClipTop + 1f, heightPx)
         val safeClipCorner = clipCornerRadiusPx.coerceAtLeast(0f)
+        val hasStaticVerticalBleed = verticalFade && heightPx > safeCoreRight + 0.5f
         val profile = if (verticalFade) {
             StandbyAodPolicy.resolvePortraitBottomBlurProfile(
-                hasStaticOutwardBleed = heightPx > safeCoreRight + 0.5f || isStaticCover,
+                hasStaticOutwardBleed = hasStaticVerticalBleed || isStaticCover,
             )
         } else {
             StandbyAodPolicy.resolveLandscapeRightBlurProfile(isStaticCover)
         }
+        val useStaticDither = isStaticCover || hasStaticVerticalBleed
+        val alphaDitherAmp = if (useStaticDither) 0f else ALPHA_DITHER_AMPLITUDE
+        val staticDitherAmp = if (useStaticDither) ALPHA_DITHER_AMPLITUDE else 0f
         val leftMaxSigma = if (verticalFade) {
             0f
         } else {
@@ -154,6 +185,8 @@ internal object StandbyCoverFadeEffect {
                 clipBottomPx = safeClipBottom,
                 clipCornerRadiusPx = safeClipCorner,
                 profile = profile,
+                alphaDitherAmp = 0f,
+                staticDitherAmp = 0f,
             )
             val v1 = configurePassEffect(
                 shader = v1Shader,
@@ -172,6 +205,8 @@ internal object StandbyCoverFadeEffect {
                 clipBottomPx = safeClipBottom,
                 clipCornerRadiusPx = safeClipCorner,
                 profile = profile,
+                alphaDitherAmp = 0f,
+                staticDitherAmp = 0f,
             )
             val h2 = configurePassEffect(
                 shader = h2Shader,
@@ -190,6 +225,8 @@ internal object StandbyCoverFadeEffect {
                 clipBottomPx = safeClipBottom,
                 clipCornerRadiusPx = safeClipCorner,
                 profile = profile,
+                alphaDitherAmp = 0f,
+                staticDitherAmp = 0f,
             )
             val v2 = configurePassEffect(
                 shader = v2Shader,
@@ -208,6 +245,8 @@ internal object StandbyCoverFadeEffect {
                 clipBottomPx = safeClipBottom,
                 clipCornerRadiusPx = safeClipCorner,
                 profile = profile,
+                alphaDitherAmp = alphaDitherAmp,
+                staticDitherAmp = staticDitherAmp,
             )
 
             val chainV1 = RenderEffect.createChainEffect(v1, h1)
@@ -247,6 +286,8 @@ internal object StandbyCoverFadeEffect {
         clipBottomPx: Float,
         clipCornerRadiusPx: Float,
         profile: StandbyAodPolicy.ProgressiveBlurProfile,
+        alphaDitherAmp: Float,
+        staticDitherAmp: Float,
     ): RenderEffect {
         shader.setFloatUniform("uSize", widthPx, heightPx)
         shader.setFloatUniform("uCoreLeftPx", coreLeftPx)
@@ -262,6 +303,8 @@ internal object StandbyCoverFadeEffect {
         shader.setFloatUniform("uAlphaStartFrac", profile.alphaStartFrac)
         shader.setFloatUniform("uMirrorBoost", profile.mirrorBoost)
         shader.setFloatUniform("uSigmaPower", profile.sigmaPower)
+        shader.setFloatUniform("uAlphaDitherAmp", alphaDitherAmp)
+        shader.setFloatUniform("uStaticDitherAmp", staticDitherAmp)
         return RenderEffect.createRuntimeShaderEffect(shader, "contents")
     }
 
@@ -368,16 +411,44 @@ internal object StandbyCoverFadeEffect {
                     float invD = 1.0 - dRightAlpha;
                     finalAlpha = clamp(invD * invD * invD * (invD * (6.0 * invD - 15.0) + 10.0), 0.0, 1.0);
                 }
+                float baseA = finalAlpha;
+                float n = 0.0;
+                float ditherWeight = 0.0;
+                if (uAlphaDitherAmp > 0.0 && finalAlpha > 0.0 && finalAlpha < 1.0) {
+                    n = alphaDither(coord);
+                    ditherWeight = smoothstep(0.0, 0.02, finalAlpha) * (1.0 - smoothstep(0.98, 1.0, finalAlpha));
+                    finalAlpha = clamp(finalAlpha + n * uAlphaDitherAmp * ditherWeight, 0.0, 1.0);
+                }
+                float clipMask = 1.0;
                 if (hasClipMask) {
                     float2 halfSize = max(float2(1.0), (uClipRect.zw - uClipRect.xy) * 0.5);
                     float2 center = (uClipRect.xy + uClipRect.zw) * 0.5;
                     float r = uClipCorner > 0.5 ? min(uClipCorner, min(halfSize.x, halfSize.y)) : 0.0;
                     float2 q = abs(coord - center) - (halfSize - float2(r));
                     float sdf = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
-                    float clipMask = 1.0 - smoothstep(-0.75, 0.75, sdf);
+                    clipMask = 1.0 - smoothstep(-0.75, 0.75, sdf);
                     finalAlpha *= clipMask;
+                    ditherWeight *= clipMask;
                 }
-                return half4(blurColor * finalAlpha);
+                float outAlpha = blurColor.a * finalAlpha;
+                float3 outRgb = blurColor.rgb * finalAlpha;
+                if (ditherWeight > 0.0 && outAlpha > 0.0) {
+                    float rgbDither = alphaDither(coord + float2(17.0, 59.0)) * uAlphaDitherAmp * ditherWeight;
+                    outRgb = clamp(outRgb + float3(rgbDither), float3(0.0), float3(outAlpha));
+                }
+                if (uAlphaDitherAmp > 0.0 && baseA > 0.0 && baseA < 0.04) {
+                    float k = smoothstep(0.02, 0.04, baseA);
+                    float tailA = (blurColor.a * baseA + n * uAlphaDitherAmp) * clipMask;
+                    float3 tailRgb = (blurColor.rgb * baseA + float3(n * uAlphaDitherAmp)) * clipMask;
+                    outAlpha = clamp(mix(tailA, outAlpha, k), 0.0, 1.0);
+                    outRgb = clamp(mix(tailRgb, outRgb, k), float3(0.0), float3(outAlpha));
+                }
+                if (uStaticDitherAmp > 0.0 && baseA > 0.0 && baseA < 1.0) {
+                    float sn = alphaDither(coord) * uStaticDitherAmp;
+                    outAlpha = clamp((blurColor.a * baseA + sn) * clipMask, 0.0, 1.0);
+                    outRgb = clamp((blurColor.rgb * baseA + float3(sn)) * clipMask, float3(0.0), float3(outAlpha));
+                }
+                return half4(half3(outRgb), half(outAlpha));
             """.trimIndent()
             else -> """
                 float x = coord.x;
@@ -413,6 +484,10 @@ internal object StandbyCoverFadeEffect {
             uniform float uAlphaStartFrac;
             uniform float uMirrorBoost;
             uniform float uSigmaPower;
+            uniform float uAlphaDitherAmp;
+            uniform float uStaticDitherAmp;
+
+            $AGSL_ALPHA_DITHER_HELPER
 
             float mirrorX(float rawX, float cMin, float cMax) {
                 float mx = rawX;
@@ -572,16 +647,44 @@ internal object StandbyCoverFadeEffect {
                     float invD = 1.0 - dBottomAlpha;
                     finalAlpha = clamp(invD * invD * invD * (invD * (6.0 * invD - 15.0) + 10.0), 0.0, 1.0);
                 }
+                float baseA = finalAlpha;
+                float n = 0.0;
+                float ditherWeight = 0.0;
+                if (uAlphaDitherAmp > 0.0 && finalAlpha > 0.0 && finalAlpha < 1.0) {
+                    n = alphaDither(coord);
+                    ditherWeight = smoothstep(0.0, 0.02, finalAlpha) * (1.0 - smoothstep(0.98, 1.0, finalAlpha));
+                    finalAlpha = clamp(finalAlpha + n * uAlphaDitherAmp * ditherWeight, 0.0, 1.0);
+                }
+                float clipMask = 1.0;
                 if (hasClipMask) {
                     float2 halfSize = max(float2(1.0), (uClipRect.zw - uClipRect.xy) * 0.5);
                     float2 center = (uClipRect.xy + uClipRect.zw) * 0.5;
                     float r = uClipCorner > 0.5 ? min(uClipCorner, min(halfSize.x, halfSize.y)) : 0.0;
                     float2 q = abs(coord - center) - (halfSize - float2(r));
                     float sdf = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
-                    float clipMask = 1.0 - smoothstep(-0.75, 0.75, sdf);
+                    clipMask = 1.0 - smoothstep(-0.75, 0.75, sdf);
                     finalAlpha *= clipMask;
+                    ditherWeight *= clipMask;
                 }
-                return half4(blurColor * finalAlpha);
+                float outAlpha = blurColor.a * finalAlpha;
+                float3 outRgb = blurColor.rgb * finalAlpha;
+                if (ditherWeight > 0.0 && outAlpha > 0.0) {
+                    float rgbDither = alphaDither(coord + float2(17.0, 59.0)) * uAlphaDitherAmp * ditherWeight;
+                    outRgb = clamp(outRgb + float3(rgbDither), float3(0.0), float3(outAlpha));
+                }
+                if (uAlphaDitherAmp > 0.0 && baseA > 0.0 && baseA < 0.04) {
+                    float k = smoothstep(0.02, 0.04, baseA);
+                    float tailA = (blurColor.a * baseA + n * uAlphaDitherAmp) * clipMask;
+                    float3 tailRgb = (blurColor.rgb * baseA + float3(n * uAlphaDitherAmp)) * clipMask;
+                    outAlpha = clamp(mix(tailA, outAlpha, k), 0.0, 1.0);
+                    outRgb = clamp(mix(tailRgb, outRgb, k), float3(0.0), float3(outAlpha));
+                }
+                if (uStaticDitherAmp > 0.0 && baseA > 0.0 && baseA < 1.0) {
+                    float sn = alphaDither(coord) * uStaticDitherAmp;
+                    outAlpha = clamp((blurColor.a * baseA + sn) * clipMask, 0.0, 1.0);
+                    outRgb = clamp((blurColor.rgb * baseA + float3(sn)) * clipMask, float3(0.0), float3(outAlpha));
+                }
+                return half4(half3(outRgb), half(outAlpha));
             """.trimIndent()
             else -> """
                 float y = coord.y;
@@ -617,6 +720,10 @@ internal object StandbyCoverFadeEffect {
             uniform float uAlphaStartFrac;
             uniform float uMirrorBoost;
             uniform float uSigmaPower;
+            uniform float uAlphaDitherAmp;
+            uniform float uStaticDitherAmp;
+
+            $AGSL_ALPHA_DITHER_HELPER
 
             float mirrorBottomY(float rawY, float cMaxY) {
                 float my = rawY;

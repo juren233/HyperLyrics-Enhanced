@@ -8,16 +8,27 @@ package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Gainmap
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Shader
+import android.os.Build
 import android.os.SystemClock
 import android.text.Layout
 import android.text.TextPaint
 import android.view.Choreographer
 import android.view.Gravity
 import android.widget.TextView
+import kotlin.math.roundToInt
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
 import com.juren233.hyperlyricsenhanced.lyric.view.line.InterludeDotsFrame
 import com.juren233.hyperlyricsenhanced.lyric.view.line.drawInterludeDots
@@ -57,6 +68,48 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     /** 仅全屏 Standby 开启：间奏尾段 420ms 五次平滑收束至 0x/0 alpha，不改动超级岛与卡片 AOD。 */
     var smoothInterludeCollapse: Boolean = false
 
+    /** 仅全屏 Standby 开启：在原扫光上叠加逐词上浮、柔光与长音放大，其他 AOD 调用保持原样。 */
+    var standbyWordMotion: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) {
+                clearMotionState()
+                invalidate()
+            } else {
+                motionPlanBuilt = false
+                invalidate()
+            }
+        }
+
+    /** 仅全屏 Standby 伴唱/重叠伴唱行置 true：统一遮罩使用背景透明度（89→46）且禁用长词柔光/缩放强化。 */
+    var standbyBackgroundRow: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            motionPlanBuilt = false
+            invalidate()
+        }
+
+    /** 仅全屏 Standby 前景高光局部 HDR：复用固定字形缓存附加 Gainmap，并在 saveLayer/DST_IN 外直绘至 HDR 窗口。 */
+    var standbyWordHighlightHdr: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value) glyphCache.clear()
+            invalidate()
+        }
+
+    /** 当前窗口允许的局部 HDR/SDR 峰值增益比（<= 1f 表示仅 SDR）。 */
+    var standbyWordHighlightHdrRatio: Float = 1f
+        set(value) {
+            val safe = if (value.isFinite() && value > 1f) value else 1f
+            if (field == safe) return
+            field = safe
+            glyphCache.clear()
+            invalidate()
+        }
+
     /** 标记本行属于前奏/间奏占位行：冻结退场或未绑定时绝不回落绘制字面文本 `"•••"`。 */
     var interludePlaceholderMode: Boolean = false
     private var frozenInterludeFrame: InterludeDotsFrame? = null
@@ -81,10 +134,102 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     private var charLeft = FloatArray(0)
     private var charRight = FloatArray(0)
     private var profileBuffer = DoubleArray(0)
+    private var charLine = IntArray(0)
+    private var lineLefts = FloatArray(0)
+    private var lineRights = FloatArray(0)
+    private var lineIsRtl = BooleanArray(0)
+    private var motionPlan: AodWordMotion.AodWordMotionPlan? = null
+    private var motionPlanBuilt = false
+    private var motionLeaveMs: Long? = null
+    private var motionEligibleForBinding = false
+    private var lastDrawnPositionMs = Double.NaN
+    private var settling = false
+    private var settleStartMs = 0L
+    private var settleFromPositionMs = Double.NaN
+    private val maskPaint = Paint().apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
+    private val maskColors = IntArray(4)
+    private val maskPositions = FloatArray(4)
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val glowBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val hdrBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    /** 仅用于测试核对每帧 HDR 直绘调用次数预算。 */
+    internal var lastHdrDrawCallsForTest: Int = 0
+        private set
+    private val rasterPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG)
+    private val glyphDstRect = RectF()
+    private val glowDstRect = RectF()
+    private val tmpBounds = Rect()
+    private var cachedTintRgb = 0xFFFFFF
+    private var cachedTintFilter: PorterDuffColorFilter? = null
+    private val glyphCache = object : LinkedHashMap<GlyphCacheKey, CachedGlyph>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<GlyphCacheKey, CachedGlyph>?): Boolean =
+            size > MAX_CACHED_GLYPHS
+    }
+    /** 普通上浮字形专用有界缓存（1.0x 原生光栅，不建柔光或 HDR 图，不挤占长音缓存槽位）。 */
+    private val liftGlyphCache = object : LinkedHashMap<GlyphCacheKey, CachedLiftGlyph>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<GlyphCacheKey, CachedLiftGlyph>?): Boolean =
+            size > MAX_CACHED_LIFT_GLYPHS
+    }
+    private var clusterScaleBuf = FloatArray(8)
+    private var clusterDxBuf = FloatArray(8)
+    private val sweepColorsPool = arrayOfNulls<IntArray>(MAX_CACHED_STOPS + 1)
+    private val sweepPositionsPool = arrayOfNulls<FloatArray>(MAX_CACHED_STOPS + 1)
+    private val density = context.resources.displayMetrics.density
+    /** 上浮目标偏移（像素）：向上为负，对应 -2dp。 */
+    private val targetLiftPx = -AodWordMotion.LIFT_DP * density
+    private val glowRadiusPx = AodWordMotion.GLOW_RADIUS_DP * density
+    private val featherPx = AodWordMotion.GRADIENT_FEATHER_DP * density
+
+    private data class GlyphCacheKey(
+        val text: String,
+        val textSizeBits: Int,
+        val typefaceHash: Int,
+        val fakeBold: Boolean,
+        val skewXBits: Int,
+        val letterSpacingBits: Int,
+        val fontFeatureSettings: String?,
+        val paintFlags: Int,
+    )
+
+    private class CachedGlyph(
+        val glyphBitmap: Bitmap,
+        val glyphOffsetLeft: Float,
+        val glyphOffsetTop: Float,
+        val glyphLogicalWidth: Float,
+        val glyphLogicalHeight: Float,
+        val glowBitmap: Bitmap?,
+        val glowOffsetLeft: Float,
+        val glowOffsetTop: Float,
+        val glowLogicalWidth: Float,
+        val glowLogicalHeight: Float,
+        val hdrGlyphBitmap: Bitmap? = null,
+        val hdrRatio: Float = 1f,
+        val hdrAttemptedRatio: Float = 1f,
+    )
+
+    private class CachedLiftGlyph(
+        val glyphBitmap: Bitmap,
+        val offsetLeftFromClusterLeft: Float,
+        val offsetTopFromBaseline: Float,
+        val logicalWidth: Float,
+        val logicalHeight: Float,
+    )
 
     private val frameCallback = Choreographer.FrameCallback {
         loopRunning = false
         if (!shouldRun()) return@FrameCallback
+        if (settling) {
+            val elapsed = SystemClock.uptimeMillis() - settleStartMs
+            invalidate()
+            if (elapsed < SETTLE_BACK_DURATION_MS) {
+                startLoop()
+            } else {
+                clearMotionState()
+            }
+            return@FrameCallback
+        }
         AodWordProgress.recordLoopFrame()
         val now = SystemClock.elapsedRealtime()
         if (now - lastKeepAliveMs >= KEEP_ALIVE_INTERVAL_MS) {
@@ -98,6 +243,8 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     /**
      * 绑定当前行的逐字数据（[row] 仅用于诊断日志）。[words] 为空、或与 [text] 对不上时清除
      * 逐字状态，恢复原生绘制；[interlude] 非空表示本行是前奏/间奏指示行。
+     * [wordMotionEligible] 区分真实逐词时间轴与合成整行进度（[AodWordProgress.lineSpanWords]），
+     * [allowSettleBack] 仅在播放中正常切行时为 true，开关关闭/退出/暂停/清场时传 false。
      */
     fun bindWordSync(
         row: String,
@@ -105,6 +252,8 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         words: List<LyricWord>?,
         interlude: LongRange? = null,
         playing: Boolean,
+        wordMotionEligible: Boolean = standbyWordMotion,
+        allowSettleBack: Boolean = false,
         keepAlive: () -> Unit,
     ) {
         val usable = words?.takeIf { text.isNotEmpty() }?.takeIf {
@@ -112,13 +261,23 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                 if (!matched) AodWordProgress.logMismatch(row, text, it)
             }
         }
+        val effectiveMotion = standbyWordMotion && wordMotionEligible
+        val prevPlan = motionPlan
+        val prevText = syncText
+        val prevPos = lastDrawnPositionMs
+        val wasPlaying = this.playing
+        val wasInterlude = this.interlude != null
         val changed = syncText != text || syncWords !== usable ||
-            this.interlude != interlude || this.playing != playing || frozenInterludeFrame != null
+            this.interlude != interlude || this.playing != playing || frozenInterludeFrame != null ||
+            motionEligibleForBinding != effectiveMotion
+        val contentChanged = syncText != text || syncWords !== usable || this.interlude != interlude ||
+            frozenInterludeFrame != null || motionEligibleForBinding != effectiveMotion
         if (usable != null && usable !== syncWords) AodWordProgress.logBoundWords(row, text, usable)
         syncLeaveMs = if (usable != null) AodWordProgress.displayLeaveMs() else null
         syncRow = row
         syncText = text
         syncWords = usable
+        motionEligibleForBinding = effectiveMotion
         val interludeChanged = this.interlude != interlude
         this.interlude = interlude
         if (interlude != null) {
@@ -132,6 +291,39 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         }
         this.playing = playing
         this.keepAlive = keepAlive
+        if (usable == null && interlude == null) {
+            if (settling && allowSettleBack && standbyWordMotion && !wasInterlude && text == prevText) {
+                if (shouldRun()) startLoop()
+                return
+            }
+            val canSettle = allowSettleBack &&
+                standbyWordMotion &&
+                !wasInterlude &&
+                wasPlaying &&
+                isAttachedToWindow &&
+                isShown &&
+                text == prevText &&
+                fill != null &&
+                prevPlan != null &&
+                prevPlan.hasAnimatable &&
+                !prevPos.isNaN() &&
+                prevPos >= prevPlan.firstStartMs
+            if (canSettle) {
+                settling = true
+                settleStartMs = SystemClock.uptimeMillis()
+                settleFromPositionMs = prevPos
+                motionPlan = prevPlan
+                motionPlanBuilt = true
+                invalidate()
+                startLoop()
+                return
+            }
+            clearMotionState()
+        } else if (usable == null || interlude != null || !effectiveMotion || contentChanged) {
+            clearMotionState()
+        } else if (settling) {
+            settling = false
+        }
         if (changed) invalidate()
         if (shouldRun()) startLoop()
     }
@@ -159,9 +351,11 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             frozenInterludeFrame = captured
             interlude = null
             syncWords = null
+            clearMotionState()
             invalidate()
         } else {
             syncWords = null
+            clearMotionState()
         }
         return captured
     }
@@ -184,14 +378,22 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     }
 
     /** 最后一个字唱完后还要留出补亮时间，帧循环跑到补满为止。 */
-    private fun animationEnd(): Long = maxOf(
-        syncWords?.maxOfOrNull { AodWordProgress.effectiveEnd(it) + AodWordFill.SETTLE_MS.toLong() }
-            ?: Long.MIN_VALUE,
-        interlude?.last ?: Long.MIN_VALUE,
-    )
+    private fun animationEnd(): Long {
+        val base = maxOf(
+            syncWords?.maxOfOrNull { AodWordProgress.effectiveEnd(it) + AodWordFill.SETTLE_MS.toLong() }
+                ?: Long.MIN_VALUE,
+            interlude?.last ?: Long.MIN_VALUE,
+        )
+        val motion = motionPlan
+            ?.takeIf { standbyWordMotion && motionEligibleForBinding && it.hasAnimatable }
+            ?.motionEndMs
+            ?.toLong()
+            ?: Long.MIN_VALUE
+        return maxOf(base, motion)
+    }
 
     private fun shouldRun(): Boolean =
-        playing && (syncWords != null || interlude != null) && isAttachedToWindow && isShown
+        ((playing && (syncWords != null || interlude != null)) || settling) && isAttachedToWindow && isShown
 
     private fun startLoop() {
         if (loopRunning) return
@@ -207,6 +409,9 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     override fun onDetachedFromWindow() {
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         loopRunning = false
+        if (settling) clearMotionState()
+        glyphCache.clear()
+        liftGlyphCache.clear()
         super.onDetachedFromWindow()
     }
 
@@ -239,6 +444,23 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         if (interludePlaceholderMode) {
             return
         }
+        if (settling && layout != null && text.toString() == syncText) {
+            val settleFill = fill
+            val settlePlan = motionPlan
+            val elapsed = SystemClock.uptimeMillis() - settleStartMs
+            if (settleFill != null && settlePlan != null && elapsed < SETTLE_BACK_DURATION_MS) {
+                val factor = AodWordMotion.settleFactor(elapsed.toFloat(), SETTLE_BACK_DURATION_MS.toFloat())
+                canvas.save()
+                canvas.translate(
+                    (compoundPaddingLeft + scrollX).toFloat(),
+                    extendedPaddingTop.toFloat(),
+                )
+                drawProgress(canvas, layout, settleFill, settleFromPositionMs, motionFactor = factor)
+                canvas.restore()
+                return
+            }
+            clearMotionState()
+        }
         val words = syncWords
         val position = AodWordProgress.currentPositionMs()
         val chars = if (words != null && layout != null && text.toString() == syncText) {
@@ -253,13 +475,14 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             super.onDraw(canvas)
             return
         }
+        lastDrawnPositionMs = position.toDouble()
         AodWordProgress.recordDraw()
         canvas.save()
         canvas.translate(
             (compoundPaddingLeft + scrollX).toFloat(),
             extendedPaddingTop.toFloat(),
         )
-        drawProgress(canvas, layout, fill, position.toDouble())
+        drawProgress(canvas, layout, fill, position.toDouble(), motionFactor = 1f)
         canvas.restore()
     }
 
@@ -295,102 +518,1219 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     /** 按当前排版量出每个字符的左右横坐标（与旧版 progressX 同一口径），再建补亮模型；排版不变时复用。 */
     private fun fillFor(layout: Layout, words: List<LyricWord>): AodWordFill? {
         val textSize = paint.textSize
-        if (fillText == syncText && fillWords === words && fillLayout === layout && fillTextSize == textSize &&
-            fillLeaveMs == syncLeaveMs
-        ) {
+        val useMotionPlan = standbyWordMotion && motionEligibleForBinding
+        val fillCacheHit = fillText == syncText && fillWords === words && fillLayout === layout &&
+            fillTextSize == textSize && fillLeaveMs == syncLeaveMs
+        if (fillCacheHit && (!useMotionPlan || (motionPlanBuilt && motionLeaveMs == syncLeaveMs))) {
             return fill
         }
-        val text = layout.text
-        val length = text.length
-        val left = FloatArray(length)
-        val right = FloatArray(length)
-        for (line in 0 until layout.lineCount) {
-            val start = layout.getLineStart(line)
-            val end = layout.getLineEnd(line).coerceAtMost(length)
-            val lineLeft = layout.getLineLeft(line)
-            val lineRight = layout.getLineRight(line)
-            for (index in start until end) {
-                val x0 = if (index <= start) lineLeft else layout.getPrimaryHorizontal(index)
-                val x1 = if (index + 1 >= end) lineRight else layout.getPrimaryHorizontal(index + 1)
-                left[index] = x0.coerceIn(lineLeft, lineRight)
-                right[index] = x1.coerceIn(left[index], maxOf(lineRight, left[index]))
+        if (!fillCacheHit) {
+            val text = layout.text
+            val length = text.length
+            if (charLeft.size != length) {
+                charLeft = FloatArray(length)
+                charRight = FloatArray(length)
+                charLine = IntArray(length)
             }
+            if (lineLefts.size < layout.lineCount) {
+                lineLefts = FloatArray(layout.lineCount)
+                lineRights = FloatArray(layout.lineCount)
+                lineIsRtl = BooleanArray(layout.lineCount)
+            }
+            for (line in 0 until layout.lineCount) {
+                val start = layout.getLineStart(line)
+                val end = layout.getLineEnd(line).coerceAtMost(length)
+                val lineLeft = layout.getLineLeft(line)
+                val lineRight = layout.getLineRight(line)
+                lineLefts[line] = lineLeft
+                lineRights[line] = lineRight
+                lineIsRtl[line] = layout.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT
+                for (index in start until end) {
+                    val x0 = if (index <= start) lineLeft else layout.getPrimaryHorizontal(index)
+                    val x1 = if (index + 1 >= end) lineRight else layout.getPrimaryHorizontal(index + 1)
+                    charLeft[index] = minOf(x0, x1).coerceIn(lineLeft, lineRight)
+                    charRight[index] = maxOf(x0, x1).coerceIn(charLeft[index], maxOf(lineRight, charLeft[index]))
+                    charLine[index] = line
+                }
+            }
+            if (profileBuffer.size < length * 12) profileBuffer = DoubleArray(length * 12)
+            fill = AodWordFill.build(
+                text = syncText,
+                words = words,
+                charWidth = { (charRight[it] - charLeft[it]).toDouble() },
+                edgePx = (textSize * EDGE_WIDTH_FACTOR).toDouble(),
+                leaveMs = syncLeaveMs?.toDouble(),
+            )
+            fillLeaveMs = syncLeaveMs
+            fillText = syncText
+            fillWords = words
+            fillLayout = layout
+            fillTextSize = textSize
         }
-        charLeft = left
-        charRight = right
-        if (profileBuffer.size < length * 12) profileBuffer = DoubleArray(length * 12)
-        fill = AodWordFill.build(
-            text = syncText,
-            words = words,
-            charWidth = { (right[it] - left[it]).toDouble() },
-            edgePx = (textSize * EDGE_WIDTH_FACTOR).toDouble(),
-            leaveMs = syncLeaveMs?.toDouble(),
-        )
-        fillLeaveMs = syncLeaveMs
-        fillText = syncText
-        fillWords = words
-        fillLayout = layout
-        fillTextSize = textSize
+        if (useMotionPlan) {
+            rebuildMotionPlan(layout, words)
+        } else {
+            clearMotionPlan()
+        }
         return fill
     }
 
-    private fun drawProgress(canvas: Canvas, layout: Layout, fill: AodWordFill, positionMs: Double) {
+    private fun rebuildMotionPlan(layout: Layout, words: List<LyricWord>) {
+        motionPlanBuilt = true
+        motionLeaveMs = syncLeaveMs
+        motionPlan = AodWordMotion.plan(
+            text = syncText,
+            words = words,
+            lineOf = charLine,
+            lineCount = layout.lineCount,
+            charLeft = charLeft,
+            charRight = charRight,
+            lineLeft = lineLefts,
+            lineRight = lineRights,
+            lineIsRtl = lineIsRtl,
+            featherPx = featherPx,
+            isBackground = standbyBackgroundRow,
+            leaveMs = syncLeaveMs?.toFloat(),
+        )
+    }
+
+    private fun clearMotionPlan() {
+        motionPlan = null
+        motionPlanBuilt = false
+    }
+
+    private fun clearMotionState() {
+        settling = false
+        settleFromPositionMs = Double.NaN
+        lastDrawnPositionMs = Double.NaN
+        clearMotionPlan()
+        if (!standbyWordMotion || !standbyWordHighlightHdr) glyphCache.clear()
+    }
+
+    private fun buildHdrGlyphBitmap(glyphBitmap: Bitmap, hdrRatio: Float): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || hdrRatio <= 1.01f) {
+            return null
+        }
+        var baseCopy: Bitmap? = null
+        var gainmapBitmap: Bitmap? = null
+        return try {
+            val w = glyphBitmap.width
+            val h = glyphBitmap.height
+            baseCopy = glyphBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+            gainmapBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val srcPixels = IntArray(w * h)
+            val gainPixels = IntArray(w * h)
+            baseCopy.getPixels(srcPixels, 0, w, 0, 0, w, h)
+            for (index in srcPixels.indices) {
+                // 仅对字形主体不透明像素施加 HDR 增益；透明区保持 0（1.0x SDR）。
+                val alpha = (srcPixels[index] ushr 24) and 0xFF
+                gainPixels[index] = (0xFF shl 24) or (alpha shl 16) or (alpha shl 8) or alpha
+            }
+            gainmapBitmap.setPixels(gainPixels, 0, w, 0, 0, w, h)
+            val gainmap = Gainmap(gainmapBitmap).apply {
+                setRatioMin(1f, 1f, 1f)
+                setRatioMax(hdrRatio, hdrRatio, hdrRatio)
+                setGamma(1f, 1f, 1f)
+                setEpsilonSdr(0f, 0f, 0f)
+                setEpsilonHdr(0f, 0f, 0f)
+                setMinDisplayRatioForHdrTransition(1f)
+                setDisplayRatioForFullHdr(hdrRatio)
+            }
+            baseCopy.gainmap = gainmap
+            baseCopy
+        } catch (_: Throwable) {
+            baseCopy?.recycle()
+            gainmapBitmap?.recycle()
+            null
+        }
+    }
+
+    private fun tintFilterFor(opaqueRgb: Int): PorterDuffColorFilter? {
+        val rgb = opaqueRgb and 0x00FFFFFF
+        if (rgb == 0x00FFFFFF) return null
+        if (cachedTintRgb != rgb || cachedTintFilter == null) {
+            cachedTintRgb = rgb
+            cachedTintFilter = PorterDuffColorFilter(opaqueRgb, PorterDuff.Mode.SRC_IN)
+        }
+        return cachedTintFilter
+    }
+
+    private fun getOrRasterizeGlyph(
+        text: CharSequence,
+        start: Int,
+        end: Int,
+        clusterCenterOffsetFromLeft: Float,
+        baselineOffsetFromPivotY: Float,
+        wantHdrRatio: Float,
+    ): CachedGlyph? {
+        val slice = text.subSequence(start, end).toString()
+        if (slice.isEmpty()) return null
+        val key = GlyphCacheKey(
+            text = slice,
+            textSizeBits = paint.textSize.toRawBits(),
+            typefaceHash = System.identityHashCode(paint.typeface),
+            fakeBold = paint.isFakeBoldText,
+            skewXBits = paint.textSkewX.toRawBits(),
+            letterSpacingBits = paint.letterSpacing.toRawBits(),
+            fontFeatureSettings = paint.fontFeatureSettings,
+            paintFlags = paint.flags,
+        )
+        val existing = glyphCache[key]
+        if (existing != null) {
+            // 已尝试过同一 wantHdrRatio（含构造 Gainmap 失败返回 null 的情况）时直接命中缓存，避免逐帧重建位图。
+            if (wantHdrRatio <= 1.01f || existing.hdrAttemptedRatio == wantHdrRatio) {
+                return existing
+            }
+            val hdrBmp = buildHdrGlyphBitmap(existing.glyphBitmap, wantHdrRatio)
+            val updated = CachedGlyph(
+                glyphBitmap = existing.glyphBitmap,
+                glyphOffsetLeft = existing.glyphOffsetLeft,
+                glyphOffsetTop = existing.glyphOffsetTop,
+                glyphLogicalWidth = existing.glyphLogicalWidth,
+                glyphLogicalHeight = existing.glyphLogicalHeight,
+                glowBitmap = existing.glowBitmap,
+                glowOffsetLeft = existing.glowOffsetLeft,
+                glowOffsetTop = existing.glowOffsetTop,
+                glowLogicalWidth = existing.glowLogicalWidth,
+                glowLogicalHeight = existing.glowLogicalHeight,
+                hdrGlyphBitmap = hdrBmp,
+                hdrRatio = if (hdrBmp != null) wantHdrRatio else 1f,
+                hdrAttemptedRatio = wantHdrRatio,
+            )
+            glyphCache[key] = updated
+            return updated
+        }
+        return try {
+            rasterPaint.set(paint)
+            rasterPaint.clearShadowLayer()
+            rasterPaint.shader = null
+            rasterPaint.color = Color.WHITE
+            rasterPaint.isAntiAlias = true
+            rasterPaint.isSubpixelText = true
+            rasterPaint.isLinearText = true
+            rasterPaint.textSize = paint.textSize * GLYPH_CACHE_OVERSAMPLE
+            rasterPaint.getTextBounds(slice, 0, slice.length, tmpBounds)
+            val advancePx = rasterPaint.measureText(slice)
+            val leftPx = minOf(0f, tmpBounds.left.toFloat()) - GLYPH_PAD_PX
+            val rightPx = maxOf(advancePx, tmpBounds.right.toFloat()) + GLYPH_PAD_PX
+            val topPx = tmpBounds.top.toFloat() - GLYPH_PAD_PX
+            val bottomPx = tmpBounds.bottom.toFloat() + GLYPH_PAD_PX
+            val bmpW = kotlin.math.ceil((rightPx - leftPx).toDouble()).toInt().coerceAtLeast(1)
+            val bmpH = kotlin.math.ceil((bottomPx - topPx).toDouble()).toInt().coerceAtLeast(1)
+            if (bmpW > MAX_GLYPH_DIM_PX || bmpH > MAX_GLYPH_DIM_PX) return null
+
+            val glyphBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val glyphCanvas = Canvas(glyphBmp)
+            glyphCanvas.drawText(slice, -leftPx, -topPx, rasterPaint)
+
+            val glowPad = kotlin.math.ceil((glowRadiusPx * GLYPH_CACHE_OVERSAMPLE * 2.5f).toDouble()).toFloat()
+            val glowW = kotlin.math.ceil((bmpW + glowPad * 2f).toDouble()).toInt().coerceAtLeast(1)
+            val glowH = kotlin.math.ceil((bmpH + glowPad * 2f).toDouble()).toInt().coerceAtLeast(1)
+            val glowBmp = if (glowW <= MAX_GLYPH_DIM_PX && glowH <= MAX_GLYPH_DIM_PX) {
+                val bmp = Bitmap.createBitmap(glowW, glowH, Bitmap.Config.ARGB_8888)
+                val c = Canvas(bmp)
+                rasterPaint.maskFilter = BlurMaskFilter(
+                    glowRadiusPx * GLYPH_CACHE_OVERSAMPLE,
+                    BlurMaskFilter.Blur.NORMAL,
+                )
+                c.drawText(slice, glowPad - leftPx, glowPad - topPx, rasterPaint)
+                rasterPaint.maskFilter = null
+                bmp
+            } else {
+                null
+            }
+            val hdrBmp = if (wantHdrRatio > 1.01f) buildHdrGlyphBitmap(glyphBmp, wantHdrRatio) else null
+
+            val invScale = 1f / GLYPH_CACHE_OVERSAMPLE
+            val glyphOffsetLeft = leftPx * invScale - clusterCenterOffsetFromLeft
+            val glyphOffsetTop = topPx * invScale + baselineOffsetFromPivotY
+            val entry = CachedGlyph(
+                glyphBitmap = glyphBmp,
+                glyphOffsetLeft = glyphOffsetLeft,
+                glyphOffsetTop = glyphOffsetTop,
+                glyphLogicalWidth = bmpW * invScale,
+                glyphLogicalHeight = bmpH * invScale,
+                glowBitmap = glowBmp,
+                glowOffsetLeft = (leftPx - glowPad) * invScale - clusterCenterOffsetFromLeft,
+                glowOffsetTop = (topPx - glowPad) * invScale + baselineOffsetFromPivotY,
+                glowLogicalWidth = glowW * invScale,
+                glowLogicalHeight = glowH * invScale,
+                hdrGlyphBitmap = hdrBmp,
+                hdrRatio = if (hdrBmp != null) wantHdrRatio else 1f,
+                hdrAttemptedRatio = if (wantHdrRatio > 1.01f) wantHdrRatio else 1f,
+            )
+            glyphCache[key] = entry
+            entry
+        } catch (_: OutOfMemoryError) {
+            glyphCache.clear()
+            null
+        }
+    }
+
+    /** 仅光栅化普通上浮字形本体（1.0x 固定栅格，无柔光/HDR），配合浮点 `RectF` 双线性实现亚像素位移。 */
+    private fun getOrRasterizeLiftGlyph(
+        text: CharSequence,
+        start: Int,
+        end: Int,
+    ): CachedLiftGlyph? {
+        val slice = text.subSequence(start, end).toString()
+        if (slice.isEmpty()) return null
+        val key = GlyphCacheKey(
+            text = slice,
+            textSizeBits = paint.textSize.toRawBits(),
+            typefaceHash = System.identityHashCode(paint.typeface),
+            fakeBold = paint.isFakeBoldText,
+            skewXBits = paint.textSkewX.toRawBits(),
+            letterSpacingBits = paint.letterSpacing.toRawBits(),
+            fontFeatureSettings = paint.fontFeatureSettings,
+            paintFlags = paint.flags,
+        )
+        liftGlyphCache[key]?.let { return it }
+        return try {
+            rasterPaint.set(paint)
+            rasterPaint.clearShadowLayer()
+            rasterPaint.shader = null
+            rasterPaint.color = Color.WHITE
+            rasterPaint.isAntiAlias = true
+            rasterPaint.isSubpixelText = true
+            rasterPaint.isLinearText = true
+            rasterPaint.maskFilter = null
+            rasterPaint.getTextBounds(slice, 0, slice.length, tmpBounds)
+            val advancePx = rasterPaint.measureText(slice)
+            val leftPx = kotlin.math.floor((minOf(0f, tmpBounds.left.toFloat()) - GLYPH_PAD_PX).toDouble()).toFloat()
+            val rightPx = kotlin.math.ceil((maxOf(advancePx, tmpBounds.right.toFloat()) + GLYPH_PAD_PX).toDouble()).toFloat()
+            val topPx = kotlin.math.floor((tmpBounds.top.toFloat() - GLYPH_PAD_PX).toDouble()).toFloat()
+            val bottomPx = kotlin.math.ceil((tmpBounds.bottom.toFloat() + GLYPH_PAD_PX).toDouble()).toFloat()
+            val bmpW = (rightPx - leftPx).toInt().coerceAtLeast(1)
+            val bmpH = (bottomPx - topPx).toInt().coerceAtLeast(1)
+            if (bmpW > MAX_GLYPH_DIM_PX || bmpH > MAX_GLYPH_DIM_PX) return null
+
+            val glyphBmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val glyphCanvas = Canvas(glyphBmp)
+            glyphCanvas.drawText(slice, -leftPx, -topPx, rasterPaint)
+            val entry = CachedLiftGlyph(
+                glyphBitmap = glyphBmp,
+                offsetLeftFromClusterLeft = leftPx,
+                offsetTopFromBaseline = topPx,
+                logicalWidth = bmpW.toFloat(),
+                logicalHeight = bmpH.toFloat(),
+            )
+            liftGlyphCache[key] = entry
+            entry
+        } catch (_: OutOfMemoryError) {
+            liftGlyphCache.clear()
+            null
+        }
+    }
+
+    private fun sweepColorsArray(stops: Int): IntArray =
+        if (stops in 1..MAX_CACHED_STOPS) {
+            sweepColorsPool[stops] ?: IntArray(stops).also { sweepColorsPool[stops] = it }
+        } else {
+            IntArray(stops)
+        }
+
+    private fun sweepPositionsArray(stops: Int): FloatArray =
+        if (stops in 1..MAX_CACHED_STOPS) {
+            sweepPositionsPool[stops] ?: FloatArray(stops).also { sweepPositionsPool[stops] = it }
+        } else {
+            FloatArray(stops)
+        }
+
+    private fun drawProgress(
+        canvas: Canvas,
+        layout: Layout,
+        fill: AodWordFill,
+        positionMs: Double,
+        motionFactor: Float,
+    ) {
         val bright = currentTextColor
         dimPaint.set(paint)
+        dimPaint.clearShadowLayer()
         dimPaint.color = withDimAlpha(bright)
         brightPaint.set(paint)
+        brightPaint.clearShadowLayer()
         brightPaint.color = bright
         brightPaint.shader = null
 
         val text = layout.text
         val length = minOf(text.length, fill.length)
         val buffer = profileBuffer
-        for (line in 0 until layout.lineCount) {
-            val start = layout.getLineStart(line)
-            val end = layout.getLineEnd(line)
-            val left = layout.getLineLeft(line)
-            val baseline = layout.getLineBaseline(line).toFloat()
-            canvas.drawText(text, start, end, left, baseline, dimPaint)
-            val count = fill.profile(start, end.coerceAtMost(length), positionMs, buffer)
-            if (count == 0) continue
-            var lit = false
-            var full = true
-            var i = 1
-            while (i < count) {
-                if (buffer[i] > 0.0) lit = true
-                if (buffer[i] < 1.0) full = false
-                i += 2
+        lastHdrDrawCallsForTest = 0
+        val plan = motionPlan
+        val motionAllowed = standbyWordMotion && (motionEligibleForBinding || settling)
+        val useMotion = AodWordMotion.shouldUseMotion(motionAllowed, plan)
+        if (!useMotion) {
+            for (line in 0 until layout.lineCount) {
+                drawLineSweep(canvas, layout, fill, positionMs, line, text, length, buffer, bright, dimPaint, brightPaint)
             }
-            when {
-                !lit -> Unit
-                full -> canvas.drawText(text, start, end, left, baseline, brightPaint)
-                else -> {
-                    val lineLeft = left
-                    val lineRight = layout.getLineRight(line)
-                    val width = lineRight - lineLeft
-                    if (width <= 0f) continue
-                    val stops = count / 2
-                    val colors = IntArray(stops)
-                    val positions = FloatArray(stops)
-                    var previous = 0f
-                    for (stop in 0 until stops) {
-                        val coord = buffer[stop * 2]
-                        val index = coord.toInt().coerceIn(start, (end - 1).coerceAtLeast(start)).coerceAtMost(length - 1)
-                        val fraction = (coord - index).coerceIn(0.0, 1.0).toFloat()
-                        val x = charLeft[index] + (charRight[index] - charLeft[index]) * fraction
-                        val position = ((x - lineLeft) / width).coerceIn(previous, 1f)
-                        positions[stop] = position
-                        previous = position
-                        colors[stop] = AodWordFill.stopColor(bright, buffer[stop * 2 + 1])
-                    }
-                    brightPaint.color = AodWordFill.gradientPaintColor(bright)
-                    brightPaint.shader = LinearGradient(
-                        lineLeft, 0f, lineRight, 0f, colors, positions, Shader.TileMode.CLAMP,
+            return
+        }
+        drawAppleMusicMotion(canvas, layout, fill, plan!!, text, positionMs, bright, motionFactor)
+    }
+
+    /**
+     * 在每视觉行的含出血图层内以不透明 RGB 一次性绘制动效字形（-2dp 上浮、长音 5dp 柔光与 1.14x 放大），
+     * 亮度与停顿/句尾/提前切行补满严格复用 [AodWordFill.profile] 作为唯一来源：
+     * - 未唱沿用 `withDimAlpha(bright)`（40%），与邻近非当前行一致；
+     * - 主唱已唱/补满达到 255；伴唱保持原色透明度及 `SRC_OVER` 等价透明度（已唱≈210、未唱≈76）；
+     * - 仅通过单次 `DST_IN` 合成，不引入第二套 30dp 遮罩时序或扫描亮线；
+     * - 局部 HDR `Gainmap` 同步采样 `fill.brightnessAt`，不超前于 SDR 亮度。
+     */
+    private fun drawAppleMusicMotion(
+        canvas: Canvas,
+        layout: Layout,
+        fill: AodWordFill,
+        plan: AodWordMotion.AodWordMotionPlan,
+        text: CharSequence,
+        positionMs: Double,
+        bright: Int,
+        motionFactor: Float,
+    ) {
+        val dimColor = withDimAlpha(bright)
+        val opaqueRgb = (bright and 0x00FFFFFF) or 0xFF000000.toInt()
+        brightPaint.set(paint)
+        brightPaint.clearShadowLayer()
+        brightPaint.shader = null
+        brightPaint.color = opaqueRgb
+
+        val textSize = brightPaint.textSize
+        val fm = brightPaint.fontMetrics
+        val pivotOffsetFromBaseline = (fm.ascent + fm.descent) * 0.5f
+        val bleedH = glowRadiusPx * 2f + textSize * (AodWordMotion.SCALE_MAX - 1f) + 4f * density
+        val bleedTop = glowRadiusPx * 2f + kotlin.math.abs(targetLiftPx) +
+            kotlin.math.abs(fm.ascent) * (AodWordMotion.SCALE_MAX - 1f)
+        val bleedBottom = glowRadiusPx * 2f +
+            kotlin.math.abs(fm.descent) * (AodWordMotion.SCALE_MAX - 1f) + 4f * density
+        val layoutWidth = layout.width.toFloat().coerceAtLeast(1f)
+        val length = minOf(text.length, fill.length)
+        val buffer = profileBuffer
+        lastHdrDrawCallsForTest = 0
+
+        val hdrRatio = if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            standbyWordHighlightHdr &&
+            !plan.isBackground &&
+            canvas.isHardwareAccelerated &&
+            standbyWordHighlightHdrRatio > 1.01f
+        ) {
+            standbyWordHighlightHdrRatio
+        } else {
+            1f
+        }
+
+        for (line in 0 until layout.lineCount) {
+            val words = plan.wordsForLine(line)
+            val lineStart = layout.getLineStart(line)
+            val lineEnd = layout.getLineEnd(line)
+            val lineLeft = layout.getLineLeft(line)
+            val lineRight = layout.getLineRight(line)
+            val lineTop = layout.getLineTop(line).toFloat()
+            val lineBottom = layout.getLineBottom(line).toFloat()
+            val baseline = layout.getLineBaseline(line).toFloat()
+
+            val maskLeft = minOf(0f, lineLeft)
+            val maskRight = maxOf(layoutWidth, lineRight)
+            val layerLeft = maskLeft - bleedH
+            val layerRight = maskRight + bleedH
+            val layerTop = lineTop - bleedTop
+            val layerBottom = lineBottom + bleedBottom
+
+            val profileCount = fill.profile(lineStart, lineEnd.coerceAtMost(length), positionMs, buffer)
+            var lit = false
+            var full = profileCount > 0
+            var idx = 1
+            while (idx < profileCount) {
+                if (buffer[idx] > 0.0) lit = true
+                if (buffer[idx] < 1.0) full = false
+                idx += 2
+            }
+            val fullMaskColor = AodWordMotion.compositeAlphaColor(bright, dimColor, 1.0)
+            val unsungMaskColor = AodWordMotion.compositeAlphaColor(bright, dimColor, 0.0)
+            val directFullOpaque = full && fullMaskColor == 0xFFFFFFFF.toInt()
+
+            val saveCount = if (directFullOpaque) -1 else {
+                canvas.saveLayer(layerLeft, layerTop, layerRight, layerBottom, null)
+            }
+            if (words.isEmpty()) {
+                canvas.drawText(text, lineStart, lineEnd, lineLeft, baseline, brightPaint)
+            } else {
+                for (word in words) {
+                    drawMotionWordOpaque(
+                        canvas = canvas,
+                        text = text,
+                        fill = fill,
+                        positionMs = positionMs,
+                        word = word,
+                        isRtl = plan.isLineRtl(line),
+                        baseline = baseline,
+                        pivotOffsetFromBaseline = pivotOffsetFromBaseline,
+                        opaqueRgb = opaqueRgb,
+                        motionFactor = motionFactor,
+                        hdrRatio = hdrRatio,
                     )
-                    canvas.drawText(text, start, end, left, baseline, brightPaint)
-                    brightPaint.shader = null
-                    brightPaint.color = bright
                 }
+            }
+            if (!directFullOpaque) {
+                when {
+                    !lit -> {
+                        maskPaint.shader = null
+                        maskPaint.color = unsungMaskColor
+                    }
+                    full -> {
+                        maskPaint.shader = null
+                        maskPaint.color = fullMaskColor
+                    }
+                    else -> {
+                        val stops = profileCount / 2
+                        val colors = sweepColorsArray(stops)
+                        val positions = sweepPositionsArray(stops)
+                        val written = AodWordMotion.writeProfileMaskStops(
+                            profileBuffer = buffer,
+                            profileCount = profileCount,
+                            lineStart = lineStart,
+                            lineEnd = lineEnd,
+                            textLength = length,
+                            charLeft = charLeft,
+                            charRight = charRight,
+                            maskLeft = maskLeft,
+                            maskRight = maskRight,
+                            isRtl = plan.isLineRtl(line),
+                            brightColor = bright,
+                            dimColor = dimColor,
+                            outColors = colors,
+                            outPositions = positions,
+                        )
+                        if (written >= 2 && maskRight > maskLeft) {
+                            maskPaint.color = Color.WHITE
+                            maskPaint.shader = LinearGradient(
+                                maskLeft,
+                                0f,
+                                maskRight,
+                                0f,
+                                colors,
+                                positions,
+                                Shader.TileMode.CLAMP,
+                            )
+                        } else {
+                            maskPaint.shader = null
+                            maskPaint.color = if (written == 1) colors[0] else unsungMaskColor
+                        }
+                    }
+                }
+                canvas.drawRect(layerLeft, layerTop, layerRight, layerBottom, maskPaint)
+                maskPaint.shader = null
+                maskPaint.color = Color.WHITE
+                canvas.restoreToCount(saveCount)
+            }
+
+            // 在 saveLayer/DST_IN 之外直绘 Gainmap 局部 HDR 高光层，进度严格对齐同一 AodWordFill。
+            if (hdrRatio > 1.01f && lit && words.isNotEmpty()) {
+                for (word in words) {
+                    if (!word.emphasized && !word.hasClusterGlow) continue
+                    drawEmphasizedHdrOverlay(
+                        canvas = canvas,
+                        text = text,
+                        fill = fill,
+                        positionMs = positionMs,
+                        word = word,
+                        isRtl = plan.isLineRtl(line),
+                        baseline = baseline,
+                        pivotOffsetFromBaseline = pivotOffsetFromBaseline,
+                        motionFactor = motionFactor,
+                        hdrRatio = hdrRatio,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * 在硬件窗口 `Canvas` 上直接按整词空间连续羽化进度与共用退光包络绘制 `Gainmap` 位图：
+     * - 全未唱或退光结束：0 次绘制；
+     * - 平坦区（全亮或整字几乎同亮度）：1 次无裁切绘制；
+     * - 羽化或退光跨越字形内部：合并同 alpha 相邻像素列，使用共享整数边界不重叠 `clipRect`（无接缝/无重影/无 saveLayer）。
+     */
+    private fun drawHdrBitmapWithSpatialSweep(
+        canvas: Canvas,
+        hdrBmp: Bitmap,
+        fill: AodWordFill,
+        positionMs: Double,
+        charStart: Int,
+        charEnd: Int,
+        clusterDstLeft: Float,
+        clusterDstRight: Float,
+        runBeginMs: Float,
+        runEndMs: Float,
+        runFadeStartMs: Float,
+        runFadeEndMs: Float,
+        runDstLeft: Float,
+        runDstRight: Float,
+        isFirstInRun: Boolean,
+        isLastInRun: Boolean,
+        isRtl: Boolean,
+        motionFactor: Float,
+    ) {
+        val advanceW = clusterDstRight - clusterDstLeft
+        val span = (charEnd - charStart).toDouble()
+        val runWidth = (runDstRight - runDstLeft).coerceAtLeast(0.5f)
+        if (advanceW <= 0.5f || span <= 0.0 || motionFactor <= 0.004f) return
+
+        fun alphaAtX(x: Float): Int {
+            val clampedT = ((x - clusterDstLeft) / advanceW).coerceIn(0f, 1f).toDouble()
+            val coord = if (isRtl) charEnd - clampedT * span else charStart + clampedT * span
+            val b = fill.brightnessAt(coord, positionMs).toFloat().coerceIn(0f, 1f)
+            val normInRun = ((x - runDstLeft) / runWidth).coerceIn(0f, 1f)
+            val env = AodWordMotion.highlightSpatialFactor(
+                beginMs = runBeginMs,
+                endMs = runEndMs,
+                normX = normInRun,
+                positionMs = positionMs,
+                isRtl = isRtl,
+                fadeStartMs = runFadeStartMs,
+                fadeEndMs = runFadeEndMs,
+            ) * motionFactor
+            return (255f * b * env).roundToInt().coerceIn(0, 255)
+        }
+
+        val clipMinX = if (isFirstInRun) minOf(glyphDstRect.left, clusterDstLeft) else clusterDstLeft
+        val clipMaxX = if (isLastInRun) maxOf(glyphDstRect.right, clusterDstRight) else clusterDstRight
+        val a0 = alphaAtX(clusterDstLeft)
+        val aMid = alphaAtX((clusterDstLeft + clusterDstRight) * 0.5f)
+        val a1 = alphaAtX(clusterDstRight)
+        if (kotlin.math.abs(a0 - a1) <= 1 && kotlin.math.abs(aMid - a0) <= 1) {
+            if (aMid <= 1) return
+            hdrBitmapPaint.alpha = aMid
+            if (isFirstInRun && isLastInRun) {
+                canvas.drawBitmap(hdrBmp, null, glyphDstRect, hdrBitmapPaint)
+            } else {
+                canvas.save()
+                canvas.clipRect(clipMinX, glyphDstRect.top, clipMaxX, glyphDstRect.bottom)
+                canvas.drawBitmap(hdrBmp, null, glyphDstRect, hdrBitmapPaint)
+                canvas.restore()
+            }
+            lastHdrDrawCallsForTest++
+            return
+        }
+
+        val sliceCount = kotlin.math.ceil((advanceW / HDR_FEATHER_SLICE_WIDTH_PX).toDouble())
+            .toInt()
+            .coerceIn(2, MAX_HDR_FEATHER_SLICES)
+        val step = advanceW / sliceCount
+        val top = glyphDstRect.top
+        val bottom = glyphDstRect.bottom
+
+        var runLeft = clipMinX
+        var runRight = clipMinX
+        var runAlpha = -1
+        var prevEdge = clipMinX
+
+        fun flushRun() {
+            if (runAlpha > 1 && runRight > runLeft + 0.01f) {
+                canvas.save()
+                canvas.clipRect(runLeft, top, runRight, bottom)
+                hdrBitmapPaint.alpha = runAlpha
+                canvas.drawBitmap(hdrBmp, null, glyphDstRect, hdrBitmapPaint)
+                canvas.restore()
+                lastHdrDrawCallsForTest++
+            }
+        }
+
+        for (s in 0 until sliceCount) {
+            val sLeft = if (s == 0) clipMinX else prevEdge
+            val sRight = if (s == sliceCount - 1) {
+                clipMaxX
+            } else {
+                kotlin.math.round((clusterDstLeft + (s + 1) * step).toDouble()).toFloat().coerceIn(sLeft, clipMaxX)
+            }
+            prevEdge = sRight
+            if (sRight <= sLeft + 0.01f) continue
+            val xMid = clusterDstLeft + (s + 0.5f) * step
+            val a = alphaAtX(xMid)
+            if (a == runAlpha) {
+                runRight = sRight
+            } else {
+                flushRun()
+                runLeft = sLeft
+                runRight = sRight
+                runAlpha = a
+            }
+        }
+        flushRun()
+    }
+
+    private fun drawEmphasizedHdrOverlay(
+        canvas: Canvas,
+        text: CharSequence,
+        fill: AodWordFill,
+        positionMs: Double,
+        word: AodWordMotion.MotionWord,
+        isRtl: Boolean,
+        baseline: Float,
+        pivotOffsetFromBaseline: Float,
+        motionFactor: Float,
+        hdrRatio: Float,
+    ) {
+        val runs = word.glowRuns
+        if (runs.isEmpty() || motionFactor <= 0.004f) return
+        val clusters = word.clusters
+        val count = clusters.size
+        val pivotY = baseline + pivotOffsetFromBaseline
+        val baselineOffsetFromPivotY = -pivotOffsetFromBaseline
+
+        if (!word.emphasized) {
+            // 汉字长音柔光 HDR：沿每个 GlowRun 连续空间羽化扫入与左向右退光，不缩放、不平移居中。
+            for (run in runs) {
+                val r0 = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 0f, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs)
+                val rMid = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 0.5f, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs)
+                val r1 = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 1f, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs)
+                if (maxOf(r0, rMid, r1) <= 0.004f) continue
+                for (i in run.firstCluster..run.lastCluster) {
+                    val cluster = clusters[i]
+                    if (!cluster.glowEnabled) continue
+                    val cached = getOrRasterizeGlyph(
+                        text = text,
+                        start = cluster.charStart,
+                        end = cluster.charEnd,
+                        clusterCenterOffsetFromLeft = cluster.centerX - cluster.left,
+                        baselineOffsetFromPivotY = baselineOffsetFromPivotY,
+                        wantHdrRatio = hdrRatio,
+                    ) ?: continue
+                    val hdrBmp = cached.hdrGlyphBitmap ?: continue
+                    val lift = if (cluster.liftEnabled) {
+                        AodWordMotion.liftAt(cluster.liftStartMs, positionMs, targetLiftPx) * motionFactor
+                    } else {
+                        0f
+                    }
+                    val dstCenterX = cluster.centerX
+                    val dstCenterY = pivotY + lift
+                    val glyphLeft = dstCenterX + cached.glyphOffsetLeft
+                    val glyphTop = dstCenterY + cached.glyphOffsetTop
+                    glyphDstRect.set(
+                        glyphLeft,
+                        glyphTop,
+                        glyphLeft + cached.glyphLogicalWidth,
+                        glyphTop + cached.glyphLogicalHeight,
+                    )
+                    drawHdrBitmapWithSpatialSweep(
+                        canvas = canvas,
+                        hdrBmp = hdrBmp,
+                        fill = fill,
+                        positionMs = positionMs,
+                        charStart = cluster.charStart,
+                        charEnd = cluster.charEnd,
+                        clusterDstLeft = cluster.left,
+                        clusterDstRight = cluster.right,
+                        runBeginMs = run.beginMs,
+                        runEndMs = run.endMs,
+                        runFadeStartMs = run.fadeStartMs,
+                        runFadeEndMs = run.fadeEndMs,
+                        runDstLeft = run.left,
+                        runDstRight = run.right,
+                        isFirstInRun = i == run.firstCluster,
+                        isLastInRun = i == run.lastCluster,
+                        isRtl = isRtl,
+                        motionFactor = motionFactor,
+                    )
+                }
+            }
+            return
+        }
+
+        if (clusterScaleBuf.size < count) {
+            clusterScaleBuf = FloatArray(count)
+            clusterDxBuf = FloatArray(count)
+        }
+        val scales = clusterScaleBuf
+        val dx = clusterDxBuf
+        for (i in 0 until count) {
+            val c = clusters[i]
+            val emphasis = AodWordMotion.emphasisAt(c.riseStartMs, c.fallStartMs, c.phaseDurationMs, positionMs) * motionFactor
+            scales[i] = 1f + (word.peakScale - 1f) * emphasis
+        }
+        AodWordMotion.computeCenteredOffsets(clusters, scales, word.centerX, dx)
+        for (run in runs) {
+            val r0 = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 0f, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs)
+            val rMid = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 0.5f, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs)
+            val r1 = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 1f, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs)
+            if (maxOf(r0, rMid, r1) <= 0.004f) continue
+            var runDstLeft = Float.POSITIVE_INFINITY
+            var runDstRight = Float.NEGATIVE_INFINITY
+            for (i in run.firstCluster..run.lastCluster) {
+                val c = clusters[i]
+                val cx = c.centerX + dx[i]
+                val hw = c.width * 0.5f * scales[i]
+                if (cx - hw < runDstLeft) runDstLeft = cx - hw
+                if (cx + hw > runDstRight) runDstRight = cx + hw
+            }
+            for (i in run.firstCluster..run.lastCluster) {
+                val cluster = clusters[i]
+                val cached = getOrRasterizeGlyph(
+                    text = text,
+                    start = cluster.charStart,
+                    end = cluster.charEnd,
+                    clusterCenterOffsetFromLeft = cluster.centerX - cluster.left,
+                    baselineOffsetFromPivotY = baselineOffsetFromPivotY,
+                    wantHdrRatio = hdrRatio,
+                ) ?: continue
+                val hdrBmp = cached.hdrGlyphBitmap ?: continue
+                val scale = scales[i]
+                val lift = if (cluster.liftEnabled) {
+                    AodWordMotion.liftAt(cluster.liftStartMs, positionMs, targetLiftPx) * motionFactor
+                } else {
+                    0f
+                }
+                val dstCenterX = cluster.centerX + dx[i]
+                val dstCenterY = pivotY + lift
+                val glyphLeft = dstCenterX + cached.glyphOffsetLeft * scale
+                val glyphTop = dstCenterY + cached.glyphOffsetTop * scale
+                glyphDstRect.set(
+                    glyphLeft,
+                    glyphTop,
+                    glyphLeft + cached.glyphLogicalWidth * scale,
+                    glyphTop + cached.glyphLogicalHeight * scale,
+                )
+                val halfScaledW = cluster.width * 0.5f * scale
+                drawHdrBitmapWithSpatialSweep(
+                    canvas = canvas,
+                    hdrBmp = hdrBmp,
+                    fill = fill,
+                    positionMs = positionMs,
+                    charStart = cluster.charStart,
+                    charEnd = cluster.charEnd,
+                    clusterDstLeft = dstCenterX - halfScaledW,
+                    clusterDstRight = dstCenterX + halfScaledW,
+                    runBeginMs = run.beginMs,
+                    runEndMs = run.endMs,
+                    runFadeStartMs = run.fadeStartMs,
+                    runFadeEndMs = run.fadeEndMs,
+                    runDstLeft = runDstLeft,
+                    runDstRight = runDstRight,
+                    isFirstInRun = i == run.firstCluster,
+                    isLastInRun = i == run.lastCluster,
+                    isRtl = isRtl,
+                    motionFactor = motionFactor,
+                )
+            }
+        }
+    }
+
+    /**
+     * 绘制词内某 [AodWordMotion.GlowRun] 的额外 SDR 柔光层（位于字形主体下方）：
+     * - 平坦区（全亮或完全未亮）零 `saveLayer` 直绘；
+     * - 入光/退光空间渐变区（含单汉字与宽 `'W'` 内部）在仅包裹该 run 柔光边界的小型 `saveLayer`
+     *   上单次 `DST_IN` 连续梯度合成，无竖条切缝、无逐帧分配位图，且不影响已唱字形主体 `255` 亮度。
+     */
+    private fun drawRunSdrGlow(
+        canvas: Canvas,
+        text: CharSequence,
+        fill: AodWordFill,
+        positionMs: Double,
+        run: AodWordMotion.GlowRun,
+        clusters: Array<AodWordMotion.MotionCluster>,
+        scales: FloatArray?,
+        dx: FloatArray?,
+        isRtl: Boolean,
+        pivotY: Float,
+        baselineOffsetFromPivotY: Float,
+        motionFactor: Float,
+        hdrRatio: Float,
+    ) {
+        if (motionFactor <= 0.004f) return
+        val e0 = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 0f, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs) * motionFactor
+        val eMid = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 0.5f, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs) * motionFactor
+        val e1 = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 1f, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs) * motionFactor
+        if (maxOf(e0, eMid, e1) <= 0.004f) return
+
+        val charLeftCoord = if (isRtl) run.charEnd.toDouble() else run.charStart.toDouble()
+        val charRightCoord = if (isRtl) run.charStart.toDouble() else run.charEnd.toDouble()
+        val charMidCoord = (run.charStart + run.charEnd) * 0.5
+        val b0 = fill.brightnessAt(charLeftCoord, positionMs).toFloat().coerceIn(0f, 1f)
+        val bMid = fill.brightnessAt(charMidCoord, positionMs).toFloat().coerceIn(0f, 1f)
+        val b1 = fill.brightnessAt(charRightCoord, positionMs).toFloat().coerceIn(0f, 1f)
+        val g0 = e0 * b0
+        val gMid = eMid * bMid
+        val g1 = e1 * b1
+        if (maxOf(g0, gMid, g1) <= 0.004f) return
+
+        val isFlat = kotlin.math.abs(g0 - g1) <= 0.01f && kotlin.math.abs(gMid - g0) <= 0.01f
+        val flatAlpha = AodWordMotion.emphasisGlowAlpha(gMid, motionFactor = 1f)
+        if (isFlat && flatAlpha < 1) return
+
+        var runDstLeft = Float.POSITIVE_INFINITY
+        var runDstRight = Float.NEGATIVE_INFINITY
+        var glowBoundsLeft = Float.POSITIVE_INFINITY
+        var glowBoundsTop = Float.POSITIVE_INFINITY
+        var glowBoundsRight = Float.NEGATIVE_INFINITY
+        var glowBoundsBottom = Float.NEGATIVE_INFINITY
+        var anyGlow = false
+
+        for (i in run.firstCluster..run.lastCluster) {
+            val cluster = clusters[i]
+            val scale = scales?.get(i) ?: 1f
+            val offsetX = dx?.get(i) ?: 0f
+            val dstCenterX = cluster.centerX + offsetX
+            val hw = cluster.width * 0.5f * scale
+            if (dstCenterX - hw < runDstLeft) runDstLeft = dstCenterX - hw
+            if (dstCenterX + hw > runDstRight) runDstRight = dstCenterX + hw
+            val cached = getOrRasterizeGlyph(
+                text = text,
+                start = cluster.charStart,
+                end = cluster.charEnd,
+                clusterCenterOffsetFromLeft = cluster.centerX - cluster.left,
+                baselineOffsetFromPivotY = baselineOffsetFromPivotY,
+                wantHdrRatio = hdrRatio,
+            ) ?: continue
+            val glowBmp = cached.glowBitmap ?: continue
+            val lift = if (cluster.liftEnabled) {
+                AodWordMotion.liftAt(cluster.liftStartMs, positionMs, targetLiftPx) * motionFactor
+            } else {
+                0f
+            }
+            val dstCenterY = pivotY + lift
+            val gL = dstCenterX + cached.glowOffsetLeft * scale
+            val gT = dstCenterY + cached.glowOffsetTop * scale
+            val gR = gL + cached.glowLogicalWidth * scale
+            val gB = gT + cached.glowLogicalHeight * scale
+            if (gL < glowBoundsLeft) glowBoundsLeft = gL
+            if (gT < glowBoundsTop) glowBoundsTop = gT
+            if (gR > glowBoundsRight) glowBoundsRight = gR
+            if (gB > glowBoundsBottom) glowBoundsBottom = gB
+            anyGlow = true
+        }
+        if (!anyGlow || glowBoundsRight <= glowBoundsLeft || glowBoundsBottom <= glowBoundsTop) return
+
+        val saveCount = if (isFlat) -1 else {
+            canvas.saveLayer(glowBoundsLeft, glowBoundsTop, glowBoundsRight, glowBoundsBottom, null)
+        }
+        glowBitmapPaint.alpha = if (isFlat) flatAlpha else AodWordMotion.GLOW_PEAK_ALPHA.toInt()
+        for (i in run.firstCluster..run.lastCluster) {
+            val cluster = clusters[i]
+            val cached = getOrRasterizeGlyph(
+                text = text,
+                start = cluster.charStart,
+                end = cluster.charEnd,
+                clusterCenterOffsetFromLeft = cluster.centerX - cluster.left,
+                baselineOffsetFromPivotY = baselineOffsetFromPivotY,
+                wantHdrRatio = hdrRatio,
+            ) ?: continue
+            val glowBmp = cached.glowBitmap ?: continue
+            val scale = scales?.get(i) ?: 1f
+            val offsetX = dx?.get(i) ?: 0f
+            val lift = if (cluster.liftEnabled) {
+                AodWordMotion.liftAt(cluster.liftStartMs, positionMs, targetLiftPx) * motionFactor
+            } else {
+                0f
+            }
+            val dstCenterX = cluster.centerX + offsetX
+            val dstCenterY = pivotY + lift
+            val gL = dstCenterX + cached.glowOffsetLeft * scale
+            val gT = dstCenterY + cached.glowOffsetTop * scale
+            glowDstRect.set(
+                gL,
+                gT,
+                gL + cached.glowLogicalWidth * scale,
+                gT + cached.glowLogicalHeight * scale,
+            )
+            canvas.drawBitmap(glowBmp, null, glowDstRect, glowBitmapPaint)
+        }
+        if (!isFlat) {
+            val runW = (runDstRight - runDstLeft).coerceAtLeast(1f)
+            val span = (run.charEnd - run.charStart).toDouble()
+            val stops = GLOW_TRAIL_MASK_STOPS
+            val colors = sweepColorsArray(stops)
+            val positions = sweepPositionsArray(stops)
+            for (s in 0 until stops) {
+                val frac = s.toFloat() / (stops - 1)
+                val coord = if (isRtl) run.charEnd - frac * span else run.charStart + frac * span
+                val b = fill.brightnessAt(coord, positionMs).toFloat().coerceIn(0f, 1f)
+                val env = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, frac, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs) * motionFactor
+                val alphaByte = (255f * b * env).roundToInt().coerceIn(0, 255)
+                colors[s] = (alphaByte shl 24) or 0x00FFFFFF
+                positions[s] = frac
+            }
+            maskPaint.color = Color.WHITE
+            maskPaint.shader = LinearGradient(
+                runDstLeft,
+                0f,
+                runDstLeft + runW,
+                0f,
+                colors,
+                positions,
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRect(glowBoundsLeft, glowBoundsTop, glowBoundsRight, glowBoundsBottom, maskPaint)
+            maskPaint.shader = null
+            maskPaint.color = Color.WHITE
+            canvas.restoreToCount(saveCount)
+        }
+    }
+
+    private fun drawMotionWordOpaque(
+        canvas: Canvas,
+        text: CharSequence,
+        fill: AodWordFill,
+        positionMs: Double,
+        word: AodWordMotion.MotionWord,
+        isRtl: Boolean,
+        baseline: Float,
+        pivotOffsetFromBaseline: Float,
+        opaqueRgb: Int,
+        motionFactor: Float,
+        hdrRatio: Float,
+    ) {
+        val clusters = word.clusters
+        val count = clusters.size
+        if (!word.emphasized) {
+            val pivotY = baseline + pivotOffsetFromBaseline
+            val baselineOffsetFromPivotY = -pivotOffsetFromBaseline
+            val colorFilter = tintFilterFor(opaqueRgb)
+            bitmapPaint.colorFilter = colorFilter
+            bitmapPaint.alpha = 255
+            glowBitmapPaint.colorFilter = colorFilter
+            // 先绘制所有连续长音字形簇的共用空间退光柔光层（位于字形主体下方）。
+            for (run in word.glowRuns) {
+                drawRunSdrGlow(
+                    canvas = canvas,
+                    text = text,
+                    fill = fill,
+                    positionMs = positionMs,
+                    run = run,
+                    clusters = clusters,
+                    scales = null,
+                    dx = null,
+                    isRtl = isRtl,
+                    pivotY = pivotY,
+                    baselineOffsetFromPivotY = baselineOffsetFromPivotY,
+                    motionFactor = motionFactor,
+                    hdrRatio = hdrRatio,
+                )
+            }
+            for (i in 0 until count) {
+                val cluster = clusters[i]
+                if (!cluster.liftEnabled && !cluster.glowEnabled) {
+                    canvas.drawText(text, cluster.charStart, cluster.charEnd, cluster.left, baseline, brightPaint)
+                    continue
+                }
+                val lift = if (cluster.liftEnabled) {
+                    AodWordMotion.liftAt(cluster.liftStartMs, positionMs, targetLiftPx) * motionFactor
+                } else {
+                    0f
+                }
+                if (cluster.glowEnabled) {
+                    val cached = getOrRasterizeGlyph(
+                        text = text,
+                        start = cluster.charStart,
+                        end = cluster.charEnd,
+                        clusterCenterOffsetFromLeft = cluster.centerX - cluster.left,
+                        baselineOffsetFromPivotY = baselineOffsetFromPivotY,
+                        wantHdrRatio = hdrRatio,
+                    )
+                    if (cached != null) {
+                        val dstCenterX = cluster.centerX
+                        val dstCenterY = pivotY + lift
+                        val glyphLeft = dstCenterX + cached.glyphOffsetLeft
+                        val glyphTop = dstCenterY + cached.glyphOffsetTop
+                        glyphDstRect.set(
+                            glyphLeft,
+                            glyphTop,
+                            glyphLeft + cached.glyphLogicalWidth,
+                            glyphTop + cached.glyphLogicalHeight,
+                        )
+                        canvas.drawBitmap(cached.glyphBitmap, null, glyphDstRect, bitmapPaint)
+                        continue
+                    }
+                    // 异常/超尺寸兜底。
+                    val glowIntensity = AodWordMotion.glowIntensityAt(cluster, positionMs) * motionFactor
+                    val glowAlpha = AodWordMotion.emphasisGlowAlpha(glowIntensity, motionFactor = 1f)
+                    canvas.save()
+                    canvas.translate(0f, lift)
+                    brightPaint.color = opaqueRgb
+                    if (glowAlpha >= 1) {
+                        brightPaint.setShadowLayer(
+                            glowRadiusPx,
+                            0f,
+                            0f,
+                            Color.argb(glowAlpha, 255, 255, 255),
+                        )
+                    }
+                    canvas.drawText(text, cluster.charStart, cluster.charEnd, cluster.left, baseline, brightPaint)
+                    if (glowAlpha >= 1) brightPaint.clearShadowLayer()
+                    canvas.restore()
+                    continue
+                }
+                // 普通上浮字形：1.0x 固定光栅 + 浮点 RectF 双线性，消除整数像素阶梯，且不分配柔光/HDR 图。
+                val liftCached = getOrRasterizeLiftGlyph(text, cluster.charStart, cluster.charEnd)
+                if (liftCached != null) {
+                    val left = cluster.left + liftCached.offsetLeftFromClusterLeft
+                    val top = baseline + liftCached.offsetTopFromBaseline + lift
+                    glyphDstRect.set(
+                        left,
+                        top,
+                        left + liftCached.logicalWidth,
+                        top + liftCached.logicalHeight,
+                    )
+                    canvas.drawBitmap(liftCached.glyphBitmap, null, glyphDstRect, bitmapPaint)
+                } else {
+                    canvas.save()
+                    canvas.translate(0f, lift)
+                    canvas.drawText(text, cluster.charStart, cluster.charEnd, cluster.left, baseline, brightPaint)
+                    canvas.restore()
+                }
+            }
+            return
+        }
+        if (clusterScaleBuf.size < count) {
+            clusterScaleBuf = FloatArray(count)
+            clusterDxBuf = FloatArray(count)
+        }
+        val scales = clusterScaleBuf
+        val dx = clusterDxBuf
+        for (i in 0 until count) {
+            val cluster = clusters[i]
+            val emphasis = AodWordMotion.emphasisAt(
+                riseStartMs = cluster.riseStartMs,
+                fallStartMs = cluster.fallStartMs,
+                phaseDurationMs = cluster.phaseDurationMs,
+                positionMs = positionMs,
+            ) * motionFactor
+            scales[i] = 1f + (word.peakScale - 1f) * emphasis
+        }
+        AodWordMotion.computeCenteredOffsets(clusters, scales, word.centerX, dx)
+        val pivotY = baseline + pivotOffsetFromBaseline
+        val baselineOffsetFromPivotY = -pivotOffsetFromBaseline
+        val colorFilter = tintFilterFor(opaqueRgb)
+        bitmapPaint.colorFilter = colorFilter
+        bitmapPaint.alpha = 255
+        glowBitmapPaint.colorFilter = colorFilter
+
+        // 英文强化词同样使用共用空间退光柔光层（与缩放轨迹 emphasisAt 完全解耦）。
+        for (run in word.glowRuns) {
+            drawRunSdrGlow(
+                canvas = canvas,
+                text = text,
+                fill = fill,
+                positionMs = positionMs,
+                run = run,
+                clusters = clusters,
+                scales = scales,
+                dx = dx,
+                isRtl = isRtl,
+                pivotY = pivotY,
+                baselineOffsetFromPivotY = baselineOffsetFromPivotY,
+                motionFactor = motionFactor,
+                hdrRatio = hdrRatio,
+            )
+        }
+
+        for (i in 0 until count) {
+            val cluster = clusters[i]
+            val scale = scales[i]
+            val lift = if (cluster.liftEnabled) {
+                AodWordMotion.liftAt(cluster.liftStartMs, positionMs, targetLiftPx) * motionFactor
+            } else {
+                0f
+            }
+            val cached = getOrRasterizeGlyph(
+                text = text,
+                start = cluster.charStart,
+                end = cluster.charEnd,
+                clusterCenterOffsetFromLeft = cluster.centerX - cluster.left,
+                baselineOffsetFromPivotY = baselineOffsetFromPivotY,
+                wantHdrRatio = hdrRatio,
+            )
+            if (cached != null) {
+                val dstCenterX = cluster.centerX + dx[i]
+                val dstCenterY = pivotY + lift
+                val glyphLeft = dstCenterX + cached.glyphOffsetLeft * scale
+                val glyphTop = dstCenterY + cached.glyphOffsetTop * scale
+                glyphDstRect.set(
+                    glyphLeft,
+                    glyphTop,
+                    glyphLeft + cached.glyphLogicalWidth * scale,
+                    glyphTop + cached.glyphLogicalHeight * scale,
+                )
+                canvas.drawBitmap(cached.glyphBitmap, null, glyphDstRect, bitmapPaint)
+            } else {
+                // 异常/超尺寸兜底：回退至稳态垂直轴心 drawText。
+                val glowIntensity = AodWordMotion.glowIntensityAt(cluster, positionMs) * motionFactor
+                val glowAlpha = AodWordMotion.emphasisGlowAlpha(glowIntensity, motionFactor = 1f)
+                canvas.save()
+                canvas.translate(dx[i], lift)
+                if (scale != 1f) canvas.scale(scale, scale, cluster.centerX, pivotY)
+                brightPaint.color = opaqueRgb
+                if (glowAlpha >= 1) {
+                    brightPaint.setShadowLayer(
+                        glowRadiusPx,
+                        0f,
+                        0f,
+                        Color.argb(glowAlpha, 255, 255, 255),
+                    )
+                }
+                canvas.drawText(text, cluster.charStart, cluster.charEnd, cluster.left, baseline, brightPaint)
+                if (glowAlpha >= 1) brightPaint.clearShadowLayer()
+                canvas.restore()
+            }
+        }
+    }
+
+    private fun drawLineSweep(
+        canvas: Canvas,
+        layout: Layout,
+        fill: AodWordFill,
+        positionMs: Double,
+        line: Int,
+        text: CharSequence,
+        length: Int,
+        buffer: DoubleArray,
+        bright: Int,
+        dimPaint: TextPaint,
+        brightPaint: TextPaint,
+    ) {
+        val start = layout.getLineStart(line)
+        val end = layout.getLineEnd(line)
+        val left = layout.getLineLeft(line)
+        val baseline = layout.getLineBaseline(line).toFloat()
+        canvas.drawText(text, start, end, left, baseline, dimPaint)
+        val count = fill.profile(start, end.coerceAtMost(length), positionMs, buffer)
+        if (count == 0) return
+        var lit = false
+        var full = true
+        var i = 1
+        while (i < count) {
+            if (buffer[i] > 0.0) lit = true
+            if (buffer[i] < 1.0) full = false
+            i += 2
+        }
+        when {
+            !lit -> Unit
+            full -> canvas.drawText(text, start, end, left, baseline, brightPaint)
+            else -> {
+                val lineLeft = left
+                val lineRight = layout.getLineRight(line)
+                val width = lineRight - lineLeft
+                if (width <= 0f) return
+                val stops = count / 2
+                val colors = sweepColorsArray(stops)
+                val positions = sweepPositionsArray(stops)
+                var previous = 0f
+                for (stop in 0 until stops) {
+                    val coord = buffer[stop * 2]
+                    val index = coord.toInt().coerceIn(start, (end - 1).coerceAtLeast(start)).coerceAtMost(length - 1)
+                    val fraction = (coord - index).coerceIn(0.0, 1.0).toFloat()
+                    val x = charLeft[index] + (charRight[index] - charLeft[index]) * fraction
+                    val position = ((x - lineLeft) / width).coerceIn(previous, 1f)
+                    positions[stop] = position
+                    previous = position
+                    colors[stop] = AodWordFill.stopColor(bright, buffer[stop * 2 + 1])
+                }
+                brightPaint.color = AodWordFill.gradientPaintColor(bright)
+                brightPaint.shader = LinearGradient(
+                    lineLeft, 0f, lineRight, 0f, colors, positions, Shader.TileMode.CLAMP,
+                )
+                canvas.drawText(text, start, end, left, baseline, brightPaint)
+                brightPaint.shader = null
+                brightPaint.color = bright
             }
         }
     }
@@ -407,6 +1747,25 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
 
         /** 柔边宽度，相对字号。 */
         private const val EDGE_WIDTH_FACTOR = 0.6f
+
+        /** 切行回落时长复用 Standby 行切换过渡时长（单一来源）。 */
+        private const val SETTLE_BACK_DURATION_MS = StandbyAodPolicy.VISUAL_TRANSITION_DURATION_MS
+
+        /** 渐变停靠点复用数组池上限，覆盖常见局部扫光段且避免帧内分配。 */
+        private const val MAX_CACHED_STOPS = 32
+
+        /** 强化字形固定光栅缓存：按 1.25x 轻微超采样一次生成，避免缩放期逐帧重栅格化抖动。 */
+        private const val GLYPH_CACHE_OVERSAMPLE = 1.25f
+        private const val GLYPH_PAD_PX = 2f
+        private const val MAX_CACHED_GLYPHS = 24
+        private const val MAX_CACHED_LIFT_GLYPHS = 64
+        private const val MAX_GLYPH_DIM_PX = 512
+
+        /** 局部 HDR 羽化带不重叠切片参数：合并同 alpha 相邻列，单字最多 16 次裁切绘制。 */
+        private const val HDR_FEATHER_SLICE_WIDTH_PX = 2f
+        private const val MAX_HDR_FEATHER_SLICES = 16
+        /** SDR 额外柔光空间退光遮罩采样停靠点数（连续五次曲线，零竖条接缝）。 */
+        private const val GLOW_TRAIL_MASK_STOPS = 9
 
         /** 小于 DRAW_WAKE_LOCK_TIMEOUT_MS（1s），保证播放期间锁不断档。 */
         private const val KEEP_ALIVE_INTERVAL_MS = 500L
