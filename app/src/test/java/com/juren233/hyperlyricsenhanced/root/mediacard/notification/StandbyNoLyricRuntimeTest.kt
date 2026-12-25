@@ -1107,4 +1107,141 @@ class StandbyNoLyricRuntimeTest {
             session.release()
         }
     }
+
+    @Test
+    fun `minimal track view suppresses subpixel redraws while preserving exact fraction and boundaries`() {
+        val track = StandbyMinimalTrackView(activity, density = 1f)
+        track.layout(0, 0, 400, 6)
+        val bitmap = android.graphics.Bitmap.createBitmap(400, 6, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+
+        // 首帧边界态切换（null -> 0.5f）必须重绘
+        assertTrue(track.setProgressFraction(0.5f))
+        assertEquals(0.5f, track.fraction!!, 0f)
+        track.draw(canvas)
+
+        // 0.0002 * 400 = 0.08px < 0.25px：不触发 invalidate，但 fraction 仍保持精确浮点值
+        assertFalse(track.setProgressFraction(0.5002f))
+        assertEquals(0.5002f, track.fraction!!, 1e-7f)
+
+        // 0.0008 * 400 = 0.32px >= 0.25px：触发 invalidate
+        assertTrue(track.setProgressFraction(0.5008f))
+        track.draw(canvas)
+
+        // 满进度边界必须重绘
+        assertTrue(track.setProgressFraction(1f))
+        track.draw(canvas)
+
+        // 尺寸变化后重置 lastDrawnFillRightPx，后续微小变化也必须重绘
+        track.layout(0, 0, 500, 6)
+        assertTrue(track.setProgressFraction(0.5f))
+    }
+
+    @Test
+    fun `minimal progress poll delay scales dynamically for long short and speed-adjusted tracks`() {
+        // 4 分钟长曲、400px 轨道、1x 速度：0.25 / 400 * 240_000 = 150ms
+        assertEquals(
+            150L,
+            StandbyMinimalProgressView.computeNextPollDelayMs(
+                trackWidthPx = 400f,
+                durationMs = 240_000L,
+                positionMs = 10_000L,
+                speed = 1f,
+            ),
+        )
+        // 距下一整秒仅 90ms 时提前唤醒保证秒数跳变零延迟
+        assertEquals(
+            90L,
+            StandbyMinimalProgressView.computeNextPollDelayMs(
+                trackWidthPx = 400f,
+                durationMs = 240_000L,
+                positionMs = 10_910L,
+                speed = 1f,
+            ),
+        )
+        // 30 秒短曲：0.25 / 400 * 30_000 = 18.75ms -> 钳制到 24ms
+        assertEquals(
+            StandbyMinimalProgressView.MIN_POLL_INTERVAL_MS,
+            StandbyMinimalProgressView.computeNextPollDelayMs(
+                trackWidthPx = 400f,
+                durationMs = 30_000L,
+                positionMs = 5_000L,
+                speed = 1f,
+            ),
+        )
+        // 2 倍速长曲：150ms / 2 = 75ms
+        assertEquals(
+            75L,
+            StandbyMinimalProgressView.computeNextPollDelayMs(
+                trackWidthPx = 400f,
+                durationMs = 240_000L,
+                positionMs = 10_000L,
+                speed = 2f,
+            ),
+        )
+        // 布局未完成（trackWidthPx <= 0）时保持短间隔
+        assertEquals(
+            StandbyMinimalProgressView.MIN_POLL_INTERVAL_MS,
+            StandbyMinimalProgressView.computeNextPollDelayMs(
+                trackWidthPx = 0f,
+                durationMs = 240_000L,
+                positionMs = 10_000L,
+                speed = 1f,
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveVideoSourceAsync delivers cache hit off caller thread and suppresses cancelled callback`() {
+        val context = RuntimeEnvironment.getApplication()
+        val url = "https://cdn.example.com/cached_async_robolectric.m3u8"
+        val seeded = StandbyAnimatedCoverRepository.seedCachedFileForTest(
+            context = context,
+            videoUrl = url,
+            targetSidePx = 1080,
+            payload = ByteArray(128) { 9 },
+        )
+        assertTrue("Expected seeded cache file", seeded != null && seeded.isFile)
+        val callerThread = Thread.currentThread()
+        val callbackThread = java.util.concurrent.atomic.AtomicReference<Thread>()
+        val resultRef = java.util.concurrent.atomic.AtomicReference<StandbyAnimatedCoverRepository.VideoSource?>()
+        val latch = java.util.concurrent.CountDownLatch(1)
+
+        StandbyAnimatedCoverRepository.resolveVideoSourceAsync(
+            context = context,
+            videoUrl = url,
+            targetSidePx = 1080,
+            cancelled = java.util.concurrent.atomic.AtomicBoolean(false),
+            activeCalls = ArrayList(),
+        ) { source ->
+            callbackThread.set(Thread.currentThread())
+            resultRef.set(source)
+            latch.countDown()
+        }
+
+        assertTrue("Timed out waiting for async cache hit", latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue("Cache hit callback must run off caller thread", callbackThread.get() !== callerThread)
+        assertTrue(
+            "Expected LocalFile cache hit, got ${resultRef.get()}",
+            resultRef.get() is StandbyAnimatedCoverRepository.VideoSource.LocalFile,
+        )
+
+        // 取消态回调返回 null 且同样在后台完成
+        val cancelLatch = java.util.concurrent.CountDownLatch(1)
+        val cancelResult = java.util.concurrent.atomic.AtomicReference<StandbyAnimatedCoverRepository.VideoSource?>(
+            StandbyAnimatedCoverRepository.VideoSource.RemoteUrl("sentinel"),
+        )
+        StandbyAnimatedCoverRepository.resolveVideoSourceAsync(
+            context = context,
+            videoUrl = url,
+            targetSidePx = 1080,
+            cancelled = java.util.concurrent.atomic.AtomicBoolean(true),
+            activeCalls = ArrayList(),
+        ) { source ->
+            cancelResult.set(source)
+            cancelLatch.countDown()
+        }
+        assertTrue("Timed out waiting for cancelled callback", cancelLatch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(null, cancelResult.get())
+    }
 }

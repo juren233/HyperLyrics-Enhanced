@@ -740,4 +740,40 @@ class StandbyAnimatedCoverTest {
         assertTrue(agslSource.contains("boostLeft"))
         assertTrue(agslSource.contains("boostRight"))
     }
+
+    @Test
+    fun `disk cache cleans stale orphan tmp files while preserving active and fresh tmp files`() {
+        val dir = createTempDirectory("standby_video_tmp_cleanup_test").toFile()
+        try {
+            val cache = StandbyVideoDiskCache(cacheDir = dir, maxBytes = 1024L, maxEntryBytes = 512L)
+            val now = 1_000_000_000L
+            val activeTemp = cache.createTempFile("active_key").apply {
+                writeBytes(ByteArray(16) { 1 })
+                setLastModified(now - StandbyVideoDiskCache.STALE_TEMP_AGE_MS - 60_000L)
+            }
+            val orphanStale = File(dir, "orphan_old.123.tmp").apply {
+                writeBytes(ByteArray(16) { 2 })
+                setLastModified(now - StandbyVideoDiskCache.STALE_TEMP_AGE_MS - 1_000L)
+            }
+            val orphanFresh = File(dir, "orphan_fresh.456.tmp").apply {
+                writeBytes(ByteArray(16) { 3 })
+                setLastModified(now - 5_000L)
+            }
+
+            // 首次查询触发孤立旧临时文件清理
+            assertNull(cache.getIfValid("missing_key", nowMs = now))
+            assertTrue("Active in-flight temp file must be preserved", activeTemp.exists())
+            assertFalse("Stale orphan temp file must be cleaned", orphanStale.exists())
+            assertTrue("Fresh orphan temp file must be preserved", orphanFresh.exists())
+
+            // release 后不再受保护，下次 commit/trim 清理
+            cache.releaseTempFile(activeTemp)
+            val key = cache.keyFor("https://cdn.example.com/ok.m3u8", 720)
+            val committedTemp = cache.createTempFile(key).apply { writeBytes(ByteArray(32) { 4 }) }
+            assertNotNull(cache.commitTempFile(key, committedTemp, nowMs = now))
+            assertFalse("Released stale temp file must be cleaned on trim", activeTemp.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

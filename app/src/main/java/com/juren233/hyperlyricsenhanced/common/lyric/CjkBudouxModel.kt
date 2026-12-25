@@ -76,6 +76,11 @@ internal class CjkBudouxModel private constructor(
         const val JA_ASSET_PATH = "dictionary/budoux_ja.xz"
 
         /**
+         * 离线词典与 BudouX 模型 LZMA2 解压内存上限（KiB），防止异常大字典头导致高额分配。
+         */
+        internal const val XZ_MEMORY_LIMIT_KIB = 4 * 1024
+
+        /**
          * 跨进程打开模块词典/模型资产（供 [CjkBudouxModel] 与 [CjkLyricWordSegmenter] 复用）。
          * 优先级：`context.assets` → `ZipFile(moduleApkPath)` → `createPackageContext` → 本地单测候选路径。
          */
@@ -124,7 +129,7 @@ internal class CjkBudouxModel private constructor(
             moduleApkPath: String?,
         ): CjkBudouxModel? = runCatching {
             openAssetStream(assetPath, context, moduleApkPath)?.use { raw ->
-                XZInputStream(raw.buffered()).bufferedReader(Charsets.UTF_8).use { reader ->
+                XZInputStream(raw.buffered(), XZ_MEMORY_LIMIT_KIB).bufferedReader(Charsets.UTF_8).use { reader ->
                     parseTsv(reader.lineSequence())
                 }
             }

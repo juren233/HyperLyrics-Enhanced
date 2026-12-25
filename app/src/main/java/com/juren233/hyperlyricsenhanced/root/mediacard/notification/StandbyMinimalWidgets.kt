@@ -246,12 +246,42 @@ internal class StandbyMinimalTrackView(
     private val rect = RectF()
     internal var fraction: Float? = null
         private set
+    private var lastDrawnFillRightPx: Float = Float.NaN
+    private var lastDrawnHasFill: Boolean = false
 
-    fun setProgressFraction(value: Float?) {
+    /**
+     * 更新精确进度比例；仅在布局未就绪、边界态切换（null / 0f / 1f）或渲染宽度变化达到
+     * [SUBPIXEL_STEP_PX] 时触发 `invalidate()` 并返回 `true`，在保留平滑推进的同时消除长曲无效重绘。
+     */
+    fun setProgressFraction(value: Float?): Boolean {
         val clamped = value?.coerceIn(0f, 1f)
-        if (clamped == fraction) return
+        val prev = fraction
+        if (clamped == prev) return false
         fraction = clamped
-        invalidate()
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val boundaryStateChanged = (prev == null) != (clamped == null) ||
+            (prev == 0f) != (clamped == 0f) ||
+            (prev == 1f) != (clamped == 1f)
+        if (w <= 0f || h <= 0f || boundaryStateChanged || !lastDrawnFillRightPx.isFinite()) {
+            invalidate()
+            return true
+        }
+        val fillRight = StandbyNoLyricPolicy.resolveProgressFillWidthPx(w, h, clamped)
+        val hasFill = fillRight > 0f
+        if (hasFill != lastDrawnHasFill ||
+            kotlin.math.abs(fillRight - lastDrawnFillRightPx) >= SUBPIXEL_STEP_PX
+        ) {
+            invalidate()
+            return true
+        }
+        return false
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        lastDrawnFillRightPx = Float.NaN
+        lastDrawnHasFill = false
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -270,12 +300,25 @@ internal class StandbyMinimalTrackView(
         val r = h / 2f
         rect.set(0f, 0f, w, h)
         canvas.drawRoundRect(rect, r, r, trackPaint)
-        val progress = fraction ?: return
+        val progress = fraction ?: run {
+            lastDrawnFillRightPx = 0f
+            lastDrawnHasFill = false
+            return
+        }
         val fillRight = StandbyNoLyricPolicy.resolveProgressFillWidthPx(w, h, progress)
         if (fillRight > 0f) {
             rect.set(0f, 0f, fillRight, h)
             canvas.drawRoundRect(rect, r, r, fillPaint)
+            lastDrawnFillRightPx = fillRight
+            lastDrawnHasFill = true
+        } else {
+            lastDrawnFillRightPx = 0f
+            lastDrawnHasFill = false
         }
+    }
+
+    companion object {
+        internal const val SUBPIXEL_STEP_PX = 0.25f
     }
 }
 
@@ -385,15 +428,14 @@ internal class StandbyMinimalProgressView(
         val pos = snapshot.estimatedPositionMs(now)
         val duration = snapshot.durationMs
         val fraction = StandbyNoLyricPolicy.progressFraction(pos, duration)
-        val changed = trackView.fraction != fraction
-        trackView.setProgressFraction(fraction)
+        val trackInvalidated = trackView.setProgressFraction(fraction)
         val second = pos / 1000L
         val changedSecond = lastSecond != second
         if (changedSecond) {
             lastSecond = second
             elapsedView.text = StandbyNoLyricPolicy.formatTimeMs(pos)
         }
-        if (changed || changedSecond) onFrameDrawn?.invoke()
+        if (trackInvalidated || changedSecond) onFrameDrawn?.invoke()
     }
 
 
@@ -404,8 +446,46 @@ internal class StandbyMinimalProgressView(
     private fun schedulePoll() {
         if (pollScheduled || !shouldPoll()) return
         pollScheduled = true
-        if (snapshot.durationMs > 0L) postOnAnimationDelayed(pollRunnable, 24L)
-        else postDelayed(pollRunnable, 500L)
+        if (snapshot.durationMs > 0L) {
+            val now = elapsedRealtimeProviderForTest?.invoke() ?: SystemClock.elapsedRealtime()
+            val delayMs = computeNextPollDelayMs(
+                trackWidthPx = trackView.width.toFloat(),
+                durationMs = snapshot.durationMs,
+                positionMs = snapshot.estimatedPositionMs(now),
+                speed = snapshot.playbackSpeed,
+            )
+            postOnAnimationDelayed(pollRunnable, delayMs)
+        } else {
+            postDelayed(pollRunnable, 500L)
+        }
+    }
+
+    internal companion object {
+        internal const val MIN_POLL_INTERVAL_MS = 24L
+        internal const val MAX_POLL_INTERVAL_MS = 1000L
+
+        /**
+         * 计算下次唤醒延迟：取「推进 0.25px 所需毫秒数」与「距下一整秒变更毫秒数」的较小值，
+         * 钳制在 `[24ms, 1000ms]`；长曲大幅降频，短曲保持平滑且秒数跳变零延迟。
+         */
+        internal fun computeNextPollDelayMs(
+            trackWidthPx: Float,
+            durationMs: Long,
+            positionMs: Long,
+            speed: Float,
+        ): Long {
+            if (durationMs <= 0L) return 500L
+            val safeSpeed = if (speed.isFinite() && speed > 0f) speed else 1f
+            val msToNextSecond = ((1000L - (positionMs.coerceAtLeast(0L) % 1000L)) / safeSpeed)
+                .toLong()
+                .coerceAtLeast(1L)
+            if (trackWidthPx <= 0f) {
+                return MIN_POLL_INTERVAL_MS
+            }
+            val msPerSubpixel = (StandbyMinimalTrackView.SUBPIXEL_STEP_PX / trackWidthPx) * (durationMs / safeSpeed)
+            val subpixelDelay = if (msPerSubpixel.isFinite()) msPerSubpixel.toLong() else MIN_POLL_INTERVAL_MS
+            return minOf(subpixelDelay, msToNextSecond).coerceIn(MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS)
+        }
     }
 
     private fun cancelPoll() {

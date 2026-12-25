@@ -6,8 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.PowerManager
+import com.juren233.hyperlyricsenhanced.root.island.IslandAlbumCoverRotationController
 import com.juren233.hyperlyricsenhanced.root.island.renderer.BaseIslandRenderer
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAodLyricHooker
+import com.juren233.hyperlyricsenhanced.root.timeline.LocalTimelineDriver
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.MediaCardDiagnosticLogger
 
@@ -25,6 +27,8 @@ internal object SystemUiScreenStateMonitor {
         if (registeredApp === app && receiver != null) return
         cleanup()
         interactive = app.getSystemService(PowerManager::class.java)?.isInteractive ?: true
+        IslandAlbumCoverRotationController.setScreenInteractive(interactive)
+        LocalTimelineDriver.refreshScreenSuspension(interactive = interactive)
 
         val screenReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -38,6 +42,8 @@ internal object SystemUiScreenStateMonitor {
                             details = "action=${intent.action},source=${MediaCardDiagnosticLogger.identity(context)}",
                         )
                         HookLogger.d(TAG, "收到亮屏事件，刷新超级岛状态")
+                        IslandAlbumCoverRotationController.setScreenInteractive(true)
+                        LocalTimelineDriver.refreshScreenSuspension(interactive = true)
                         BaseIslandRenderer.onScreenInteractive()
                         NotificationMediaAodLyricHooker.hideLockScreenOverlays()
                     }
@@ -50,8 +56,10 @@ internal object SystemUiScreenStateMonitor {
                             details = "action=${intent.action},source=${MediaCardDiagnosticLogger.identity(context)}",
                         )
                         HookLogger.d(TAG, "收到息屏事件，取消超级岛亮屏恢复任务")
+                        IslandAlbumCoverRotationController.setScreenInteractive(false)
                         BaseIslandRenderer.onScreenNonInteractive()
                         NotificationMediaAodLyricHooker.onScreenOffForStandby()
+                        LocalTimelineDriver.refreshScreenSuspension(interactive = false)
                     }
 
                     Intent.ACTION_USER_PRESENT -> {
@@ -62,6 +70,8 @@ internal object SystemUiScreenStateMonitor {
                             details = "action=${intent.action},source=${MediaCardDiagnosticLogger.identity(context)}",
                         )
                         HookLogger.d(TAG, "收到解锁完成广播，立即抑制 Standby 退场动画")
+                        IslandAlbumCoverRotationController.setScreenInteractive(true)
+                        LocalTimelineDriver.refreshScreenSuspension(interactive = true)
                         NotificationMediaAodLyricHooker.onDirectUnlockDetected("user_present")
                     }
                 }
@@ -82,6 +92,8 @@ internal object SystemUiScreenStateMonitor {
         val activeReceiver = receiver
         registeredApp = null
         receiver = null
+        IslandAlbumCoverRotationController.setScreenInteractive(true)
+        LocalTimelineDriver.refreshScreenSuspension(interactive = true)
         // Never let a failed release look clean to a later startup rollback.
         cleanupFailure?.let { throw it }
         if (app != null && activeReceiver != null) {

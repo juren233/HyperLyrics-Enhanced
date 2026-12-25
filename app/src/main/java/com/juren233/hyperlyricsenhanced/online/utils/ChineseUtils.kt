@@ -13,6 +13,7 @@ import java.util.zip.ZipFile
  */
 object ChineseUtils {
     private const val DISPLAY_CACHE_MAX_SIZE = 512
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     private class Dictionary(
         val phraseMap: Map<String, String>,
@@ -105,7 +106,7 @@ object ChineseUtils {
                 // 加载词组映射 (TSPhrases.txt)
                 openDictionary(context, "dictionary/TSPhrases.txt").bufferedReader().useLines { lines ->
                     lines.forEach { line ->
-                        val parts = line.trim().split(Regex("\\s+"))
+                        val parts = line.trim().split(WHITESPACE_REGEX)
                         if (parts.size >= 2) {
                             val key = parts[0]
                             val value = parts[1]
@@ -120,7 +121,7 @@ object ChineseUtils {
                 // 加载单字映射 (TSCharacters.txt)
                 openDictionary(context, "dictionary/TSCharacters.txt").bufferedReader().useLines { lines ->
                     lines.forEach { line ->
-                        val parts = line.trim().split(Regex("\\s+"))
+                        val parts = line.trim().split(WHITESPACE_REGEX)
                         if (parts.size >= 2) {
                             val key = parts[0]
                             val value = parts[1]

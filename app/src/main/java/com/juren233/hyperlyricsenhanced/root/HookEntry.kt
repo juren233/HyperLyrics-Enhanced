@@ -634,7 +634,9 @@ class HookEntry : XposedModule() {
             runtimeApp = app
             ChineseUtils.setRuntimeContext(app)
             ChineseLyricWordSegmenter.setRuntimeContext(app)
-            warmUpChineseLyricWordSegmenter(app)
+            if (shouldWarmUpChineseLyricWordSegmenter()) {
+                warmUpChineseLyricWordSegmenter(app)
+            }
             startupStage = "preferences"
             optionalRuntime("bridge_traffic", { LyriconBridgeTrafficObserver.stop() }) {
                 LyriconBridgeTrafficObserver.startOnce(app)
@@ -947,6 +949,12 @@ class HookEntry : XposedModule() {
                     RootConstants.KEY_HOOK_APPLE_MUSIC_NATIVE_ONLINE_TRANSLATION,
                     RootConstants.KEY_HOOK_APPLE_MUSIC_FILL_MISSING_LYRICS,
                     RootConstants.KEY_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE -> {
+                        if (key == RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS &&
+                            shouldWarmUpChineseLyricWordSegmenter() &&
+                            !ChineseLyricWordSegmenter.isLoaded
+                        ) {
+                            warmUpChineseLyricWordSegmenter(app)
+                        }
                         postRuntimeUpdate {
                             ClassicAodFocusNotificationRecovery.ensureListenerCanRecover(app, prefs)
                             updateFeatureRuntime()
@@ -1028,6 +1036,13 @@ class HookEntry : XposedModule() {
                             )
                         ) {
                             warmUpTraditionalChineseDictionary(app)
+                        }
+                        if ((key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE ||
+                                key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT) &&
+                            shouldWarmUpChineseLyricWordSegmenter() &&
+                            !ChineseLyricWordSegmenter.isLoaded
+                        ) {
+                            warmUpChineseLyricWordSegmenter(app)
                         }
                         postRuntimeUpdate {
                             if (key == RootConstants.KEY_HOOK_EARLY_NEXT_LINE_PREVIEW ||
@@ -1510,6 +1525,14 @@ class HookEntry : XposedModule() {
                 if (key == RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS && value == true) {
                     warmUpTraditionalChineseDictionary(app)
                 }
+                if ((key == RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS ||
+                        key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE ||
+                        key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT) &&
+                    shouldWarmUpChineseLyricWordSegmenter() &&
+                    !ChineseLyricWordSegmenter.isLoaded
+                ) {
+                    warmUpChineseLyricWordSegmenter(app)
+                }
                 if (key == RootConstants.KEY_HOOK_REMOVE_CJK_LYRIC_SPACES ||
                     key == RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS ||
                     key == RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NOTIFICATION_MODE ||
@@ -1557,6 +1580,26 @@ class HookEntry : XposedModule() {
             runCatching { ChineseUtils.warmUp(app) }
                 .onFailure { HookLogger.e("HookEntry", "预热繁简转换词典失败", it) }
         }
+    }
+
+    private fun shouldWarmUpChineseLyricWordSegmenter(): Boolean {
+        val aodEnabled = IslandRuntimePreferenceReader.getBoolean(
+            prefs,
+            RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS,
+            RootConstants.DEFAULT_HOOK_ENABLE_AOD_LYRICS,
+        )
+        if (!aodEnabled) return false
+        val style = IslandRuntimePreferenceReader.getInt(
+            prefs,
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STYLE,
+        )
+        if (style != RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY) return false
+        return IslandRuntimePreferenceReader.getBoolean(
+            prefs,
+            RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
+            RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_SYNC_EFFECT,
+        )
     }
 
     private fun warmUpChineseLyricWordSegmenter(app: Application) {

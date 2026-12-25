@@ -329,12 +329,12 @@ internal object CjkLyricWordSegmenter {
             val apkPath = moduleApkPath
             val dict = runCatching {
                 CjkBudouxModel.openAssetStream(DICTIONARY_ASSET_PATH, context, apkPath)?.use { raw ->
-                    XZInputStream(raw.buffered()).buffered().use(::loadDictionary)
+                    XZInputStream(raw.buffered(), CjkBudouxModel.XZ_MEMORY_LIMIT_KIB).buffered().use(::loadDictionary)
                 }
             }.getOrNull()
             val hmm = runCatching {
                 CjkBudouxModel.openAssetStream(HMM_ASSET_PATH, context, apkPath)?.use { raw ->
-                    XZInputStream(raw.buffered()).bufferedReader(Charsets.UTF_8).use { reader ->
+                    XZInputStream(raw.buffered(), CjkBudouxModel.XZ_MEMORY_LIMIT_KIB).bufferedReader(Charsets.UTF_8).use { reader ->
                         compileHmm(reader.lineSequence().mapNotNull(::parseHmmLine))
                     }
                 }
@@ -673,9 +673,12 @@ internal object CjkLyricWordSegmenter {
             ?: return fallbackSegmentRanges(text, Locale.SIMPLIFIED_CHINESE)
 
         val useDefaultCache = simplify === defaultSimplifier &&
-            softBreakAfter == null &&
             testDictionary == null
-        val cacheKey = if (useDefaultCache) "${effectiveLang.ordinal}:$text" else null
+        val cacheKey = if (useDefaultCache) {
+            buildSegmentCacheKey(effectiveLang, text, softBreakAfter)
+        } else {
+            null
+        }
         if (cacheKey != null) {
             synchronized(cacheLock) {
                 segmentCache[cacheKey]?.let { return it }
@@ -719,6 +722,44 @@ internal object CjkLyricWordSegmenter {
             }
         }
         return result
+    }
+
+    /**
+     * 构造分词缓存键：无软断句（或全 `false`）归一化为 `"<lang>:<text>"`；
+     * 存在软断句时以 `"S<lang>:<true 下标 CSV>:<text>"` 前缀隔离，确保与普通键零碰撞。
+     */
+    private fun buildSegmentCacheKey(
+        language: CjkLanguage,
+        text: String,
+        softBreakAfter: BooleanArray?,
+    ): String {
+        if (softBreakAfter != null && softBreakAfter.isNotEmpty()) {
+            val limit = minOf(softBreakAfter.size, text.length)
+            var firstTrue = -1
+            for (i in 0 until limit) {
+                if (softBreakAfter[i]) {
+                    firstTrue = i
+                    break
+                }
+            }
+            if (firstTrue >= 0) {
+                return buildString(text.length + 16) {
+                    append('S')
+                    append(language.ordinal)
+                    append(':')
+                    append(firstTrue)
+                    for (i in firstTrue + 1 until limit) {
+                        if (softBreakAfter[i]) {
+                            append(',')
+                            append(i)
+                        }
+                    }
+                    append(':')
+                    append(text)
+                }
+            }
+        }
+        return "${language.ordinal}:$text"
     }
 
     private fun fallbackByLanguage(text: String, language: CjkLanguage): List<IntRange> = when (language) {

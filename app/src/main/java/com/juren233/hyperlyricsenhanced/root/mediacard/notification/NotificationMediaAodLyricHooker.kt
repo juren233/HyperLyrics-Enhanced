@@ -632,6 +632,7 @@ object NotificationMediaAodLyricHooker {
         prefsOverrideForTest = null
         safeApplyForTest = null
         standbyNotificationDedupe.clear()
+        clearStandbyPreparedLinesCache()
         StandbyArtworkCache.clear()
         NotificationMediaAodStandbySystemGuards.releaseAll()
     }
@@ -1168,6 +1169,7 @@ object NotificationMediaAodLyricHooker {
             }
         }
         NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        updatePositionPolling()
     }
 
     /**
@@ -1587,6 +1589,7 @@ object NotificationMediaAodLyricHooker {
         state.standbyOverlay = null
         standby.release()
         NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        updatePositionPolling()
     }
 
     /**
@@ -1618,6 +1621,7 @@ object NotificationMediaAodLyricHooker {
             },
         )
         NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
+        updatePositionPolling()
     }
 
     internal fun releaseOtherStandbyOverlaysForHost(
@@ -1640,6 +1644,28 @@ object NotificationMediaAodLyricHooker {
         (controllerState.aodActive || controllerState.manualLockScreenStandby || controllerState.chargingWakeStandby) &&
             (controllerState.overlay?.root?.isShown == true ||
                 controllerState.standbyOverlay?.let { it.root.isShown && !it.isExiting } == true)
+    }
+
+    /**
+     * 供时间轴驱动判定息屏期间是否仍有需要推进位置的 AOD / Standby / 自定义 AOD 展示面。
+     * 采用保守口径：只要任意锁屏 AOD/Standby 处于激活或未退场态，或任意自定义 AOD 插件视图已附着，即视为需要保持轮询。
+     */
+    internal fun hasAnyActiveAodSurfaceForTimeline(): Boolean {
+        if (SystemUiHookLifetime.retired || !isEnabled()) return false
+        val lockScreenActive = synchronized(states) {
+            states.values.any { state ->
+                state.fullAod ||
+                    state.aodActive ||
+                    state.manualLockScreenStandby ||
+                    state.chargingWakeStandby ||
+                    state.overlay?.root?.isShown == true ||
+                    state.standbyOverlay?.let { !it.isExiting } == true
+            }
+        }
+        if (lockScreenActive) return true
+        return synchronized(aodPluginStates) {
+            aodPluginStates.values.any { it.attached }
+        }
     }
 
     /** 纳秒级快路径：仅当存在可见且未退场的 StandbyOverlay 且通知提醒非关闭时返回 true。 */

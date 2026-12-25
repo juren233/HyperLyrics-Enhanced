@@ -235,7 +235,43 @@ internal object IslandAlbumCoverStyleHooker {
     ) {
         val realOwner = resolveFakeTransitionOwner(fakeView, realView)
         val currentData = IslandProbeUtils.getCurrentIslandData(realOwner)
-        if (currentStyle(currentData) != RootConstants.ISLAND_ALBUM_COVER_STYLE_GRADIENT) return
+        val style = currentStyle(currentData)
+        if (style == RootConstants.ISLAND_ALBUM_COVER_STYLE_ROTATING_CIRCLE) {
+            if (!isMediaFakeTransition(fakeView, realView)) return
+            val fakeTargets = collectCoverImageViews(fakeView)
+            val realTargets = (realOwner as? ViewGroup)
+                ?.let { collectCoverImageViews(it) }
+                .orEmpty()
+            fakeTargets.forEach { (imageView, _) ->
+                applyCircleOutline(imageView)
+                IslandAlbumCoverRotationController.attach(imageView)
+            }
+            realTargets.forEach { (imageView, _) ->
+                applyCircleOutline(imageView)
+                IslandAlbumCoverRotationController.attach(imageView)
+            }
+            if (BuildConfig.DEBUG && (fakeTargets.isNotEmpty() || realTargets.isNotEmpty())) {
+                val signature = "rot|$source|fake=${fakeTargets.size}|real=${realTargets.size}|" +
+                    fakeTargets.joinToString(",") { "${it.second}@${System.identityHashCode(it.first)}" }
+                val shouldLog = synchronized(fakeTransitionLogSignatures) {
+                    if (fakeTransitionLogSignatures[fakeView] == signature) {
+                        false
+                    } else {
+                        fakeTransitionLogSignatures[fakeView] = signature
+                        true
+                    }
+                }
+                if (shouldLog) {
+                    HookLogger.d(
+                        TAG,
+                        "fake 旋转封面已同步: source=$source, fakeTargets=${fakeTargets.size}, " +
+                            "realTargets=${realTargets.size}",
+                    )
+                }
+            }
+            return
+        }
+        if (style != RootConstants.ISLAND_ALBUM_COVER_STYLE_GRADIENT) return
         if (!isMediaFakeTransition(fakeView, realView)) return
 
         val stateClass = resolveFakeTransitionStateClass(fakeView, realView)

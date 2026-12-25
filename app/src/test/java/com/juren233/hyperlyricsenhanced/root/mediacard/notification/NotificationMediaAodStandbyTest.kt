@@ -10667,4 +10667,61 @@ class NotificationMediaAodStandbyTest {
         }
     }
 
+    @Test
+    fun `buildStandbyPreparedLines reuses static base lines and cached identities across line switches`() {
+        clearStandbyPreparedLinesCacheForTest()
+        val style = lockScreenAodTextStyle(prefs).copy(
+            lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+            nextSongPreview = false,
+        )
+        val song = Song(
+            id = "cache-song",
+            name = "Cache Song",
+            artist = "Artist",
+            lyrics = listOf(
+                RichLyricLine(begin = 0L, end = 3_000L, text = "First line"),
+                RichLyricLine(begin = 3_000L, end = 6_000L, text = "Second line"),
+                RichLyricLine(begin = 6_000L, end = 9_000L, text = "Third line"),
+            ),
+        )
+        LyriconDataBridge.updateSong(song)
+        LyriconDataBridge.updatePosition(1_000L)
+        val t0 = LyriconDataBridge.timelineSnapshot()
+        val (lines0, idx0) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+            timeline = t0,
+            style = style,
+            playerPackageName = "com.example.music",
+            context = activity,
+            prefsOverride = prefs,
+        )
+        assertEquals(0, idx0)
+        assertEquals(3, lines0.size)
+        assertTrue(lines0.all { it.cachedIdentity != null })
+
+        // 切句（仅 currentIndex 变化）：命中静态基础行缓存，复用同一列表与对象实例
+        LyriconDataBridge.updatePosition(4_000L)
+        val t1 = LyriconDataBridge.timelineSnapshot()
+        val (lines1, idx1) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+            timeline = t1,
+            style = style,
+            playerPackageName = "com.example.music",
+            context = activity,
+            prefsOverride = prefs,
+        )
+        assertEquals(1, idx1)
+        assertSame("同曲切句应复用缓存的静态基础行列表", lines0, lines1)
+
+        // 影响组装的样式变化：自动失效重建
+        val changedStyle = style.copy(translationDisplayMode = (style.translationDisplayMode + 1) % 3)
+        val (lines2, idx2) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+            timeline = t1,
+            style = changedStyle,
+            playerPackageName = "com.example.music",
+            context = activity,
+            prefsOverride = prefs,
+        )
+        assertEquals(1, idx2)
+        assertTrue("影响组装的样式变更后不得复用旧缓存列表", lines0 !== lines2)
+    }
+
 }

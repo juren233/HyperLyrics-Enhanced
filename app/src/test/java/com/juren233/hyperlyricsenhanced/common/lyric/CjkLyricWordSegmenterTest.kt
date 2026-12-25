@@ -251,4 +251,94 @@ class CjkLyricWordSegmenterTest {
             assertFalse("Expected noise '$noise' not emitted as single token, got $seg", seg == listOf(noise))
         }
     }
+
+    @Test
+    fun `all dictionary xz assets have tightened lzma2 dictionary headers`() {
+        val limits = mapOf(
+            "zh_lyric_words.xz" to 1024 * 1024,
+            "zh_hmm.xz" to 512 * 1024,
+            "budoux_zh_hans.xz" to 128 * 1024,
+            "budoux_zh_hant.xz" to 128 * 1024,
+            "budoux_ja.xz" to 64 * 1024,
+        )
+        val baseDir = listOf(
+            java.io.File("src/main/assets/dictionary"),
+            java.io.File("app/src/main/assets/dictionary"),
+        ).firstOrNull { it.isDirectory }
+            ?: error("Could not locate dictionary assets directory")
+
+        for ((name, maxDictBytes) in limits) {
+            val file = java.io.File(baseDir, name)
+            assertTrue("Missing dictionary asset: ${file.path}", file.isFile)
+            val raw = file.readBytes()
+            val actualDictBytes = readXzLzma2DictSize(raw)
+            assertTrue(
+                "$name LZMA2 dict_size=$actualDictBytes exceeds limit=$maxDictBytes",
+                actualDictBytes in 1..maxDictBytes,
+            )
+            if (name != "zh_lyric_words.xz") {
+                assertTrue(
+                    "$name LZMA2 dict_size=$actualDictBytes exceeds 512 KiB cap",
+                    actualDictBytes <= 512 * 1024,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `softBreakAfter normalizes all-false and isolates distinct break signatures in cache`() {
+        val text = "开心"
+        val normal = CjkLyricWordSegmenter.segmentRanges(text, language = CjkLanguage.CHINESE, softBreakAfter = null)
+        val allFalse = CjkLyricWordSegmenter.segmentRanges(
+            text,
+            language = CjkLanguage.CHINESE,
+            softBreakAfter = booleanArrayOf(false),
+        )
+        val broken1 = CjkLyricWordSegmenter.segmentRanges(
+            text,
+            language = CjkLanguage.CHINESE,
+            softBreakAfter = booleanArrayOf(true),
+        )
+        val broken2 = CjkLyricWordSegmenter.segmentRanges(
+            text,
+            language = CjkLanguage.CHINESE,
+            softBreakAfter = booleanArrayOf(true),
+        )
+        assertEquals(normal, allFalse)
+        assertEquals(listOf(0..1), normal.map { it.first..it.last })
+        assertEquals(listOf(0..0, 1..1), broken1.map { it.first..it.last })
+        assertEquals(broken1, broken2)
+
+        // 含冒号与数字前缀的文本不得与软断句键碰撞
+        val tricky = "0:开心"
+        val trickyNormal = CjkLyricWordSegmenter.segmentRanges(tricky, language = CjkLanguage.CHINESE, softBreakAfter = null)
+        val trickyBroken = CjkLyricWordSegmenter.segmentRanges(
+            tricky,
+            language = CjkLanguage.CHINESE,
+            softBreakAfter = booleanArrayOf(false, false, true),
+        )
+        assertFalse("Soft break key must not collide with normal key", trickyNormal == trickyBroken)
+    }
+
+    private fun readXzLzma2DictSize(raw: ByteArray): Int {
+        assertTrue("Too short for XZ stream header", raw.size > 20)
+        // XZ stream header = 12 bytes; block header starts at offset 12
+        val headerSize = ((raw[12].toInt() and 0xFF) + 1) * 4
+        var idx = 14 // skip headerSize (1) + flags (1)
+        val flags = raw[13].toInt() and 0xFF
+        fun skipVli() {
+            while ((raw[idx++].toInt() and 0x80) != 0) {
+                assertTrue(idx < 12 + headerSize)
+            }
+        }
+        if ((flags and 0x40) != 0) skipVli()
+        if ((flags and 0x80) != 0) skipVli()
+        val filterId = raw[idx++].toInt() and 0xFF
+        assertEquals("Expected LZMA2 filter (0x21)", 0x21, filterId)
+        val propsSize = raw[idx++].toInt() and 0xFF
+        assertEquals("Expected 1-byte LZMA2 props", 1, propsSize)
+        val props = raw[idx].toInt() and 0x3F
+        if (props == 40) return Int.MAX_VALUE
+        return (2 or (props and 1)) shl (props / 2 + 11)
+    }
 }

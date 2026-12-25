@@ -936,7 +936,7 @@ class AodWordSyncTextViewMotionTest {
         assertTrue("English sung body must stay pure white 255 during trail exit, got $enBodyMax", enBodyMax >= 253)
         assertEquals("English SDR glow must vanish completely after 600ms trail ($maxDiffInfo)", 0L, enAfterSum)
 
-        // 2) 单汉字长音 "爱"（0..1500ms）：单字内部也从左向右连续退光。
+        // 2) 单汉字长音 "爱"（0..1500ms）：单字内部也从左向右柔和渐变熄灭。
         val hanText = "爱"
         val hanWords = listOf(LyricWord(begin = 0L, end = 1_500L, text = hanText))
         val hanRef = drawNoGlowRefAt(hanText, hanWords, posMs = 1_800L, w = 260, h = 140)
@@ -1064,44 +1064,86 @@ class AodWordSyncTextViewMotionTest {
             "unknown_null" to null,
         )
         for ((name, leave) in cases) {
-            val checkPos = leave?.minus(16L) ?: 2_120L
+            val checkPos = leave?.let { (it - AodWordMotion.TRAIL_LEAVE_MARGIN_MS).toLong() } ?: 2_120L
             val ref = drawNoGlowRef(text, words, checkPos, leave, w = 260, h = 140)
             val bmp = drawWithLeave(text, words, checkPos, leave, w = 260, h = 140)
             val halo = excessHalo(bmp, ref)
             val body = maxChannel(bmp, 0 until bmp.width)
-            sb.appendLine("$name (leave=$leave, check=$checkPos): lastFrameHalo=$halo bodyMax=$body")
+            sb.appendLine("$name (leave=$leave, check=$checkPos): beforeLeaveHalo=$halo bodyMax=$body")
             assertTrue("$name body must stay white >=253, got $body", body >= 253)
             if (leave != null) {
-                assertTrue("$name last visible frame before leave must have near-zero glow (<50), got $halo", halo < 50L)
+                assertTrue("$name glow must vanish strictly before leaveMs (at leave-16ms), got $halo", halo < 50L)
             } else {
                 assertEquals("unknown leave must vanish cleanly after 600ms trail", 0L, halo)
             }
         }
 
-        // 模拟真实紧接切句（leave=1600ms）：保存连续帧并在 leave 时真正解绑切行，重复解绑不得复亮。
+        // 模拟真实紧接切句（leave=1600ms，fade=1320..1584ms）：激活态 1470ms 处柔和左暗右亮渐变退场，1584ms 切句前已完全清零。
+        view.standbyWordHighlightHdr = true
+        view.standbyWordHighlightHdrRatio = 2.5f
+        val activeWipeRef = drawNoGlowRef(text, words, 1_470L, leaveMs = 1_600L, w = 260, h = 140)
+        val activeWipeBmp = drawWithLeave(text, words, 1_470L, leaveMs = 1_600L, w = 260, h = 140)
+        view.standbyWordHighlightHdr = true
+        view.standbyWordHighlightHdrRatio = 2.5f
+        val planRef = AodWordSyncTextView::class.java.getDeclaredField("motionPlan")
+            .apply { isAccessible = true }.get(view) as AodWordMotion.AodWordMotionPlan
+        val midX = planRef.allWords.single().centerX.toInt().coerceIn(8, activeWipeBmp.width - 8)
+        var leftHalo = 0L
+        var rightHalo = 0L
+        for (y in 2 until activeWipeBmp.height - 2) {
+            for (x in 2 until activeWipeBmp.width - 2) {
+                val r = Color.red(activeWipeBmp.getPixel(x, y))
+                val rr = Color.red(activeWipeRef.getPixel(x, y))
+                if (rr < 8 && r > rr) {
+                    if (x < midX) leftHalo += (r - rr) else rightHalo += (r - rr)
+                }
+            }
+        }
+        assertTrue(
+            "Active-line exit at 1470ms (leave=1600ms) must fade L->R softly: left=$leftHalo right=$rightHalo",
+            rightHalo > leftHalo * 1.5 && rightHalo > 150L,
+        )
+
         val strip = Bitmap.createBitmap(140 + 260 * 5, 160, Bitmap.Config.ARGB_8888)
         val sc = Canvas(strip)
         sc.drawColor(Color.rgb(16, 16, 20))
         val lp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.LTGRAY; textSize = 18f }
-        val snapTimes = listOf(1_000L, 1_200L, 1_400L, 1_584L, 1_610L)
-        snapTimes.forEachIndexed { idx, t ->
-            if (t < 1_600L) {
-                val frame = drawWithLeave(text, words, t, leaveMs = 1_600L, w = 260, h = 140)
-                sc.drawBitmap(frame, (140 + idx * 260).toFloat(), 0f, null)
-                sc.drawText("t=${t}ms", (148 + idx * 260).toFloat(), 154f, lp)
-            } else {
-                // 真实解绑并进入下一句
-                LyriconDataBridge.currentPosition = t
-                view.bindWordSync("main", text, words = null, playing = false, wordMotionEligible = false, allowSettleBack = true) {}
-                val settled1 = layoutAndDrawWithBg(view, Color.BLACK, 260, 140)
-                view.bindWordSync("main", text, words = null, playing = false, wordMotionEligible = false, allowSettleBack = true) {}
-                val settled2 = layoutAndDrawWithBg(view, Color.BLACK, 260, 140)
-                sc.drawBitmap(settled2, (140 + idx * 260).toFloat(), 0f, null)
-                sc.drawText("unbind ${t}ms", (148 + idx * 260).toFloat(), 154f, lp)
-                val refUnbind = drawNoGlowRef(text, words, 1_584L, leaveMs = 1_600L, w = 260, h = 140)
-                assertTrue("Settled frame after unbind must not relight, got ${excessHalo(settled1, refUnbind)}", excessHalo(settled1, refUnbind) < 80L)
-                assertTrue("Repeated unbind must not relight, got ${excessHalo(settled2, refUnbind)}", excessHalo(settled2, refUnbind) < 80L)
+        fun drawNoGlowRefCurrentPose(target: AodWordSyncTextView, w: Int, h: Int): Bitmap {
+            val planField = AodWordSyncTextView::class.java.getDeclaredField("motionPlan").apply { isAccessible = true }
+            val plan = planField.get(target) as? AodWordMotion.AodWordMotionPlan
+                ?: return layoutAndDrawWithBg(target, Color.BLACK, w, h)
+            val glowRunsField = AodWordMotion.MotionWord::class.java.getDeclaredField("glowRuns").apply { isAccessible = true }
+            val saved = plan.allWords.map { glowRunsField.get(it) }
+            try {
+                plan.allWords.forEach { glowRunsField.set(it, emptyArray<AodWordMotion.GlowRun>()) }
+                return layoutAndDrawWithBg(target, Color.BLACK, w, h)
+            } finally {
+                plan.allWords.forEachIndexed { i, wd -> glowRunsField.set(wd, saved[i]) }
             }
+        }
+
+        val atLeave = drawWithLeave(text, words, 1_584L, leaveMs = 1_600L, w = 260, h = 140)
+        // 切句解绑：退光已在 leave-16ms 前完成，进入 settling 不得复亮，且结束后自动释放 HDR。
+        view.bindWordSync("main", text, words = null, playing = false, wordMotionEligible = false, allowSettleBack = true) {}
+        assertTrue("Expected active settling after unbind", view.isSettlingMotion)
+        val settledStart = layoutAndDrawWithBg(view, Color.BLACK, 260, 140)
+        val startRef = drawNoGlowRefCurrentPose(view, 260, 140)
+        val startHalo = excessHalo(settledStart, startRef)
+        assertTrue("Settling start at leaveMs must already be glow-free (no blur smear), got $startHalo", startHalo < 50L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(70))
+        val settledMid = layoutAndDrawWithBg(view, Color.BLACK, 260, 140)
+        val midRef = drawNoGlowRefCurrentPose(view, 260, 140)
+        val midHalo = excessHalo(settledMid, midRef)
+        assertTrue("Settling mid must not relight glow, got $midHalo", midHalo < 50L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(270))
+        val settledDone = layoutAndDrawWithBg(view, Color.BLACK, 260, 140)
+        val doneRef = drawNoGlowRefCurrentPose(view, 260, 140)
+        assertFalse("Settling must finish after transition duration", view.isSettlingMotion)
+        assertFalse("HDR must auto-release when settling finishes with syncWords==null", view.standbyWordHighlightHdr)
+        assertTrue("Settled frame after transition must not retain glow, got ${excessHalo(settledDone, doneRef)}", excessHalo(settledDone, doneRef) < 80L)
+        listOf(activeWipeBmp, atLeave, settledStart, settledMid, settledDone).forEachIndexed { idx, bmp ->
+            sc.drawBitmap(bmp, (140 + idx * 260).toFloat(), 0f, null)
+            sc.drawText("step=$idx", (148 + idx * 260).toFloat(), 154f, lp)
         }
         sc.drawText("leave=1600ms", 12f, 80f, lp)
         savePng(strip, File(outDir, "leave_handoff_frames.png"))
@@ -1226,7 +1268,7 @@ class AodWordSyncTextViewMotionTest {
         val rowH = 120
         val labelGutterW = 160
         val headerH = 44
-        val frameLabels = listOf("leave-250", "leave-16", "leave", "midW1", "w1Done", "nextEnd")
+        val frameLabels = listOf("leave-140", "leave-16", "leave", "midW1", "w1Done", "nextEnd")
         val maxCaseW = cases.maxOf { it.w }
         val sheetH = cases.size * (headerH + rowH * 2 + 24)
         val sheetW = labelGutterW + frameLabels.size * maxCaseW
@@ -1251,7 +1293,7 @@ class AodWordSyncTextViewMotionTest {
             // 预热旧句绑定（含真实 leaveMs）
             oldView.text = c.oldText
             nextView.text = ""
-            LyriconDataBridge.currentPosition = c.leaveMs - 250L
+            LyriconDataBridge.currentPosition = c.leaveMs - 140L
             oldView.bindWordSync("old_${c.label}", c.oldText, c.oldWords, playing = true, wordMotionEligible = true) {}
             setSyncLeaveMsForTest(oldView, c.leaveMs)
 
@@ -1266,21 +1308,19 @@ class AodWordSyncTextViewMotionTest {
             sc.drawText("NEXT LINE", 16f, yBase + headerH + rowH * 1.5f + 6f, lp)
 
             val times = listOf(
-                c.leaveMs - 250L,
+                c.leaveMs - 140L,
                 c.leaveMs - 16L,
                 c.leaveMs,
                 c.leaveMs + c.midOffsetMs,
                 c.leaveMs + c.w1DoneOffsetMs,
                 c.leaveMs + c.endOffsetMs,
             )
-            var oldRefBeforeLeave: Bitmap? = null
             var prevNextRedSum = -1L
-            var oldHaloAtLeave = -1L
             var nextMaxAtLeave = -1
 
             times.forEachIndexed { colIdx, t ->
                 LyriconDataBridge.currentPosition = t
-                if (t == c.leaveMs) {
+                if (colIdx == 2) {
                     // 在同一播放时钟 leave 时刻：旧句真实解绑 + 新句真实绑定
                     oldView.bindWordSync(
                         "old_${c.label}",
@@ -1298,6 +1338,11 @@ class AodWordSyncTextViewMotionTest {
                         playing = true,
                         wordMotionEligible = true,
                     ) {}
+                } else if (colIdx > 2) {
+                    val stepDelta = t - times[colIdx - 1]
+                    if (stepDelta > 0L) {
+                        ShadowSystemClock.advanceBy(Duration.ofMillis(stepDelta))
+                    }
                 }
 
                 val oldBmp = layoutAndDrawWithBg(oldView, Color.BLACK, c.w, rowH)
@@ -1319,34 +1364,51 @@ class AodWordSyncTextViewMotionTest {
                 when (colIdx) {
                     0 -> {
                         val ref = drawNoGlowRef(oldView, c.w, rowH)
-                        val halo = excessHalo(oldBmp, ref)
-                        sb.appendLine("${c.label} t=${t}ms (leave-250ms): oldHalo=$halo")
+                        val oldPlan = AodWordSyncTextView::class.java.getDeclaredField("motionPlan")
+                            .apply { isAccessible = true }.get(oldView) as AodWordMotion.AodWordMotionPlan
+                        val midX = oldPlan.allWords.single().centerX.toInt().coerceIn(8, c.w - 8)
+                        var lHalo = 0L
+                        var rHalo = 0L
+                        for (y in 2 until rowH - 2) {
+                            for (px in 2 until c.w - 2) {
+                                val r = Color.red(oldBmp.getPixel(px, y))
+                                val rr = Color.red(ref.getPixel(px, y))
+                                if (rr < 8 && r > rr) {
+                                    if (px < midX) lHalo += (r - rr) else rHalo += (r - rr)
+                                }
+                            }
+                        }
+                        sb.appendLine("${c.label} t=${t}ms (leave-140ms): activeWipeL=$lHalo activeWipeR=$rHalo")
+                        assertTrue(
+                            "${c.label} active-line exit at leave-140ms must fade L->R softly: left=$lHalo right=$rHalo",
+                            rHalo > lHalo * 1.5 && rHalo > 150L,
+                        )
                     }
                     1 -> {
                         val ref = drawNoGlowRef(oldView, c.w, rowH)
-                        oldRefBeforeLeave = ref
                         val oldHalo = excessHalo(oldBmp, ref)
                         val oldBody = maxChannel(oldBmp, 0 until oldBmp.width)
                         sb.appendLine("${c.label} t=${t}ms (leave-16ms): oldHalo=$oldHalo oldBody=$oldBody")
                         assertTrue("${c.label} old body at leave-16ms must stay full >=253, got $oldBody", oldBody >= 253)
-                        assertTrue("${c.label} old trail at leave-16ms must be near zero (<50), got $oldHalo", oldHalo < 50L)
+                        assertTrue("${c.label} old trail must finish cleanly by leave-16ms, got $oldHalo", oldHalo < 50L)
                     }
                     2 -> {
-                        val oldHalo = excessHalo(oldBmp, oldRefBeforeLeave!!)
-                        oldHaloAtLeave = oldHalo
+                        val ref = drawNoGlowRef(oldView, c.w, rowH)
+                        val oldHalo = excessHalo(oldBmp, ref)
                         val nextMax = maxChannel(nextBmp, 0 until nextBmp.width)
                         nextMaxAtLeave = nextMax
                         val nextSum = redSum(nextBmp)
                         prevNextRedSum = nextSum
                         sb.appendLine("${c.label} t=${t}ms (at leave): oldHalo=$oldHalo nextMax=$nextMax nextRedSum=$nextSum")
-                        assertTrue("${c.label} old line must not relight at leave, got $oldHalo", oldHalo < 80L)
+                        assertTrue("${c.label} old line must stay glow-free at leave (no blur smear), got $oldHalo", oldHalo < 50L)
                         assertTrue(
                             "${c.label} next line must start from unsung dim brightness (~102), got $nextMax",
                             nextMax in 96..115,
                         )
                     }
                     3 -> {
-                        val oldHalo = excessHalo(oldBmp, oldRefBeforeLeave!!)
+                        val ref = drawNoGlowRef(oldView, c.w, rowH)
+                        val oldHalo = excessHalo(oldBmp, ref)
                         val w1Range = wordXBounds(nextView, 0, c.nextFirstWordEndChar)
                         val w2Range = wordXBounds(nextView, c.nextSecondWordStartChar, c.nextText.length)
                         val nextW1Max = maxChannel(nextBmp, w1Range)
@@ -1355,7 +1417,7 @@ class AodWordSyncTextViewMotionTest {
                         sb.appendLine(
                             "${c.label} t=${t}ms (midW1): oldHalo=$oldHalo nextW1Max=$nextW1Max nextW2Max=$nextW2Max nextRedSum=$nextSum",
                         )
-                        assertTrue("${c.label} old line must not relight at midW1, got $oldHalo (atLeave=$oldHaloAtLeave)", oldHalo < 80L && oldHalo <= oldHaloAtLeave + 10L)
+                        assertTrue("${c.label} old line must stay cleared during settle, got $oldHalo", oldHalo < 50L)
                         assertTrue(
                             "${c.label} next line word1 must brighten above unsung baseline at midW1 (>$nextMaxAtLeave + 40), got $nextW1Max",
                             nextW1Max > nextMaxAtLeave + 40,
@@ -1365,20 +1427,21 @@ class AodWordSyncTextViewMotionTest {
                         prevNextRedSum = nextSum
                     }
                     4 -> {
-                        val oldHalo = excessHalo(oldBmp, oldRefBeforeLeave!!)
+                        val ref = drawNoGlowRef(oldView, c.w, rowH)
+                        val oldHalo = excessHalo(oldBmp, ref)
                         val w1Range = wordXBounds(nextView, 0, c.nextFirstWordEndChar)
                         val nextW1Max = maxChannel(nextBmp, w1Range)
                         val nextSum = redSum(nextBmp)
                         sb.appendLine(
                             "${c.label} t=${t}ms (w1Done): oldHalo=$oldHalo nextW1Max=$nextW1Max nextRedSum=$nextSum",
                         )
-                        assertTrue("${c.label} old line must not relight at w1Done, got $oldHalo (atLeave=$oldHaloAtLeave)", oldHalo < 80L && oldHalo <= oldHaloAtLeave + 10L)
+                        assertTrue("${c.label} old line must finish fading after settle window, got $oldHalo", oldHalo < 80L)
                         assertTrue("${c.label} next line word1 must reach full white (>=253) after word1 end, got $nextW1Max", nextW1Max >= 253)
                         assertTrue("${c.label} next line brightness must continue advancing ($nextSum > $prevNextRedSum)", nextSum > prevNextRedSum)
                         prevNextRedSum = nextSum
                     }
                     5 -> {
-                        val oldRef = oldRefBeforeLeave!!
+                        val oldRef = drawNoGlowRef(oldView, c.w, rowH)
                         val oldHalo = excessHalo(oldBmp, oldRef)
                         val w1Range = wordXBounds(nextView, 0, c.nextFirstWordEndChar)
                         val w2Range = wordXBounds(nextView, c.nextSecondWordStartChar, c.nextText.length)
@@ -1386,7 +1449,7 @@ class AodWordSyncTextViewMotionTest {
                         val nextW2Max = maxChannel(nextBmp, w2Range)
                         val nextSum = redSum(nextBmp)
                         sb.appendLine("${c.label} t=${t}ms (nextEnd): oldHalo=$oldHalo nextW1Max=$nextW1Max nextW2Max=$nextW2Max nextRedSum=$nextSum")
-                        assertTrue("${c.label} old line must not relight at nextEnd, got $oldHalo", oldHalo < 80L && oldHalo <= oldHaloAtLeave + 10L)
+                        assertTrue("${c.label} old line must stay cleared at nextEnd, got $oldHalo", oldHalo < 80L)
                         assertTrue("${c.label} next line word1 must remain full white (>=253), got $nextW1Max", nextW1Max >= 253)
                         assertTrue("${c.label} next line word2 must reach full white (>=253) at line end, got $nextW2Max", nextW2Max >= 253)
                         assertTrue("${c.label} next line brightness must continue advancing ($nextSum > $prevNextRedSum)", nextSum > prevNextRedSum)
@@ -1401,9 +1464,10 @@ class AodWordSyncTextViewMotionTest {
                             allowSettleBack = true,
                         ) {}
                         val repeatBmp = layoutAndDrawWithBg(oldView, Color.BLACK, c.w, rowH)
-                        val repeatHalo = excessHalo(repeatBmp, oldRef)
+                        val repeatRef = drawNoGlowRef(oldView, c.w, rowH)
+                        val repeatHalo = excessHalo(repeatBmp, repeatRef)
                         sb.appendLine("${c.label} repeat unbind: oldHalo=$repeatHalo")
-                        assertTrue("${c.label} repeated unbind must not relight old line, got $repeatHalo", repeatHalo < 80L && repeatHalo <= oldHaloAtLeave + 10L)
+                        assertTrue("${c.label} repeated unbind must not relight old line, got $repeatHalo", repeatHalo < 80L)
                     }
                 }
             }
@@ -1414,5 +1478,45 @@ class AodWordSyncTextViewMotionTest {
         File(outDir, "dual_line_handoff_report.txt").writeText(sb.toString())
         println("=== DUAL LINE HANDOFF REPORT ===\n$sb")
         shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun `steady state motion frame performs zero glyph cache map lookups and invalidates on style change`() {
+        val text = "love"
+        val words = listOf(LyricWord(begin = 0L, end = 2_000L, text = text))
+        view.text = text
+        view.setTextColor(Color.WHITE)
+        view.standbyBackgroundRow = false
+        view.standbyWordMotion = true
+        view.standbyWordHighlightHdr = false
+        view.standbyWordHighlightHdrRatio = 1f
+        LyriconDataBridge.currentPosition = 1_200L
+        view.bindWordSync("main", text, words, playing = false, wordMotionEligible = true) {}
+
+        // 首帧填充 slot 缓存（每 cluster 最多查表一次）
+        layoutAndDrawWithBg(view, Color.BLACK, 400, 140)
+        assertTrue(
+            "Expected initial frame to populate glyph slots, got ${view.lastFrameGlyphMapLookupsForTest}",
+            view.lastFrameGlyphMapLookupsForTest in 1..text.length,
+        )
+
+        // 稳态后续帧：0 次 HashMap 查找
+        LyriconDataBridge.currentPosition = 1_250L
+        layoutAndDrawWithBg(view, Color.BLACK, 400, 140)
+        assertEquals(0, view.lastFrameGlyphMapLookupsForTest)
+
+        // 变更字号后必须自动失效重建
+        view.paint.textSize += 2f
+        LyriconDataBridge.currentPosition = 1_300L
+        layoutAndDrawWithBg(view, Color.BLACK, 400, 140)
+        assertTrue(
+            "Expected paint change to invalidate glyph slots, got ${view.lastFrameGlyphMapLookupsForTest}",
+            view.lastFrameGlyphMapLookupsForTest in 1..text.length,
+        )
+
+        // 再次稳态绘制：恢复 0 次 HashMap 查找
+        LyriconDataBridge.currentPosition = 1_350L
+        layoutAndDrawWithBg(view, Color.BLACK, 400, 140)
+        assertEquals(0, view.lastFrameGlyphMapLookupsForTest)
     }
 }

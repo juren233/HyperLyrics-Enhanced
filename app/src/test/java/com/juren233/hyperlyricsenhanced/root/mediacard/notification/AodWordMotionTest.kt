@@ -375,21 +375,21 @@ class AodWordMotionTest {
         assertTrue(longHan.clusters[0].emphasisEnabled)
         assertTrue(longHan.clusters[0].glowEnabled)
         assertEquals(1.04f, longHan.peakScale, 0.0001f)
-        // 柔光包络：起唱前 0，持续期 1.0，结束后 600ms 内从左向右柔和退光至 0。
+        // 柔光包络：起唱前 0，持续期 1.0，结束后 600ms 内从左向右柔和渐变熄灭至 0。
         val hc = longHan.clusters[0]
         assertEquals(0f, AodWordMotion.glowIntensityAt(hc, 0.0), 0.0001f)
         assertTrue(AodWordMotion.glowIntensityAt(hc, 100.0) in 0.01f..0.99f)
         assertEquals(1f, AodWordMotion.glowIntensityAt(hc, 500.0), 0.0001f)
         assertEquals(1f, AodWordMotion.glowIntensityAt(hc, 1_000.0), 0.0001f)
-        val fading = AodWordMotion.glowIntensityAt(hc, 1_210.0)
+        val fading = AodWordMotion.glowIntensityAt(hc, 1_300.0)
         assertTrue("Expected smooth decay mid-fade, got $fading", fading in 0.1f..0.9f)
         assertEquals(0f, AodWordMotion.glowIntensityAt(hc, 1_600.0), 0.0001f)
-        // 缩放防偷跑：起唱前严格 0，唱中抬升，词尾 600ms 平滑回落至 0。
+        // 缩放防偷跑：起唱前严格 0，唱中 600ms 柔顺抬升，词尾 600ms 平滑回落至 0。
         assertEquals(0f, AodWordMotion.emphasisAt(hc.riseStartMs, hc.fallStartMs, hc.phaseDurationMs, 0.0), 0.0001f)
         assertTrue(AodWordMotion.emphasisAt(hc.riseStartMs, hc.fallStartMs, hc.phaseDurationMs, 600.0) > 0.99f)
         assertEquals(0f, AodWordMotion.emphasisAt(hc.riseStartMs, hc.fallStartMs, hc.phaseDurationMs, 1_600.0), 0.0001f)
 
-        // 空间退光方向：LTR 左侧先退右侧后退，RTL 镜像右侧先退左侧后退；单字内部连续。
+        // 空间退光方向：LTR 左侧先退右侧后退，RTL 镜像右侧先退左侧后退；单字内部柔和连续渐变。
         val midTrailLeft = AodWordMotion.highlightSpatialFactor(0f, 1_000f, normX = 0f, positionMs = 1_300.0, isRtl = false)
         val midTrailCenter = AodWordMotion.highlightSpatialFactor(0f, 1_000f, normX = 0.5f, positionMs = 1_300.0, isRtl = false)
         val midTrailRight = AodWordMotion.highlightSpatialFactor(0f, 1_000f, normX = 1f, positionMs = 1_300.0, isRtl = false)
@@ -704,7 +704,7 @@ class AodWordMotionTest {
         assertTrue(fastPlan.allWords.none { it.emphasized })
         assertTrue(fastPlan.allWords.all { it.peakScale == 1f && it.glowRuns.isEmpty() })
 
-        // 7) tight leaveMs 截断：在 leave-16ms 前缩放和柔光同步归零，无跳变。
+        // 7) tight leaveMs：光晕在 leaveMs - 16ms 前完成左→右柔和渐变熄灭；CJK 缩放保持 600ms 柔顺起伏（不被压成硬弹）。
         val geo = geometry(idiom, listOf(0 until 4)) { 40f }
         val tightPlan = AodWordMotion.plan(
             text = idiom,
@@ -723,11 +723,18 @@ class AodWordMotionTest {
             leaveMs = 1_500f,
         )!!
         val tw = tightPlan.allWords.single()
-        for (c in tw.clusters) {
-            assertEquals(0f, AodWordMotion.emphasisAt(c.riseStartMs, c.fallStartMs, c.phaseDurationMs, 1_484.0), 0.0001f)
-        }
         val run = tw.glowRuns.single()
+        assertEquals(1_220f, run.fadeStartMs, 0.01f)
+        assertEquals(1_484f, run.fadeEndMs, 0.01f)
+        val tightMidL = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 0f, 1_352.0, false, run.fadeStartMs, run.fadeEndMs)
+        val tightMidR = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 1f, 1_352.0, false, run.fadeStartMs, run.fadeEndMs)
+        assertTrue("Tight leave mid-fade must fade left before right: L=$tightMidL R=$tightMidR", tightMidL < tightMidR && tightMidR > 0.7f)
         assertEquals(0f, AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 1f, 1_484.0, false, run.fadeStartMs, run.fadeEndMs), 0.0001f)
+        // CJK 缩放保持原版 600ms 柔顺起伏，不再被句末退光窗压缩成 132ms 硬蹦。
+        for (c in tw.clusters) {
+            assertEquals(AodWordMotion.HIGHLIGHT_TRAIL_FADE_MS, c.phaseDurationMs, 0.01f)
+            assertEquals(0f, AodWordMotion.emphasisAt(c.riseStartMs, c.fallStartMs, c.phaseDurationMs, 1_820.0), 0.0001f)
+        }
 
         // 打印典型连续帧数值核对表。
         println("=== ZH SCHEME A TRACE (灯火阑珊处蓦然回首) ===")
@@ -848,27 +855,164 @@ class AodWordMotionTest {
     }
 
     @Test
-    fun `resolveGlowRunFadeWindow shifts 600ms trail before leaveMs and compresses ultra-short windows cleanly`() {
-        // 间隔 >= 600ms+16ms 或未知 leaveMs：保持 end..end+600。
+    fun `resolveGlowRunFadeWindow preserves 600ms non-line-end trail and avoids premature right cutoff at line end`() {
+        // 未知 leaveMs 或间隔充裕（leave - 16 >= end + 600）：完整保持原版 end..end+600。
         assertEquals(1_500f to 2_100f, AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = null))
         assertEquals(1_500f to 2_100f, AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = 2_200f))
+        assertEquals(1_500f to 2_100f, AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = 2_116f))
 
-        // 紧接切句（leave=1500ms）与短间隔（1600/1800ms）：完整 600ms 退光窗口整体前移至 leave-16ms。
-        val (s0, e0) = AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = 1_500f)
-        assertEquals(884f, s0, 0.01f)
-        assertEquals(1_484f, e0, 0.01f)
-        val (s100, e100) = AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = 1_600f)
-        assertEquals(984f, s100, 0.01f)
-        assertEquals(1_584f, e100, 0.01f)
-        val (s300, e300) = AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = 1_800f)
-        assertEquals(1_184f, s300, 0.01f)
-        assertEquals(1_784f, e300, 0.01f)
+        // 紧接切句（leave=1500ms）与短间隔（1600/1800ms）：
+        // fadeStart 对齐 fillSettleStart+20ms（避免像 250320 前移到 leave-616 截断右半），fadeEnd 停在 leave-16ms。
+        assertEquals(1_220f to 1_484f, AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = 1_500f))
+        assertEquals(1_320f to 1_584f, AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = 1_600f))
+        assertEquals(1_500f to 1_784f, AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = 1_800f))
 
-        // 提前截断极短窗口（leave=500ms, dur=1500ms）：保留入光且在 leave-16ms 前完成。
-        val (ss, es) = AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = 500f)
-        assertTrue("fadeStart must stay strictly after beginMs for entry rise: $ss", ss > 0f && ss < es)
-        assertEquals(484f, es, 0.01f)
-        assertEquals(0f, AodWordMotion.highlightSpatialFactor(0f, 1_500f, 1f, 484.0, false, ss, es), 0.0001f)
-        assertEquals(0f, AodWordMotion.highlightSpatialFactor(0f, 1_500f, 0f, 0.0, false, ss, es), 0.0001f)
+        // 提前截断（leave=500ms, end=1500ms）：保留入光段并在 leave-16ms 平滑归零。
+        assertEquals(220f to 484f, AodWordMotion.resolveGlowRunFadeWindow(0f, 1_500f, leaveMs = 500f))
+        // 退化边界 leave - 16 <= begin。
+        assertEquals(100f to 100f, AodWordMotion.resolveGlowRunFadeWindow(100f, 1_500f, leaveMs = 50f))
+        assertEquals(100f to 100f, AodWordMotion.resolveGlowRunFadeWindow(100f, 1_500f, leaveMs = 116f))
+    }
+
+    @Test
+    fun `cjk trailing single char avoids premature right cutoff and softly fades L to R before departure`() {
+        for ((endMs, leaveMs) in listOf(1_000L to 1_000L, 2_000L to 2_000L, 1_000L to 1_150L, 1_000L to 700L)) {
+            val fill = AodWordFill.build(
+                text = "爱",
+                words = listOf(LyricWord(begin = 0L, end = endMs, text = "爱")),
+                charWidth = { 72.0 },
+                edgePx = 43.2, // 0.6 * textSize，匹配真实字形宽与柔边比例
+                leaveMs = leaveMs.toDouble(),
+            )!!
+            val (fadeStart, fadeEnd) = AodWordMotion.resolveGlowRunFadeWindow(0f, endMs.toFloat(), leaveMs.toFloat())
+            assertTrue("fadeStart($fadeStart) must be < fadeEnd($fadeEnd)", fadeStart < fadeEnd)
+            assertEquals(minOf(endMs + AodWordMotion.HIGHLIGHT_TRAIL_FADE_MS, leaveMs - AodWordMotion.TRAIL_LEAVE_MARGIN_MS), fadeEnd, 0.01f)
+            assertTrue("fadeEnd($fadeEnd) must finish strictly before leaveMs($leaveMs)", fadeEnd <= leaveMs - AodWordMotion.TRAIL_LEAVE_MARGIN_MS + 0.01f)
+
+            fun glowAt(normX: Float, tMs: Double): Float {
+                val b = fill.brightnessAt(normX.toDouble(), tMs).toFloat()
+                val env = AodWordMotion.highlightSpatialFactor(
+                    beginMs = 0f,
+                    endMs = endMs.toFloat(),
+                    normX = normX,
+                    positionMs = tMs,
+                    isRtl = false,
+                    fadeStartMs = fadeStart,
+                    fadeEndMs = fadeEnd,
+                )
+                return b * env
+            }
+
+            // 1) 全字 5 个横向位置 [0.1, 0.3, 0.5, 0.7, 0.9] 右缘峰值显著高于 250320 的 0.08（至少 0.30/0.38）。
+            val xs = floatArrayOf(0.1f, 0.3f, 0.5f, 0.7f, 0.9f)
+            val peaks = FloatArray(xs.size)
+            val peakTs = IntArray(xs.size)
+            var maxActiveWipeContrast = 0f
+            for (t in 0..fadeEnd.toInt() step 10) {
+                for (i in xs.indices) {
+                    val g = glowAt(xs[i], t.toDouble())
+                    if (g > peaks[i]) {
+                        peaks[i] = g
+                        peakTs[i] = t
+                    }
+                }
+                if (t in fadeStart.toInt()..fadeEnd.toInt()) {
+                    val contrast = glowAt(0.9f, t.toDouble()) - glowAt(0.1f, t.toDouble())
+                    if (contrast > maxActiveWipeContrast) maxActiveWipeContrast = contrast
+                }
+            }
+            val minExpectedPeak = if (leaveMs < endMs) 0.22f else 0.38f
+            for (i in xs.indices) {
+                assertTrue(
+                    "end=$endMs leave=$leaveMs x=${xs[i]} peak=${peaks[i]} < $minExpectedPeak",
+                    peaks[i] >= minExpectedPeak,
+                )
+            }
+            // 2) 峰值到达时刻从左向右推进，且切句前激活态呈现柔和左暗右亮退场渐变。
+            assertTrue("end=$endMs leave=$leaveMs peak times must advance L->R: ${peakTs.toList()}", peakTs[0] < peakTs[2] && peakTs[2] < peakTs[4])
+            assertTrue(
+                "end=$endMs leave=$leaveMs active-line L->R exit contrast too weak: $maxActiveWipeContrast",
+                maxActiveWipeContrast >= minExpectedPeak,
+            )
+
+            // 3) fadeEnd（<= leaveMs - 16ms）全字归零，绝不残留到旧行模糊窗口。
+            assertEquals(0f, glowAt(0f, fadeEnd.toDouble()), 0.0001f)
+            assertEquals(0f, glowAt(0.5f, fadeEnd.toDouble()), 0.0001f)
+            assertEquals(0f, glowAt(1f, fadeEnd.toDouble()), 0.0001f)
+        }
+    }
+
+    @Test
+    fun `settleGlowTailFactor holds full glow through 280ms then eases to zero by 320ms`() {
+        val duration = StandbyAodPolicy.VISUAL_TRANSITION_DURATION_MS.toFloat()
+        assertEquals(1f, AodWordMotion.settleGlowTailFactor(0f, duration), 0.0001f)
+        assertEquals(1f, AodWordMotion.settleGlowTailFactor(140f, duration), 0.0001f)
+        assertEquals(1f, AodWordMotion.settleGlowTailFactor(280f, duration), 0.0001f)
+        val midTail = AodWordMotion.settleGlowTailFactor(300f, duration)
+        assertEquals(0.5f, midTail, 0.01f)
+        assertTrue(AodWordMotion.settleGlowTailFactor(290f, duration) > midTail)
+        assertTrue(midTail > AodWordMotion.settleGlowTailFactor(310f, duration))
+        assertEquals(0f, AodWordMotion.settleGlowTailFactor(320f, duration), 0.0001f)
+        assertEquals(0f, AodWordMotion.settleGlowTailFactor(400f, duration), 0.0001f)
+    }
+
+    @Test
+    fun `computeLineWordHorizontalShifts with dirty scratch buffers matches default allocation`() {
+        val text = "前风花雪月后"
+        val p = plan(
+            text,
+            words(
+                Triple(0, 300, "前"),
+                Triple(300, 2_300, "风花雪月"),
+                Triple(2_300, 2_600, "后"),
+            ),
+            listOf(0 until text.length),
+            width = { 40f },
+        )!!
+        val leftExp = floatArrayOf(0f, 10f, 0f)
+        val rightExp = floatArrayOf(0f, 10f, 0f)
+        val expectedShifts = FloatArray(3)
+        val expectedDamp = FloatArray(3)
+        val actualShifts = FloatArray(3)
+        val actualDamp = FloatArray(3)
+        val scratchOrder = intArrayOf(99, 98, 97, 96)
+        val scratchLeft = floatArrayOf(777f, 888f, 999f, 111f)
+        val scratchRight = floatArrayOf(666f, 555f, 444f, 333f)
+        val scratchPack = floatArrayOf(123f, 456f, 789f, 321f)
+
+        for (align in listOf(-1, 0, 1)) {
+            AodWordMotion.computeLineWordHorizontalShifts(
+                words = p.allWords,
+                leftExpansions = leftExp,
+                rightExpansions = rightExp,
+                lineLeft = 0f,
+                lineRight = 240f,
+                availableLeft = 0f,
+                availableRight = 250f,
+                alignment = align,
+                outShifts = expectedShifts,
+                outScaleFactors = expectedDamp,
+            )
+            AodWordMotion.computeLineWordHorizontalShifts(
+                words = p.allWords,
+                leftExpansions = leftExp,
+                rightExpansions = rightExp,
+                lineLeft = 0f,
+                lineRight = 240f,
+                availableLeft = 0f,
+                availableRight = 250f,
+                alignment = align,
+                outShifts = actualShifts,
+                outScaleFactors = actualDamp,
+                scratchOrder = scratchOrder,
+                scratchEffLeftExp = scratchLeft,
+                scratchEffRightExp = scratchRight,
+                scratchPackShift = scratchPack,
+            )
+            for (i in 0 until 3) {
+                assertEquals(expectedShifts[i], actualShifts[i], 0.0001f)
+                assertEquals(expectedDamp[i], actualDamp[i], 0.0001f)
+            }
+        }
     }
 }

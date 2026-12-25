@@ -77,10 +77,14 @@ internal object AodWordMotion {
 
     const val HIGHLIGHT_RISE_MS = 280f
     const val HIGHLIGHT_TRAIL_FADE_MS = 600f
-    /** 退光从左向右（RTL 镜像）扫过整词的起止延迟占比：前 40% 错峰铺开、每个位置自身 60%（360ms）C² 柔和归零。 */
+    /** 退光从左向右（RTL 镜像）扫过整词的起止延迟占比：前 40% 错峰铺开、每个位置自身 60%（360ms）C² 柔和渐变熄灭。 */
     const val HIGHLIGHT_TRAIL_DELAY_FRAC = 0.40f
-    /** 预留一帧安全余量，确保切行前最后可见帧已平滑落至近零。 */
+    /** 预留一帧安全余量，确保切句前（激活态、零模糊、满 HDR）最后可见帧已完成左→右退光归零。 */
     const val TRAIL_LEAVE_MARGIN_MS = 16f
+    /** 紧接切句时退光起点相对 [AodWordFill.SETTLE_MS] 补满起点的后移量（ms），避免像 250320 一样提前截断右半边。 */
+    const val TRAIL_ACTIVE_LEAD_OFFSET_MS = 20f
+    /** 未知 `leaveMs` 兜底切句回落窗口末尾预留的安全尾段时长（ms），防止 1–2 帧时差硬切归零。 */
+    const val TRAIL_SETTLE_TAIL_MS = 40f
     const val HAN_GLOW_RISE_MS = HIGHLIGHT_RISE_MS
     const val HAN_GLOW_FALL_MS = HIGHLIGHT_TRAIL_FADE_MS
 
@@ -439,9 +443,11 @@ internal object AodWordMotion {
 
     /**
      * 计算 [GlowRun] 的独立空间退光起止窗口 `[fadeStartMs, fadeEndMs]`：
-     * - 正常情况（无 `leaveMs` 或间隔充裕）：保持 `endMs .. endMs + 600ms`；
-     * - 若 `leaveMs` 早于完整退光完成：将 600ms 空间退光窗口整体前移至 `leaveMs - 16ms` 前
-     *   （不早于入光完成、不提前点亮未唱字；可用时间极短时平滑压缩并保留入光）。
+     * - 未知 `leaveMs` 或行间空档充裕（`leaveMs - 16ms >= endMs + 600ms`）：保持原版 `endMs .. endMs + 600ms`；
+     * - `leaveMs - 16ms <= beginMs`：退化为空窗口 `beginMs .. beginMs`；
+     * - 紧接切句或行间空档不足时：严格在 `leaveMs - 16ms` 前归零（绝不拖入切句后旧行模糊与掉透明度窗口），
+     *   同时将 `fadeStart` 对齐 [AodWordFill.SETTLE_MS] 补满起点后移 `20ms`（不晚于 `endMs`、不早于入光段），
+     *   避免将整个 600ms 窗过度前移到未唱完的左半段导致右半截断。
      */
     fun resolveGlowRunFadeWindow(
         beginMs: Float,
@@ -449,20 +455,29 @@ internal object AodWordMotion {
         leaveMs: Float?,
     ): Pair<Float, Float> {
         val defaultEnd = endMs + HIGHLIGHT_TRAIL_FADE_MS
-        if (leaveMs == null || !leaveMs.isFinite() || leaveMs >= defaultEnd + TRAIL_LEAVE_MARGIN_MS) {
+        if (leaveMs == null || !leaveMs.isFinite()) {
             return endMs to defaultEnd
         }
-        val targetFadeEnd = maxOf(beginMs, leaveMs - TRAIL_LEAVE_MARGIN_MS)
-        val avail = targetFadeEnd - beginMs
-        if (avail <= 0f) return beginMs to beginMs
+        val targetEnd = leaveMs - TRAIL_LEAVE_MARGIN_MS
+        if (targetEnd <= beginMs) {
+            return beginMs to beginMs
+        }
+        if (targetEnd >= defaultEnd) {
+            return endMs to defaultEnd
+        }
+        val fillSettleStart = minOf(endMs, leaveMs - AodWordFill.SETTLE_MS.toFloat())
+        val avail = (targetEnd - beginMs).coerceAtLeast(0f)
         val nominalRise = minOf(HIGHLIGHT_RISE_MS, (endMs - beginMs).coerceAtLeast(1f) * 0.25f).coerceAtLeast(1f)
         val minRise = minOf(nominalRise, avail * 0.30f)
-        return if (avail >= HIGHLIGHT_TRAIL_FADE_MS + minRise) {
-            (targetFadeEnd - HIGHLIGHT_TRAIL_FADE_MS) to targetFadeEnd
-        } else {
-            val fadeStart = (beginMs + minRise).coerceAtMost(targetFadeEnd)
-            fadeStart to targetFadeEnd
-        }
+        val fadeStart = minOf(
+            endMs,
+            maxOf(
+                fillSettleStart + TRAIL_ACTIVE_LEAD_OFFSET_MS,
+                targetEnd - HIGHLIGHT_TRAIL_FADE_MS,
+                beginMs + minRise,
+            ),
+        ).coerceAtMost(targetEnd)
+        return fadeStart to targetEnd
     }
 
     /**
@@ -551,6 +566,19 @@ internal object AodWordMotion {
         if (elapsedMs <= 0f) return 1f
         if (elapsedMs >= durationMs) return 0f
         return 1f - ease(elapsedMs / durationMs)
+    }
+
+    /**
+     * 切句回落期柔光/局部 HDR 尾段兜底系数：
+     * - `0 .. durationMs - 40ms` 保持 `1f`，不干扰 [highlightSpatialFactor] 从左向右空间退光波；
+     * - 最后 `40ms` 以 `1 - smootherStep` 平滑兜底归零，防止 1–2 帧时差硬切归零。
+     */
+    fun settleGlowTailFactor(elapsedMs: Float, settleDurationMs: Float): Float {
+        if (settleDurationMs <= 0f || elapsedMs >= settleDurationMs) return 0f
+        val tailStart = (settleDurationMs - TRAIL_SETTLE_TAIL_MS).coerceAtLeast(0f)
+        if (elapsedMs <= tailStart) return 1f
+        val tailDur = (settleDurationMs - tailStart).coerceAtLeast(1f)
+        return (1f - smootherStep((elapsedMs - tailStart) / tailDur)).coerceIn(0f, 1f)
     }
 
     fun shouldUseMotion(
@@ -804,6 +832,10 @@ internal object AodWordMotion {
         alignment: Int = 0,
         outShifts: FloatArray,
         outScaleFactors: FloatArray? = null,
+        scratchOrder: IntArray? = null,
+        scratchEffLeftExp: FloatArray? = null,
+        scratchEffRightExp: FloatArray? = null,
+        scratchPackShift: FloatArray? = null,
     ) {
         val n = words.size
         if (n == 0) return
@@ -825,7 +857,13 @@ internal object AodWordMotion {
                 break
             }
         }
-        val order = IntArray(n) { it }
+        val order = if (scratchOrder != null && scratchOrder.size >= n) {
+            scratchOrder.also { arr ->
+                for (i in 0 until n) arr[i] = i
+            }
+        } else {
+            IntArray(n) { it }
+        }
         if (!sorted) {
             for (i in 1 until n) {
                 val key = order[i]
@@ -839,8 +877,16 @@ internal object AodWordMotion {
             }
         }
 
-        val effLeftExp = FloatArray(n)
-        val effRightExp = FloatArray(n)
+        val effLeftExp = if (scratchEffLeftExp != null && scratchEffLeftExp.size >= n) {
+            scratchEffLeftExp
+        } else {
+            FloatArray(n)
+        }
+        val effRightExp = if (scratchEffRightExp != null && scratchEffRightExp.size >= n) {
+            scratchEffRightExp
+        } else {
+            FloatArray(n)
+        }
         var totalWordWidth = 0f
         var totalExp = 0f
         for (k in 0 until n) {
@@ -872,7 +918,13 @@ internal object AodWordMotion {
         }
 
         // 第 1 遍：从左到右消除相邻重叠，形成互不重叠的紧致簇。
-        val packShift = FloatArray(n)
+        val packShift = if (scratchPackShift != null && scratchPackShift.size >= n) {
+            scratchPackShift.also { arr ->
+                for (i in 0 until n) arr[i] = 0f
+            }
+        } else {
+            FloatArray(n)
+        }
         for (k in 1 until n) {
             val prevIdx = order[k - 1]
             val curIdx = order[k]
@@ -1133,7 +1185,8 @@ internal object AodWordMotion {
 
             val clusters = Array(atoms.size) { idx ->
                 val atom = atoms[idx]
-                // 关键防偷跑：缩放 riseStart 与上浮 liftStart 均严格等于该字真实 beginMs。
+                // 关键防偷跑：缩放 riseStart 与上浮 liftStart 均严格等于该字真实 beginMs；
+                // 缩放起跳与回落时长与句末退光窗解耦，保持原版 600ms 柔顺起伏（切句时由 settling 顺接归零）。
                 val riseStart = atom.beginMs
                 val liftStart = atom.beginMs
                 val fallStart: Float
@@ -1143,10 +1196,10 @@ internal object AodWordMotion {
                     phaseDuration = 0f
                 } else if (riseStart < fadeStart) {
                     fallStart = fadeStart
-                    phaseDuration = maxOf(1f, fadeEnd - fadeStart)
+                    phaseDuration = HIGHLIGHT_TRAIL_FADE_MS
                 } else {
                     fallStart = (riseStart + fadeEnd) * 0.5f
-                    phaseDuration = maxOf(1f, fadeEnd - fallStart)
+                    phaseDuration = HIGHLIGHT_TRAIL_FADE_MS
                 }
                 if (cjkEmphasized) {
                     motionEndMs = maxOf(motionEndMs, fallStart + phaseDuration, fadeEnd)

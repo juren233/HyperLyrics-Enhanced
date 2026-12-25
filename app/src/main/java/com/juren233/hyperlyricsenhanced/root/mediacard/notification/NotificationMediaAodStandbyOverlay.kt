@@ -116,12 +116,59 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+internal data class StandbyLineIdentity(
+    val main: String,
+    val translation: String,
+    val backing: String,
+    val backingTranslation: String,
+    val overlappingMain: String,
+    val overlappingTranslation: String,
+    val overlappingBacking: String,
+    val overlappingBackingTranslation: String,
+    val next: String,
+    val isInterlude: Boolean,
+    val isNextSongPreview: Boolean,
+)
+
+internal fun standbyIdentityOf(prepared: StandbyPreparedLine): StandbyLineIdentity {
+    prepared.cachedIdentity?.let { return it }
+    return StandbyLineIdentity(
+        main = prepared.content.main,
+        translation = prepared.content.translation,
+        backing = prepared.content.backing,
+        backingTranslation = prepared.content.backingTranslation,
+        overlappingMain = prepared.content.overlappingMain,
+        overlappingTranslation = prepared.content.overlappingTranslation,
+        overlappingBacking = prepared.content.overlappingBacking,
+        overlappingBackingTranslation = prepared.content.overlappingBackingTranslation,
+        next = prepared.content.next,
+        isInterlude = prepared.isInterlude,
+        isNextSongPreview = prepared.isNextSongPreview,
+    ).also { prepared.cachedIdentity = it }
+}
+
 internal data class StandbyPreparedLine(
     val sourceLine: IRichLyricLine?,
     val content: AodLyricContent,
     val isInterlude: Boolean,
     val isNextSongPreview: Boolean,
+) {
+    /** 缓存行签名，避免切句刷新时为整首每行重复构造 StandbyLineIdentity。 */
+    var cachedIdentity: StandbyLineIdentity? = null
+}
+
+private data class StandbySeekLineKey(
+    val identity: StandbyLineIdentity,
+    val beginMs: Long,
+    val endMs: Long,
 )
+
+private fun seekLineKeyOf(prepared: StandbyPreparedLine): StandbySeekLineKey =
+    StandbySeekLineKey(
+        identity = standbyIdentityOf(prepared),
+        beginMs = prepared.sourceLine?.begin ?: Long.MIN_VALUE,
+        endMs = prepared.sourceLine?.end ?: Long.MIN_VALUE,
+    )
 
 internal class StandbyOverlay(
     val root: StandbyRootView,
@@ -257,6 +304,8 @@ internal class StandbyOverlay(
     private val timedReviewExitRunnable = Runnable { exitTimedLyricsReview(animate = true) }
     private var pendingSeekFromIndex: Int = -1
     private var pendingSeekTargetIndex: Int = -1
+    private var pendingSeekFromKey: StandbySeekLineKey? = null
+    private var pendingSeekTargetKey: StandbySeekLineKey? = null
     private var pendingSeekUntilUptimeMs: Long = 0L
     private var trackSwipeOffsetX: Float = 0f
     private var trackSwipeReboundAnimator: ValueAnimator? = null
@@ -1566,15 +1615,39 @@ internal class StandbyOverlay(
             0
         } else {
             val nowUptime = SystemClock.uptimeMillis()
+            val activeKey = preparedLines.getOrNull(activeIndex)?.let(::seekLineKeyOf)
+            val targetKey = pendingSeekTargetKey
+            val fromKey = pendingSeekFromKey
+            val reachedTarget = when {
+                targetKey != null -> activeKey == targetKey
+                pendingSeekTargetIndex >= 0 -> activeIndex == pendingSeekTargetIndex
+                else -> false
+            }
+            val stillOnFrom = when {
+                fromKey != null -> activeKey == fromKey
+                pendingSeekFromIndex >= 0 -> activeIndex == pendingSeekFromIndex
+                else -> false
+            }
             when {
-                pendingSeekTargetIndex >= 0 && activeIndex == pendingSeekTargetIndex -> {
+                pendingSeekTargetIndex >= 0 && reachedTarget -> {
                     clearPendingSeekGuard()
                     activeIndex
                 }
                 pendingSeekTargetIndex >= 0 &&
                     nowUptime < pendingSeekUntilUptimeMs &&
-                    activeIndex == pendingSeekFromIndex -> {
-                    pendingSeekTargetIndex.coerceIn(0, preparedLines.lastIndex.coerceAtLeast(0))
+                    stillOnFrom -> {
+                    val resolvedTarget = when {
+                        targetKey == null -> pendingSeekTargetIndex.coerceIn(0, preparedLines.lastIndex.coerceAtLeast(0))
+                        preparedLines.getOrNull(pendingSeekTargetIndex)?.let(::seekLineKeyOf) == targetKey ->
+                            pendingSeekTargetIndex
+                        else -> preparedLines.indexOfFirst { seekLineKeyOf(it) == targetKey }
+                    }
+                    if (resolvedTarget >= 0) {
+                        resolvedTarget
+                    } else {
+                        clearPendingSeekGuard()
+                        activeIndex
+                    }
                 }
                 pendingSeekTargetIndex >= 0 -> {
                     clearPendingSeekGuard()
@@ -1609,12 +1682,20 @@ internal class StandbyOverlay(
         }
 
         val updateLines = effectiveLines ?: return
-        val newSignature = updateLines.map(::identityOf)
         val styleChanged = appliedStyle != style ||
             appliedSimplify != simplifyTraditional ||
             appliedRemoveSpaces != removeCjkSpaces
         val isNewSong = appliedSongVersion != timeline.songVersion
-        var structureChanged = newSignature != appliedLinesSignature || styleChanged || isNewSong ||
+        val linesMatchApplied = updateLines.size == appliedLinesSignature.size &&
+            updateLines.indices.all { idx ->
+                standbyIdentityOf(updateLines[idx]) == appliedLinesSignature[idx]
+            }
+        val newSignature = if (linesMatchApplied) {
+            appliedLinesSignature
+        } else {
+            updateLines.map(::standbyIdentityOf)
+        }
+        var structureChanged = !linesMatchApplied || styleChanged || isNewSong ||
             untimedModeChanged
         var diff: StandbyLineDiff? = null
         if (structureChanged && !styleChanged && !isNewSong) {
@@ -2218,10 +2299,11 @@ internal class StandbyOverlay(
         ensureMinimalBoundsReadyForMorph(container)
         lastMinimalClockAnchorKey = key
         minimalAnchorsDirty = false
+        val clockEndAligned = !isPortrait
         cachedClockFromAnchor = resolveSharedTextAnchor(
             view = clockTimeView,
             ancestor = ancestor,
-            isEndAligned = true,
+            isEndAligned = clockEndAligned,
             alignTopInk = true,
             defaultColor = StandbyAodPolicy.CLOCK_COLOR_ARGB,
             includeTitleCap = false,
@@ -2229,7 +2311,7 @@ internal class StandbyOverlay(
         cachedClockToAnchor = resolveSharedTextAnchor(
             view = minimalClockTimeView,
             ancestor = ancestor,
-            isEndAligned = !isPortrait,
+            isEndAligned = clockEndAligned,
             alignTopInk = true,
             defaultColor = StandbyAodPolicy.TITLE_COLOR_ARGB,
             includeTitleCap = false,
@@ -2448,7 +2530,7 @@ internal class StandbyOverlay(
             val vy = origin.second + tv.translationY + tv.pivotY + (ly - tv.pivotY) * tv.scaleY
             return Triple(vx, vy, tv.scaleX)
         }
-        val (clockX, clockY, clockS) = visibleAnchor(activeClock, end = !isPortrait || !useMinimal, topInk = true)
+        val (clockX, clockY, clockS) = visibleAnchor(activeClock, end = !isPortrait, topInk = true)
         val (titleX, titleY, titleS) = visibleAnchor(activeTitle, end = false, topInk = false)
         val (artistX, artistY, artistS) = visibleAnchor(activeArtist, end = false, topInk = false)
         val (dateX, dateY, _) = visibleAnchor(activeDate, end = !isPortrait, topInk = false)
@@ -3163,7 +3245,7 @@ internal class StandbyOverlay(
         }
         var anyEnabled = false
         itemViews.forEachIndexed { index, itemView ->
-            val rowEnabled = hdrEnabledForViews && index == activeIndex
+            val rowEnabled = hdrEnabledForViews && (index == activeIndex || itemView.isSettlingWordMotion)
             if (rowEnabled) anyEnabled = true
             itemView.setStandbyWordHighlightHdr(
                 enabled = rowEnabled,
@@ -6479,7 +6561,6 @@ internal class StandbyOverlay(
         val standbyMotion = style.standbyWordSyncEffect
         val mainHasRealWords = standbyMotion && AodWordProgress.mainWords() != null
         lastWordSyncPlaying = playing
-        syncHighlightHdr(style = style, activeIndex = activeIndex, playing = playing)
         val standbyStyle = style.copy(
             wordSyncEffect = standbyMotion,
             interludeDots = style.standbyInterludeDots,
@@ -6515,6 +6596,7 @@ internal class StandbyOverlay(
                 wordMotionEnabled = standbyMotion,
             )
         }
+        syncHighlightHdr(style = style, activeIndex = activeIndex, playing = playing)
     }
 
     private fun updateItemVisuals(
@@ -6981,6 +7063,8 @@ internal class StandbyOverlay(
     private fun clearPendingSeekGuard() {
         pendingSeekFromIndex = -1
         pendingSeekTargetIndex = -1
+        pendingSeekFromKey = null
+        pendingSeekTargetKey = null
         pendingSeekUntilUptimeMs = 0L
     }
 
@@ -7029,6 +7113,8 @@ internal class StandbyOverlay(
         if (previousIndex != hitIndex) {
             pendingSeekFromIndex = previousIndex
             pendingSeekTargetIndex = hitIndex
+            pendingSeekFromKey = appliedPreparedLines.getOrNull(previousIndex)?.let(::seekLineKeyOf)
+            pendingSeekTargetKey = seekLineKeyOf(prepared)
             pendingSeekUntilUptimeMs = SystemClock.uptimeMillis() + SEEK_OPTIMISTIC_GUARD_MS
         } else {
             clearPendingSeekGuard()
@@ -7586,35 +7672,6 @@ internal class StandbyOverlay(
             if (drawWakeLock.isHeld) drawWakeLock.release()
         }
     }
-
-    private data class StandbyLineIdentity(
-        val main: String,
-        val translation: String,
-        val backing: String,
-        val backingTranslation: String,
-        val overlappingMain: String,
-        val overlappingTranslation: String,
-        val overlappingBacking: String,
-        val overlappingBackingTranslation: String,
-        val next: String,
-        val isInterlude: Boolean,
-        val isNextSongPreview: Boolean,
-    )
-
-    private fun identityOf(prepared: StandbyPreparedLine): StandbyLineIdentity =
-        StandbyLineIdentity(
-            main = prepared.content.main,
-            translation = prepared.content.translation,
-            backing = prepared.content.backing,
-            backingTranslation = prepared.content.backingTranslation,
-            overlappingMain = prepared.content.overlappingMain,
-            overlappingTranslation = prepared.content.overlappingTranslation,
-            overlappingBacking = prepared.content.overlappingBacking,
-            overlappingBackingTranslation = prepared.content.overlappingBackingTranslation,
-            next = prepared.content.next,
-            isInterlude = prepared.isInterlude,
-            isNextSongPreview = prepared.isNextSongPreview,
-        )
 
     companion object {
         private const val KEEP_ALIVE_INTERVAL_MS = 500L
@@ -10255,6 +10312,9 @@ private class StandbyLyricItemView(
         return frame
     }
 
+    val isSettlingWordMotion: Boolean
+        get() = main.isSettlingMotion || overlappingMain?.isSettlingMotion == true
+
     fun setStandbyWordMotion(enabled: Boolean) {
         main.standbyWordMotion = enabled
         backing?.standbyWordMotion = enabled
@@ -11413,6 +11473,37 @@ internal fun NotificationMediaAodLyricHooker.createStandbyOverlay(
     }
 }
 
+private data class StandbyBaseLinesCacheKey(
+    val songVersion: Int,
+    val timelineVersion: Int,
+    val isTextMode: Boolean,
+    val suppressAllLyrics: Boolean,
+    val removeCjkSpaces: Boolean,
+    val simplifyTraditional: Boolean,
+    val duetLyrics: Boolean,
+    val centerGroupVocals: Boolean,
+    val translationDisplayMode: Int,
+    val translationFallback: Boolean,
+)
+
+private class StandbyBaseLinesCacheEntry(
+    val key: StandbyBaseLinesCacheKey,
+    val sourceLines: Array<IRichLyricLine>,
+    val preparedLines: List<StandbyPreparedLine>,
+    val indexBySourceIndex: IntArray,
+)
+
+@Volatile
+private var cachedStandbyBaseLines: StandbyBaseLinesCacheEntry? = null
+
+internal fun clearStandbyPreparedLinesCache() {
+    cachedStandbyBaseLines = null
+}
+
+internal fun clearStandbyPreparedLinesCacheForTest() {
+    clearStandbyPreparedLinesCache()
+}
+
 internal fun NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
     timeline: LyriconDataBridge.LyricTimelineSnapshot,
     style: AodTextStyleConfig,
@@ -11449,86 +11540,138 @@ internal fun NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
         ) || (!ignoreLegacyPureMusicHide && hidesPureMusicPlaceholder(style, prefsOverride))
     )
 
-    val result = ArrayList<StandbyPreparedLine>(timeline.lines.size + 1)
-    var mappedCurrentIndex = -1
-
-    if (!suppressAllLyrics) {
-        timeline.lines.forEachIndexed { index, line ->
-            val metadata = line.metadata
-            val isTitle = metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true
-            val isInterlude = metadata?.getBoolean(LyricMetadataKeys.INSTRUMENTAL) == true ||
-                LyriconDataBridge.isInterludeIndicatorText(line.text)
-            val isOverlapping = metadata?.getBoolean(LyricMetadataKeys.OVERLAPPING_LYRICS_GROUP) == true
-            val mainText = line.text?.trim().orEmpty()
-            val mainAlignedRight = line.isAlignedRight
-            val backingAlignedRight = metadata?.getBoolean(
-                LyricMetadataKeys.CONCURRENT_SECONDARY_ALIGNED_RIGHT,
-                mainAlignedRight,
-            ) ?: mainAlignedRight
-            val primaryBacking = if (isOverlapping) {
-                metadata.getString(LyricMetadataKeys.OVERLAPPING_PRIMARY_BACKING)
-            } else {
-                line.secondary
-            }
-            val primaryBackingTranslation = if (isOverlapping) {
-                metadata.getString(LyricMetadataKeys.OVERLAPPING_PRIMARY_BACKING_TRANSLATION)
-            } else {
-                metadata?.getString(LyricMetadataKeys.BACKGROUND_VOCALS_TRANSLATION)
-            }
-            val overlappingMain = if (isOverlapping) line.secondary else null
-            val overlappingTranslation = if (isOverlapping) {
-                metadata.getString(LyricMetadataKeys.OVERLAPPING_SECONDARY_TRANSLATION)
-            } else {
-                null
-            }
-            val overlappingBacking = if (isOverlapping) {
-                metadata.getString(LyricMetadataKeys.OVERLAPPING_SECONDARY_BACKING)
-            } else {
-                null
-            }
-            val overlappingBackingTranslation = if (isOverlapping) {
-                metadata.getString(LyricMetadataKeys.OVERLAPPING_SECONDARY_BACKING_TRANSLATION)
-            } else {
-                null
-            }
-            val content = AodMediaLyricPolicy.assembleContent(
-                main = displayText(mainText, isTitle),
-                translation = displayText(line.translation, isTitle),
-                backing = displayText(primaryBacking, isTitle),
-                backingTranslation = displayText(primaryBackingTranslation, isTitle),
-                roma = line.roma,
-                overlappingMain = displayText(overlappingMain, isTitle),
-                overlappingTranslation = displayText(overlappingTranslation, isTitle),
-                overlappingBacking = displayText(overlappingBacking, isTitle),
-                overlappingBackingTranslation = displayText(overlappingBackingTranslation, isTitle),
-                next = null,
-                showNext = false,
-                mainAlignedRight = mainAlignedRight,
-                backingAlignedRight = mainAlignedRight,
-                overlappingAlignedRight = backingAlignedRight,
-                overlappingBackingAlignedRight = backingAlignedRight,
-                mainGroupVocals = metadata?.getBoolean(LyricMetadataKeys.GROUP_VOCALS) == true,
-                duetLyrics = style.duetLyrics,
-                centerNonDuetSong = false,
-                centerGroupVocals = style.centerGroupVocals,
-                translationDisplayMode = style.translationDisplayMode,
-                translationFallback = style.translationFallback,
-                defaultNonDuetAlignment = AodLyricAlignment.LEFT,
-            )
-            if (content.main.isNotBlank()) {
-                if (index == timeline.currentIndex) {
-                    mappedCurrentIndex = result.size
-                }
-                result += StandbyPreparedLine(
-                    sourceLine = line,
-                    content = content,
-                    isInterlude = isInterlude,
-                    isNextSongPreview = false,
-                )
-            }
+    val baseCacheKey = StandbyBaseLinesCacheKey(
+        songVersion = timeline.songVersion,
+        timelineVersion = timeline.version,
+        isTextMode = timeline.isTextMode,
+        suppressAllLyrics = suppressAllLyrics,
+        removeCjkSpaces = removeCjkSpaces,
+        simplifyTraditional = simplifyTraditional,
+        duetLyrics = style.duetLyrics,
+        centerGroupVocals = style.centerGroupVocals,
+        translationDisplayMode = style.translationDisplayMode,
+        translationFallback = style.translationFallback,
+    )
+    val cachedBase = cachedStandbyBaseLines?.takeIf { entry ->
+        if (entry.key != baseCacheKey) return@takeIf false
+        val src = entry.sourceLines
+        val lines = timeline.lines
+        if (suppressAllLyrics) return@takeIf true
+        if (src.size != lines.size) return@takeIf false
+        for (i in src.indices) {
+            if (src[i] !== lines[i]) return@takeIf false
         }
+        true
     }
 
+    val baseEntry: StandbyBaseLinesCacheEntry = cachedBase ?: run {
+        val baseLines = if (suppressAllLyrics) {
+            emptyList()
+        } else {
+            ArrayList<StandbyPreparedLine>(timeline.lines.size)
+        }
+        val sourceLines = if (suppressAllLyrics || timeline.lines.isEmpty()) {
+            emptyArray()
+        } else {
+            Array(timeline.lines.size) { timeline.lines[it] }
+        }
+        val indexMap = if (suppressAllLyrics || timeline.lines.isEmpty()) {
+            IntArray(0)
+        } else {
+            IntArray(timeline.lines.size) { -1 }
+        }
+
+        if (!suppressAllLyrics && baseLines is ArrayList<StandbyPreparedLine>) {
+            timeline.lines.forEachIndexed { index, line ->
+                val metadata = line.metadata
+                val isTitle = metadata?.getBoolean(SongPreprocessor.KEY_TITLE_LINE) == true
+                val isInterlude = metadata?.getBoolean(LyricMetadataKeys.INSTRUMENTAL) == true ||
+                    LyriconDataBridge.isInterludeIndicatorText(line.text)
+                val isOverlapping = metadata?.getBoolean(LyricMetadataKeys.OVERLAPPING_LYRICS_GROUP) == true
+                val mainText = line.text?.trim().orEmpty()
+                val mainAlignedRight = line.isAlignedRight
+                val backingAlignedRight = metadata?.getBoolean(
+                    LyricMetadataKeys.CONCURRENT_SECONDARY_ALIGNED_RIGHT,
+                    mainAlignedRight,
+                ) ?: mainAlignedRight
+                val primaryBacking = if (isOverlapping) {
+                    metadata.getString(LyricMetadataKeys.OVERLAPPING_PRIMARY_BACKING)
+                } else {
+                    line.secondary
+                }
+                val primaryBackingTranslation = if (isOverlapping) {
+                    metadata.getString(LyricMetadataKeys.OVERLAPPING_PRIMARY_BACKING_TRANSLATION)
+                } else {
+                    metadata?.getString(LyricMetadataKeys.BACKGROUND_VOCALS_TRANSLATION)
+                }
+                val overlappingMain = if (isOverlapping) line.secondary else null
+                val overlappingTranslation = if (isOverlapping) {
+                    metadata.getString(LyricMetadataKeys.OVERLAPPING_SECONDARY_TRANSLATION)
+                } else {
+                    null
+                }
+                val overlappingBacking = if (isOverlapping) {
+                    metadata.getString(LyricMetadataKeys.OVERLAPPING_SECONDARY_BACKING)
+                } else {
+                    null
+                }
+                val overlappingBackingTranslation = if (isOverlapping) {
+                    metadata.getString(LyricMetadataKeys.OVERLAPPING_SECONDARY_BACKING_TRANSLATION)
+                } else {
+                    null
+                }
+                val content = AodMediaLyricPolicy.assembleContent(
+                    main = displayText(mainText, isTitle),
+                    translation = displayText(line.translation, isTitle),
+                    backing = displayText(primaryBacking, isTitle),
+                    backingTranslation = displayText(primaryBackingTranslation, isTitle),
+                    roma = line.roma,
+                    overlappingMain = displayText(overlappingMain, isTitle),
+                    overlappingTranslation = displayText(overlappingTranslation, isTitle),
+                    overlappingBacking = displayText(overlappingBacking, isTitle),
+                    overlappingBackingTranslation = displayText(overlappingBackingTranslation, isTitle),
+                    next = null,
+                    showNext = false,
+                    mainAlignedRight = mainAlignedRight,
+                    backingAlignedRight = mainAlignedRight,
+                    overlappingAlignedRight = backingAlignedRight,
+                    overlappingBackingAlignedRight = backingAlignedRight,
+                    mainGroupVocals = metadata?.getBoolean(LyricMetadataKeys.GROUP_VOCALS) == true,
+                    duetLyrics = style.duetLyrics,
+                    centerNonDuetSong = false,
+                    centerGroupVocals = style.centerGroupVocals,
+                    translationDisplayMode = style.translationDisplayMode,
+                    translationFallback = style.translationFallback,
+                    defaultNonDuetAlignment = AodLyricAlignment.LEFT,
+                )
+                if (content.main.isNotBlank()) {
+                    indexMap[index] = baseLines.size
+                    val prepared = StandbyPreparedLine(
+                        sourceLine = line,
+                        content = content,
+                        isInterlude = isInterlude,
+                        isNextSongPreview = false,
+                    )
+                    standbyIdentityOf(prepared)
+                    baseLines += prepared
+                }
+            }
+        }
+        StandbyBaseLinesCacheEntry(
+            key = baseCacheKey,
+            sourceLines = sourceLines,
+            preparedLines = baseLines,
+            indexBySourceIndex = indexMap,
+        ).also { cachedStandbyBaseLines = it }
+    }
+
+    val mappedCurrentIndex = if (timeline.currentIndex in baseEntry.indexBySourceIndex.indices) {
+        baseEntry.indexBySourceIndex[timeline.currentIndex]
+    } else {
+        -1
+    }
+
+    var previewLine: StandbyPreparedLine? = null
     if (style.nextSongPreview && !playerPackageName.isNullOrBlank()) {
         syncObservedNextMediaRevision()
         val hasRealLyrics = !suppressAllLyrics && actualLyrics.isNotEmpty()
@@ -11583,16 +11726,24 @@ internal fun NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
                         style.nextSongPreviewPosition
                     ),
                 )
-                result += StandbyPreparedLine(
+                previewLine = StandbyPreparedLine(
                     sourceLine = null,
                     content = previewContent,
                     isInterlude = false,
                     isNextSongPreview = true,
-                )
+                ).also(::standbyIdentityOf)
             }
         }
     }
 
+    val result = if (previewLine == null) {
+        baseEntry.preparedLines
+    } else {
+        ArrayList<StandbyPreparedLine>(baseEntry.preparedLines.size + 1).apply {
+            addAll(baseEntry.preparedLines)
+            add(previewLine)
+        }
+    }
     return result to mappedCurrentIndex
 }
 

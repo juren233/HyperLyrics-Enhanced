@@ -473,9 +473,13 @@ internal fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
     }
 
     // 无论「进度条」小组件是否开启，均读取当前曲目真实播放快照，避免无词新歌开头误用上一首滞后位置。
+    // 复用同轮已读取的 playbackState / duration，避免重复跨进程 Binder 调用。
     val playbackSnapshot = api.playbackSnapshot(
         controller = controller,
         fallbackDurationMs = if (lyricMatchesCurrentTrack) (lyricSong?.duration ?: -1L) else -1L,
+        prefetchedPlaybackState = sessionPlaybackState,
+        prefetchedMetadataDurationMs = sessionDurationMs,
+        usePrefetched = true,
     )
 
     val timeline = LyriconDataBridge.timelineSnapshot()

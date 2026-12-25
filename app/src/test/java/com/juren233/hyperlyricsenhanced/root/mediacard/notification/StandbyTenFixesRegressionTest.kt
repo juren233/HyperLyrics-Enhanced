@@ -644,6 +644,108 @@ class StandbyTenFixesRegressionTest {
     }
 
     @Test
+    fun `tapping first lyric below intro or mid-song interlude stays on tapped first line after interlude disappears`() {
+        // 1) 前奏指示器（index 0）显示期间点击下方第一句（index 1）：
+        // 跳转生效后前奏行移除、第一句前移到 index 0，不得因 0 == pendingSeekFromIndex 误跳到第二句（index 1）。
+        val (introHost, introOverlay) = createOverlay("seek_skip_intro")
+        try {
+            val line1 = prepared("第一句歌词", begin = 10_000L)
+            val line2 = prepared("第二句歌词", begin = 14_000L)
+            val line3 = prepared("第三句歌词", begin = 18_000L)
+            val withIntro = listOf(
+                prepared("•••", begin = 0L, isInterlude = true),
+                line1,
+                line2,
+                line3,
+            )
+            val withoutIntro = listOf(line1, line2, line3)
+            var seekedTo: Long? = null
+            bindOverlay(introOverlay, "seek_skip_intro", withIntro, activeIndex = 0)
+            introOverlay.setManualLockScreenMode(
+                touchExitEnabled = true,
+                preventScreenOffEnabled = false,
+                exitMode = RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP,
+                onManualExitRequested = {},
+                onSeekRequested = { seekedTo = it },
+            )
+            layout(introHost)
+
+            val firstLyricItem = introOverlay.lyricsColumn.getChildAt(1)
+            val (lx, ly) = centerInRoot(firstLyricItem, introOverlay.root)
+            val t0 = SystemClock.uptimeMillis()
+            sendTouch(introOverlay.root, MotionEvent.ACTION_DOWN, lx, ly, t0)
+            sendTouch(introOverlay.root, MotionEvent.ACTION_UP, lx, ly, t0, t0 + 30)
+            assertEquals(10_000L, seekedTo)
+            assertEquals(1, introOverlay.appliedCurrentIndexForTest)
+
+            // 50ms 后 seek 尚未落地，仍带前奏行的旧状态（activeIndex=0）应继续停留在乐观目标 index 1（第一句）
+            ShadowSystemClock.advanceBy(Duration.ofMillis(50))
+            bindOverlay(introOverlay, "seek_skip_intro", withIntro, activeIndex = 0)
+            assertEquals(1, introOverlay.appliedCurrentIndexForTest)
+
+            // 100ms 后 seek 落地（仍在 500ms 保护期内），前奏行移除、第一句变为 index 0：必须停在 index 0（第一句），而非 index 1（第二句）
+            ShadowSystemClock.advanceBy(Duration.ofMillis(50))
+            bindOverlay(introOverlay, "seek_skip_intro", withoutIntro, activeIndex = 0)
+            assertEquals(0, introOverlay.appliedCurrentIndexForTest)
+            val firstRowGroup = introOverlay.lyricsColumn.getChildAt(0) as ViewGroup
+            val firstMainText = (0 until firstRowGroup.childCount)
+                .map { firstRowGroup.getChildAt(it) }
+                .filterIsInstance<android.widget.TextView>()
+                .first()
+                .text
+                .toString()
+            assertEquals("第一句歌词", firstMainText)
+        } finally {
+            introOverlay.release()
+        }
+
+        // 2) 曲中间奏指示器（index 1）显示期间点击下方第一句（index 2），含重复副歌文案防混淆校验。
+        val (midHost, midOverlay) = createOverlay("seek_skip_interlude")
+        try {
+            val prevLine = prepared("前一句", begin = 0L)
+            val after1 = prepared("副歌重复", begin = 15_000L)
+            val after2 = prepared("副歌重复", begin = 19_000L)
+            val withInterlude = listOf(
+                prevLine,
+                prepared("•••", begin = 5_000L, isInterlude = true),
+                after1,
+                after2,
+            )
+            val withoutInterlude = listOf(prevLine, after1, after2)
+            var seekedTo: Long? = null
+            bindOverlay(midOverlay, "seek_skip_interlude", withInterlude, activeIndex = 1)
+            midOverlay.setManualLockScreenMode(
+                touchExitEnabled = true,
+                preventScreenOffEnabled = false,
+                exitMode = RootConstants.AOD_STANDBY_MANUAL_EXIT_ANY_TAP,
+                onManualExitRequested = {},
+                onSeekRequested = { seekedTo = it },
+            )
+            layout(midHost)
+
+            val firstAfterInterlude = midOverlay.lyricsColumn.getChildAt(2)
+            val (lx, ly) = centerInRoot(firstAfterInterlude, midOverlay.root)
+            val t0 = SystemClock.uptimeMillis()
+            sendTouch(midOverlay.root, MotionEvent.ACTION_DOWN, lx, ly, t0)
+            sendTouch(midOverlay.root, MotionEvent.ACTION_UP, lx, ly, t0, t0 + 30)
+            assertEquals(15_000L, seekedTo)
+            assertEquals(2, midOverlay.appliedCurrentIndexForTest)
+
+            // 仍带间奏行的陈旧回调不回弹回间奏
+            ShadowSystemClock.advanceBy(Duration.ofMillis(60))
+            bindOverlay(midOverlay, "seek_skip_interlude", withInterlude, activeIndex = 1)
+            assertEquals(2, midOverlay.appliedCurrentIndexForTest)
+
+            // 间奏行移除后，点击的第一句前移至 index 1，必须准确停在 index 1，不得错跳到 index 2（第二句）
+            ShadowSystemClock.advanceBy(Duration.ofMillis(60))
+            bindOverlay(midOverlay, "seek_skip_interlude", withoutInterlude, activeIndex = 1)
+            assertEquals(1, midOverlay.appliedCurrentIndexForTest)
+        } finally {
+            midOverlay.release()
+        }
+    }
+
+    @Test
     fun `track info press scales down, release restores, and double tap plays full scale pulse`() {
         val (host, overlay) = createOverlay("track_press_scale")
         try {

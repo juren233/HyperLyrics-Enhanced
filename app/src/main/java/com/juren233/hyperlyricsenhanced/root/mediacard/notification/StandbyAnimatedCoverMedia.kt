@@ -58,6 +58,8 @@ internal class StandbyVideoDiskCache(
     private val maxEntryBytes: Long = DEFAULT_MAX_ENTRY_BYTES,
 ) {
     private val lock = Any()
+    private val activeTempFiles = HashSet<String>()
+    private var staleTempCleaned = false
 
     fun keyFor(videoUrl: String, targetSidePx: Int): String {
         val bucket = StandbyHlsPlaylistParser.resolutionBucket(targetSidePx)
@@ -73,6 +75,10 @@ internal class StandbyVideoDiskCache(
     }
 
     fun getIfValid(key: String, nowMs: Long = System.currentTimeMillis()): File? = synchronized(lock) {
+        if (!staleTempCleaned) {
+            staleTempCleaned = true
+            cleanupStaleTempFilesLocked(nowMs)
+        }
         val file = targetFile(key)
         if (!file.isFile || file.length() <= 0L) return null
         file.setLastModified(nowMs)
@@ -81,6 +87,7 @@ internal class StandbyVideoDiskCache(
 
     fun commitTempFile(key: String, tempFile: File, nowMs: Long = System.currentTimeMillis()): File? =
         synchronized(lock) {
+            activeTempFiles.remove(tempFile.name)
             if (!tempFile.isFile) return null
             val size = tempFile.length()
             if (size <= 0L || size > maxEntryBytes) {
@@ -110,7 +117,7 @@ internal class StandbyVideoDiskCache(
                 return null
             }
             destination.setLastModified(nowMs)
-            trimLocked(protectedFile = destination)
+            trimLocked(protectedFile = destination, nowMs = nowMs)
             return destination
         }
 
@@ -118,14 +125,33 @@ internal class StandbyVideoDiskCache(
         targetFile(key).delete()
     }
 
-    fun createTempFile(key: String): File {
+    fun createTempFile(key: String): File = synchronized(lock) {
         if (!cacheDir.exists()) cacheDir.mkdirs()
-        return File(cacheDir, "$key.${System.nanoTime()}.tmp")
+        val file = File(cacheDir, "$key.${System.nanoTime()}.tmp")
+        activeTempFiles.add(file.name)
+        file
+    }
+
+    fun releaseTempFile(tempFile: File) = synchronized(lock) {
+        activeTempFiles.remove(tempFile.name)
     }
 
     private fun targetFile(key: String): File = File(cacheDir, "$key.mp4")
 
-    private fun trimLocked(protectedFile: File?) {
+    private fun cleanupStaleTempFilesLocked(nowMs: Long) {
+        val tempFiles = cacheDir.listFiles { file ->
+            file.isFile && file.name.endsWith(".tmp")
+        } ?: return
+        for (file in tempFiles) {
+            if (file.name in activeTempFiles) continue
+            if (nowMs - file.lastModified() >= STALE_TEMP_AGE_MS) {
+                file.delete()
+            }
+        }
+    }
+
+    private fun trimLocked(protectedFile: File?, nowMs: Long = System.currentTimeMillis()) {
+        cleanupStaleTempFilesLocked(nowMs)
         val files = cacheDir.listFiles { file ->
             file.isFile && file.name.endsWith(".mp4")
         } ?: return
@@ -150,6 +176,7 @@ internal class StandbyVideoDiskCache(
     companion object {
         const val DEFAULT_MAX_BYTES: Long = 90L * 1024L * 1024L
         const val DEFAULT_MAX_ENTRY_BYTES: Long = 24L * 1024L * 1024L
+        internal const val STALE_TEMP_AGE_MS: Long = 10L * 60L * 1000L
         private const val HEX_CHARS = "0123456789abcdef"
     }
 }
@@ -205,17 +232,21 @@ internal object StandbyAnimatedCoverRepository {
             onReady(null)
             return
         }
-        val cache = ensureCache(context)
-        val cacheKey = cache.keyFor(cleanUrl, targetSidePx)
-        cache.getIfValid(cacheKey)?.let { cachedFile ->
-            debugLog { "命中本地动态封面缓存: key=$cacheKey, size=${cachedFile.length()}" }
-            onReady(VideoSource.LocalFile(cachedFile, cleanUrl))
-            return
-        }
 
         executor.execute {
             if (cancelled.get()) {
                 onReady(null)
+                return@execute
+            }
+            val cache = ensureCache(context)
+            val cacheKey = cache.keyFor(cleanUrl, targetSidePx)
+            cache.getIfValid(cacheKey)?.let { cachedFile ->
+                if (cancelled.get()) {
+                    onReady(null)
+                    return@execute
+                }
+                debugLog { "命中本地动态封面缓存: key=$cacheKey, size=${cachedFile.length()}" }
+                onReady(VideoSource.LocalFile(cachedFile, cleanUrl))
                 return@execute
             }
             val result = runCatching {
@@ -293,13 +324,13 @@ internal object StandbyAnimatedCoverRepository {
         }
 
         val tempFile = cache.createTempFile(cacheKey)
+        var committed: File? = null
         try {
             val chunks = coalesceChunks(playlist)
             var totalWritten = 0L
             FileOutputStream(tempFile).use { out ->
                 for (chunk in chunks) {
                     if (cancelled.get()) {
-                        tempFile.delete()
                         return null
                     }
                     totalWritten += streamChunkToFile(
@@ -312,19 +343,20 @@ internal object StandbyAnimatedCoverRepository {
                     )
                 }
             }
-            val committed = if (cancelled.get() || totalWritten <= 0L) {
-                tempFile.delete()
-                null
-            } else {
-                cache.commitTempFile(cacheKey, tempFile)
+            if (!cancelled.get() && totalWritten > 0L) {
+                committed = cache.commitTempFile(cacheKey, tempFile)
             }
             if (committed != null) {
                 debugLog { "动态封面已落盘缓存: key=$cacheKey, bytes=$totalWritten" }
                 return VideoSource.LocalFile(committed, streamUrl)
             }
         } catch (err: Exception) {
-            tempFile.delete()
             debugLog { "拼装 fMP4 失败，回退 HLS 直链: ${err.message}" }
+        } finally {
+            cache.releaseTempFile(tempFile)
+            if (committed == null) {
+                tempFile.delete()
+            }
         }
         return VideoSource.RemoteUrl(streamUrl)
     }

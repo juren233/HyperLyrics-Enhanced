@@ -405,6 +405,126 @@ class StandbyProposalBRuntimeRenderTest {
     }
 
     @Test
+    fun `portrait no-lyric to lyric clock morph stays inside rightPanel with monotonic left ink and zero handoff jump`() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("proposal_b_portrait_clock_morph", Context.MODE_PRIVATE)
+        prefs.edit(commit = true) {
+            clear()
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_MODE, RootConstants.STANDBY_CLOCK_MODE_24H)
+            putInt(
+                RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_CLOCK_EXTRA_FLAGS,
+                RootConstants.STANDBY_CLOCK_EXTRA_MONTH_DAY or RootConstants.STANDBY_CLOCK_EXTRA_WEEKDAY,
+            )
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE, RootConstants.STANDBY_NO_LYRIC_STYLE_MINIMAL)
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS, StandbyNoLyricPolicy.ALL_WIDGET_FLAGS)
+        }
+        val styleAll = lockScreenAodTextStyle(prefs)
+        val lyricsLines = listOf(
+            preparedLine("静かな夜に"),
+            preparedLine("星が降る森の中で", "在群星坠落的森林里"),
+        )
+        val timeline = LyriconDataBridge.LyricTimelineSnapshot(
+            version = 1,
+            songVersion = 1,
+            isTextMode = false,
+            lines = emptyList(),
+            currentIndex = 0,
+        )
+        val cover = buildCoverBitmap()
+        val flowArtwork = MediaFlowArtwork.prepare(cover, blur = false)
+        val portW = 786
+        val portH = 1704
+        val overlay = createConfiguredOverlay(portW, portH, cover, flowArtwork)
+        overlay.bind(
+            title = "Gymnopédie No. 1",
+            artist = "Erik Satie",
+            packageName = "com.example.music",
+            artworkIcon = Icon.createWithBitmap(cover),
+            fallbackAlbumDrawable = null,
+            timeline = timeline,
+            preparedLines = lyricsLines,
+            activeIndex = 0,
+            style = styleAll,
+            simplifyTraditional = false,
+            removeCjkSpaces = false,
+            playing = false,
+            aodActive = true,
+            mainTypeface = null,
+            secondaryTypeface = null,
+            minimalMode = true,
+            playbackSnapshot = StandbyPlaybackSnapshot(83_000L, 225_000L, false),
+            nextSongPreviewText = "下一首：Moonlight Sonata",
+            prefsOverride = prefs,
+        )
+        val ws = View.MeasureSpec.makeMeasureSpec(portW, View.MeasureSpec.EXACTLY)
+        val hs = View.MeasureSpec.makeMeasureSpec(portH, View.MeasureSpec.EXACTLY)
+        overlay.hostContainer.layoutParams = FrameLayout.LayoutParams(portW, portH)
+        overlay.hostContainer.measure(ws, hs)
+        overlay.hostContainer.layout(0, 0, portW, portH)
+        shadowOf(Looper.getMainLooper()).idle()
+        overlay.hostContainer.measure(ws, hs)
+        overlay.hostContainer.layout(0, 0, portW, portH)
+
+        val panelRightInContent = overlay.rightPanel.left + overlay.rightPanel.width.toFloat()
+        val forwardSamples = listOf(1.0f, 0.8f, 0.6f, 0.4f, 0.2f, 0.05f, 0.0f)
+
+        fun assertClockBoundsAndContinuity(samples: List<Float>, direction: String): List<Float> {
+            val leftInks = ArrayList<Float>(samples.size)
+            for (p in samples) {
+                overlay.applyMinimalTransitionFrame(p)
+                val tel = overlay.snapshotMinimalTransitionForTest()
+                assertTrue("$direction portrait expected at p=$p", tel.isPortrait)
+                val frame = StandbyNoLyricPolicy.evaluateTransitionFrame(p, density = overlay.root.resources.displayMetrics.density)
+                val activeClock = if (frame.sharedElementOwnedByMinimal) overlay.minimalClockTimeView!! else overlay.clockTimeView
+                val layout = requireNotNull(activeClock.layout)
+                val inkRightLocal = activeClock.paddingLeft + layout.getLineRight(0)
+                val activeLeftInContent = tel.clockVisibleRightInk
+                val inkLeftLocal = activeClock.paddingLeft + layout.getLineLeft(0)
+                val scaledWidth = (inkRightLocal - inkLeftLocal) * tel.clockScale
+                val visibleRightEdge = activeLeftInContent + scaledWidth
+                assertTrue(
+                    "$direction p=$p clock right edge ($visibleRightEdge) exceeded rightPanel right ($panelRightInContent)",
+                    visibleRightEdge <= panelRightInContent + 2f,
+                )
+                leftInks += activeLeftInContent
+            }
+            val totalTravel = abs(leftInks.last() - leftInks.first())
+            val maxAllowedStep = maxOf(40f, totalTravel * 0.45f)
+            for (i in 1 until leftInks.size) {
+                val delta = abs(leftInks[i] - leftInks[i - 1])
+                assertTrue(
+                    "$direction step $i (${samples[i - 1]}->${samples[i]}) jumped by $delta px (max=$maxAllowedStep): $leftInks",
+                    delta <= maxAllowedStep,
+                )
+            }
+            val startX = leftInks.first()
+            val endX = leftInks.last()
+            if (endX >= startX) {
+                for (i in 1 until leftInks.size) {
+                    assertTrue("$direction expected monotonic non-decreasing left ink: $leftInks", leftInks[i] >= leftInks[i - 1] - 0.5f)
+                }
+            } else {
+                for (i in 1 until leftInks.size) {
+                    assertTrue("$direction expected monotonic non-increasing left ink: $leftInks", leftInks[i] <= leftInks[i - 1] + 0.5f)
+                }
+            }
+            return leftInks
+        }
+
+        val toLyricInks = assertClockBoundsAndContinuity(forwardSamples, "noLyric->lyric")
+        // p = 0.05 -> 0.0 交接瞬间必须近乎零跳变
+        assertTrue(
+            "Handoff jump at p=0.05->0.0 too large: ${abs(toLyricInks[toLyricInks.size - 1] - toLyricInks[toLyricInks.size - 2])}",
+            abs(toLyricInks[toLyricInks.size - 1] - toLyricInks[toLyricInks.size - 2]) <= 4f,
+        )
+        // 反向（lyric->noLyric）同样单调且不越界
+        val toMinimalInks = assertClockBoundsAndContinuity(forwardSamples.reversed(), "lyric->noLyric")
+        assertEquals(toLyricInks.first(), toMinimalInks.last(), 1f)
+        assertEquals(toLyricInks.last(), toMinimalInks.first(), 1f)
+        overlay.release()
+    }
+
+    @Test
     fun `verify cover and right panel stay consistent across initial portrait bidirectional rotation and fast reversal`() {
         val outDir = File("build/standby-proposal-b-runtime").apply { mkdirs() }
         val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("proposal_b_rot_consistency", Context.MODE_PRIVATE)

@@ -43,6 +43,7 @@ import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationRecovery
 import com.juren233.hyperlyricsenhanced.root.HookEntry
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.utils.DisplayDiagnosticLogger
+import com.juren233.hyperlyricsenhanced.root.timeline.LocalTimelineDriver
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.MediaCardDiagnosticLogger
 import io.github.libxposed.api.XposedInterface.Chain
@@ -551,11 +552,12 @@ internal fun NotificationMediaAodLyricHooker.updatePositionPolling() {
     if (hasTarget) {
         schedulePositionPoll()
     } else {
-    NotificationMediaAodLyricHooker.mainHandler.removeCallbacks(NotificationMediaAodLyricHooker.positionPollRunnable)
-    positionPollScheduled = false
-    DisplayDiagnosticLogger.clear("AOD_LOCK")
-    DisplayDiagnosticLogger.clear("AOD_CLASSIC")
-}
+        NotificationMediaAodLyricHooker.mainHandler.removeCallbacks(NotificationMediaAodLyricHooker.positionPollRunnable)
+        positionPollScheduled = false
+        DisplayDiagnosticLogger.clear("AOD_LOCK")
+        DisplayDiagnosticLogger.clear("AOD_CLASSIC")
+    }
+    LocalTimelineDriver.refreshScreenSuspension()
 }
 
 internal fun NotificationMediaAodLyricHooker.schedulePositionPoll(

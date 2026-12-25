@@ -699,7 +699,7 @@ class StandbyWordHighlightHdrTest {
         val (_, idiomAfter) = drawHdrFrame(idiomText, idiomWords, posMs = 2_220L)
         assertEquals(0, idiomAfter.size)
 
-        // 词末保持满光（包络不提前衰减，左侧满亮；右侧按 AodWordFill 自身 300ms 柔边收尾），退光期从左向右扫退。
+        // 词末保持满光（包络不提前衰减，左侧满亮；右侧按 AodWordFill 自身 300ms 柔边收尾），退光期从左向右柔和渐变熄灭。
         val (_, cnEnd) = drawHdrFrame(cnText, cnWords, posMs = 3_000L)
         assertTrue("Expected full HDR glow at word end", cnEnd.isNotEmpty())
         val sortedCnEnd = cnEnd.sortedBy { it.left }
@@ -712,7 +712,7 @@ class StandbyWordHighlightHdrTest {
             sortedTrail.first().alpha < sortedTrail.last().alpha)
         for (i in 1 until sortedTrail.size) {
             assertEquals(sortedTrail[i - 1].right, sortedTrail[i].left, 0.05f)
-            assertTrue("Expected monotonic non-decreasing alpha L->R during exit",
+            assertTrue("Expected monotonic non-decreasing alpha L->R during exit: $sortedTrail",
                 sortedTrail[i].alpha >= sortedTrail[i - 1].alpha)
         }
 
@@ -720,7 +720,7 @@ class StandbyWordHighlightHdrTest {
         val singleHan = "爱"
         val singleHanWords = listOf(LyricWord(begin = 0L, end = 1_500L, text = singleHan))
         val (_, singleMidTrail) = drawHdrFrame(singleHan, singleHanWords, posMs = 1_800L)
-        assertTrue("Single Han char must sweep L->R internally on exit: $singleMidTrail", singleMidTrail.size in 2..16)
+        assertTrue("Single Han char must fade L->R internally on exit: $singleMidTrail", singleMidTrail.size in 2..16)
         val sortedSingle = singleMidTrail.sortedBy { it.left }
         assertTrue("Single Han left must drop before right: $sortedSingle",
             sortedSingle.first().alpha < sortedSingle.last().alpha)
@@ -729,7 +729,7 @@ class StandbyWordHighlightHdrTest {
         val (_, cnAfterFade) = drawHdrFrame(cnText, cnWords, posMs = 3_620L)
         assertEquals(0, cnAfterFade.size)
 
-        // 英文长词词末保持满光（不被原缩放脉冲提前归零），退光期从左向右扫退。
+        // 英文长词词末保持满光（不被原缩放脉冲提前归零），退光期从左向右柔和渐变熄灭。
         val (_, enEnd) = drawHdrFrame(enText, enWords, posMs = 3_000L)
         val sortedEnEnd = enEnd.sortedBy { it.left }
         assertTrue("English leftmost sung glyph must hold full HDR (>=250) at word end: $sortedEnEnd",
@@ -843,19 +843,24 @@ class StandbyWordHighlightHdrTest {
             return rec.hdrDraws
         }
 
-        // 同 words 首次 leave=2500ms（足够完整退光），t=1900ms 仍应有较强 HDR 退光。
-        val generousMid = drawHdrAt(1_900L, leaveMs = 2_500L)
-        assertTrue("Generous leave at t=1900 should still glow, got $generousMid", generousMid.isNotEmpty())
+        // 同 words 首次 leave=2500ms（足够完整退光 1800..2400ms），t=2100ms 仍应有柔和左→右 HDR 渐变退光。
+        val generousMid = drawHdrAt(2_100L, leaveMs = 2_500L).sortedBy { it.left }
+        assertTrue("Generous leave at t=2100 should fade L->R, got $generousMid",
+            generousMid.size >= 2 && generousMid.first().alpha < generousMid.last().alpha)
 
-        // 同 words 仅将 leave 改为 1900ms（紧接切句），缓存必须刷新并在 leave-16ms 前完成退光。
+        // 同 words 仅将 leave 改为 1900ms（紧接切句，fade=1620..1884ms）：
+        // 在激活态 t=1750ms 呈清晰左暗右亮连续退光，并在切句前 leaveMs-16ms=1884ms 彻底完成退光（不拖入旧行模糊窗口）。
+        val tightMid = drawHdrAt(1_750L, leaveMs = 1_900L).sortedBy { it.left }
+        assertTrue("Tight leave active-line mid-trail must sweep L->R before leaveMs, got $tightMid",
+            tightMid.size >= 2 && tightMid.first().alpha < tightMid.last().alpha)
+
         val tightBeforeLeave = drawHdrAt(1_884L, leaveMs = 1_900L)
-        assertTrue("Tight leave must finish HDR trail before leaveMs, got $tightBeforeLeave",
+        assertTrue("Tight leave must finish HDR trail strictly before leaveMs (at 1884ms), got $tightBeforeLeave",
             tightBeforeLeave.isEmpty() || tightBeforeLeave.maxOf { it.alpha } <= 4)
 
-        // 紧接切句中途（t=1600ms）应呈左暗右亮连续退光。
-        val tightMid = drawHdrAt(1_600L, leaveMs = 1_900L).sortedBy { it.left }
-        assertTrue("Tight leave mid-trail must sweep L->R, got $tightMid",
-            tightMid.size >= 2 && tightMid.first().alpha < tightMid.last().alpha)
+        val tightAtLeave = drawHdrAt(1_900L, leaveMs = 1_900L)
+        assertTrue("Tight leave must remain glow-free at leaveMs (1900ms), got $tightAtLeave",
+            tightAtLeave.isEmpty() || tightAtLeave.maxOf { it.alpha } <= 4)
     }
 
     @Test
@@ -1738,6 +1743,118 @@ class StandbyWordHighlightHdrTest {
                 ops.hostColorMode[windowRoot],
             )
             assertFalse(overlay.hdrWindowController.isWindowHdrRequested)
+
+            overlay.release()
+        } finally {
+            ShadowChoreographer.setPaused(false)
+            LyriconDataBridge.currentLyricLine = null
+            LyriconDataBridge.currentPosition = 0L
+        }
+    }
+
+    @Test
+    fun `playing line switch keeps HDR on settling old row until completion while pause releases immediately`() {
+        try {
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            val host = FrameLayout(activity)
+            activity.setContentView(host, FrameLayout.LayoutParams(1080, 2400))
+            val overlay = NotificationMediaAodLyricHooker.createStandbyOverlay(host, activity)
+            val fakeDisplay = activity.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            shadowOf(fakeDisplay).setState(Display.STATE_ON)
+            host.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            host.layout(0, 0, 1080, 2400)
+            shadowOf(Looper.getMainLooper()).idle()
+            ShadowChoreographer.setPaused(true)
+
+            val windowRoot = overlay.root.rootView
+            val probe = FakeDisplayProbe({ fakeDisplay }, isHdr = true, ratioAvailable = true, currentRatio = 2.5f, highestRatio = 5.0f)
+            val ops = FakeWindowOps().apply { hostColorMode[windowRoot] = ActivityInfo.COLOR_MODE_DEFAULT }
+            overlay.hdrWindowController = StandbyHdrWindowController(sdkInt = 36, displayProbe = probe, windowOps = ops)
+
+            val line1 = com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine(
+                begin = 0L,
+                end = 1_000L,
+                text = "爱",
+                words = listOf(LyricWord(begin = 0L, end = 1_000L, text = "爱")),
+            )
+            val line2 = com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine(
+                begin = 1_000L,
+                end = 2_500L,
+                text = "你",
+                words = listOf(LyricWord(begin = 1_000L, end = 2_500L, text = "你")),
+            )
+            val timeline = LyriconDataBridge.LyricTimelineSnapshot(
+                version = 1,
+                songVersion = 1,
+                isTextMode = false,
+                lines = listOf(line1, line2),
+                currentIndex = 0,
+            )
+            val prepared = listOf(buildPreparedLineForHdrTest(line1), buildPreparedLineForHdrTest(line2))
+            val prefs = activity.getSharedPreferences("test_hdr_settling_row", Context.MODE_PRIVATE).apply {
+                edit(commit = true) { clear() }
+            }
+            val style = lockScreenAodTextStyle(prefs).copy(
+                standbyWordSyncEffect = true,
+                standbyWordHighlightHdr = true,
+            )
+
+            overlay.setHdrDisplayStateAllowed(true)
+            overlay.setManualLockScreenMode(
+                touchExitEnabled = true,
+                preventScreenOffEnabled = false,
+                exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+                onManualExitRequested = null,
+            )
+
+            fun bindAt(activeIndex: Int, posMs: Long, playing: Boolean) {
+                LyriconDataBridge.currentLyricLine = if (activeIndex == 0) line1 else line2
+                LyriconDataBridge.currentPosition = posMs
+                overlay.bind(
+                    title = "Song",
+                    artist = "Artist",
+                    packageName = "com.apple.android.music",
+                    artworkIcon = null,
+                    fallbackAlbumDrawable = null,
+                    timeline = timeline.copy(currentIndex = activeIndex),
+                    preparedLines = prepared,
+                    activeIndex = activeIndex,
+                    style = style,
+                    simplifyTraditional = false,
+                    removeCjkSpaces = false,
+                    playing = playing,
+                    aodActive = true,
+                    mainTypeface = null,
+                    secondaryTypeface = null,
+                    prefsOverride = prefs,
+                )
+            }
+
+            // 首句播放并绘制一次，填充 fill/motionPlan
+            bindAt(activeIndex = 0, posMs = 950L, playing = true)
+            host.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            host.layout(0, 0, 1080, 2400)
+            val canvasBmp = Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888)
+            overlay.root.draw(Canvas(canvasBmp))
+            assertEquals(listOf(true to 2.5f, false to 1f), readOverlayRowHdrState(overlay))
+
+            // 正常播放切至第二句：旧行进入 settling 且必须保留 HDR 平滑扫出
+            bindAt(activeIndex = 1, posMs = 1_010L, playing = true)
+            assertEquals(
+                "Settling old row must keep HDR enabled during normal line switch",
+                listOf(true to 2.5f, true to 2.5f),
+                readOverlayRowHdrState(overlay),
+            )
+
+            // 暂停：立即关闭所有行 HDR（零延迟）
+            bindAt(activeIndex = 1, posMs = 1_050L, playing = false)
+            assertEquals(listOf(false to 1f, false to 1f), readOverlayRowHdrState(overlay))
 
             overlay.release()
         } finally {

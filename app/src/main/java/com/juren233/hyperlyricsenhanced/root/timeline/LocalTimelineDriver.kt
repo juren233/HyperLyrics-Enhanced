@@ -23,6 +23,8 @@ import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.root.LyricsAvailability
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
 import com.juren233.hyperlyricsenhanced.root.SystemUiEnhancementGate
+import com.juren233.hyperlyricsenhanced.root.SystemUiScreenStateMonitor
+import com.juren233.hyperlyricsenhanced.root.mediacard.notification.NotificationMediaAodLyricHooker
 import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import com.juren233.hyperlyricsenhanced.root.utils.DiagnosticDecisionGate
@@ -76,6 +78,16 @@ class LocalTimelineDriver(
 
     @Volatile
     private var hintPackage: String? = null
+
+    /** 息屏且无任何活跃 AOD / Standby / 自定义 AOD 展示面时挂起位置轮询循环。 */
+    @Volatile
+    private var screenSuspended: Boolean = false
+
+    internal val isScreenSuspendedForTest: Boolean
+        get() = screenSuspended
+
+    internal val isPositionLoopActiveForTest: Boolean
+        get() = positionJob?.isActive == true
 
     private var anchorInactiveSinceMs: Long? = null
     private var sourceProgressWhileAnchorInactiveAtMs: Long = 0L
@@ -229,6 +241,7 @@ class LocalTimelineDriver(
             anchorInactiveSinceMs = null
             sourceProgressWhileAnchorInactiveAtMs = 0L
             renderedPlaying = null
+            screenSuspended = false
             // A delayed stop from the previous attempt must not clear its replacement's sink.
             if (clearActiveInstance(this)) cleanup.attempt("timeline render sink") { renderSink.onStop() }
             cleanupFailure = cleanup.failureOrNull()
@@ -246,6 +259,35 @@ class LocalTimelineDriver(
     /** 所有歌词渲染面都关闭时停止时间轴，不保留上一首内容。 */
     fun stopDriving() {
         runOnMain { clearTimeline(showTrackFallback = false) }
+    }
+
+    /** 息屏且无任何 AOD/Standby/自定义 AOD 时挂起位置轮询；恢复时立即同步最新位置并重启循环。 */
+    fun setScreenSuspended(suspended: Boolean) {
+        runOnMain {
+            if (screenSuspended == suspended) return@runOnMain
+            screenSuspended = suspended
+            refreshPositionLoopState()
+        }
+    }
+
+    private fun refreshPositionLoopState() {
+        val shouldRun = !stopped &&
+            activeInstance === this &&
+            !screenSuspended &&
+            PlaybackSmoothingPolicy.shouldDrivePositionLoop(
+                appliedTrackKey = appliedTrackKey,
+                renderedPlaying = renderedPlaying,
+            )
+        if (shouldRun) {
+            if (positionJob?.isActive != true) {
+                if (appliedTrackKey != null) {
+                    dispatchTimelinePosition()
+                }
+                startPositionLoop()
+            }
+        } else {
+            stopPositionLoop()
+        }
     }
 
     override fun onSourceSelected(sourceId: String) {
@@ -1209,13 +1251,13 @@ class LocalTimelineDriver(
     }
 
     private fun startPositionLoop() {
-        if (stopped || activeInstance !== this || positionJob?.isActive == true || appliedTrackKey == null) return
+        if (stopped || activeInstance !== this || screenSuspended || positionJob?.isActive == true || appliedTrackKey == null) return
         // 暂停/停循环期间不计入推进；显示位置从上次下发处接着走。
         displayClock.rebase(SystemClock.elapsedRealtime())
         displayCorrectingLogged = false
         positionJob = positionScope.launch {
             while (
-                isActive && !stopped && activeInstance === this@LocalTimelineDriver && PlaybackSmoothingPolicy.shouldDrivePositionLoop(
+                isActive && !stopped && !screenSuspended && activeInstance === this@LocalTimelineDriver && PlaybackSmoothingPolicy.shouldDrivePositionLoop(
                     appliedTrackKey = appliedTrackKey,
                     renderedPlaying = renderedPlaying,
                 )
@@ -1377,6 +1419,13 @@ class LocalTimelineDriver(
 
         @Volatile
         private var activeInstance: LocalTimelineDriver? = null
+
+        fun refreshScreenSuspension(
+            interactive: Boolean = SystemUiScreenStateMonitor.isInteractive(),
+            hasActiveAodSurface: Boolean = NotificationMediaAodLyricHooker.hasAnyActiveAodSurfaceForTimeline(),
+        ) {
+            activeInstance?.setScreenSuspended(!interactive && !hasActiveAodSurface)
+        }
 
         @Synchronized
         internal fun registerActiveInstance(instance: LocalTimelineDriver?) {

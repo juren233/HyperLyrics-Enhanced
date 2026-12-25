@@ -334,7 +334,11 @@ def main(argv: list[str] | None = None) -> int:
         hld1_bytes,
         format=lzma.FORMAT_XZ,
         check=lzma.CHECK_CRC64,
-        preset=9 | lzma.PRESET_EXTREME,
+        filters=[{
+            "id": lzma.FILTER_LZMA2,
+            "preset": 9 | lzma.PRESET_EXTREME,
+            "dict_size": 1024 * 1024,
+        }],
     )
 
     args.output.parent.mkdir(parents=True, exist_ok=True)

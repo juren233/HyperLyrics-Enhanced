@@ -627,6 +627,54 @@ class MarqueeSyncGroupTest {
             IslandMetadataMarqueeSync.clearAll()
         }
     }
+
+    @Test
+    fun `advance fast path ignores unregistered and non-overflowing members without mutating clock`() {
+        val group = MarqueeSyncGroup()
+        group.configure(baseSpeedPxPerMs = 0.1f, initialDelayMs = 0, loopDelayMs = 0, repeatCount = -1, stopAtEnd = false)
+        group.restart()
+
+        val overflowing = object : MarqueeSyncMember {
+            override fun currentTravelPx(isFinalStopPass: Boolean): Float = 100f
+            override val isSyncOverflowing: Boolean = true
+            override val syncBaseSpeedPxPerMs: Float = 0.1f
+            override val syncInitialDelayMs: Int = 0
+            override val syncLoopDelayMs: Int = 0
+            override val syncRepeatCount: Int = -1
+            override val syncStopAtEnd: Boolean = false
+        }
+        val nonOverflowing = object : MarqueeSyncMember {
+            override fun currentTravelPx(isFinalStopPass: Boolean): Float = 0f
+            override val isSyncOverflowing: Boolean = false
+            override val syncBaseSpeedPxPerMs: Float = 0.1f
+            override val syncInitialDelayMs: Int = 0
+            override val syncLoopDelayMs: Int = 0
+            override val syncRepeatCount: Int = -1
+            override val syncStopAtEnd: Boolean = false
+        }
+        val unregistered = object : MarqueeSyncMember {
+            override fun currentTravelPx(isFinalStopPass: Boolean): Float = 100f
+            override val isSyncOverflowing: Boolean = true
+            override val syncBaseSpeedPxPerMs: Float = 0.1f
+            override val syncInitialDelayMs: Int = 0
+            override val syncLoopDelayMs: Int = 0
+            override val syncRepeatCount: Int = -1
+            override val syncStopAtEnd: Boolean = false
+        }
+
+        group.register(overflowing)
+        group.register(nonOverflowing)
+
+        val s1 = group.advance(nonOverflowing, deltaNanos = 50_000_000L, frameTimeNanos = 1_000L)
+        assertEquals(0f, s1.progress, 0f)
+        val s2 = group.advance(unregistered, deltaNanos = 50_000_000L, frameTimeNanos = 1_000L)
+        assertEquals(0f, s2.progress, 0f)
+        val s3 = group.advance(overflowing, deltaNanos = 50_000_000L, frameTimeNanos = 1_000L)
+        assertEquals(0.05f, s3.progress, 1e-5f)
+        // 同帧重复调用直接去重，不二次推进
+        val s4 = group.advance(overflowing, deltaNanos = 50_000_000L, frameTimeNanos = 1_000L)
+        assertEquals(0.05f, s4.progress, 1e-5f)
+    }
 }
 
 private fun LyricLineView.scrollRendererSyncGroupForTest(): MarqueeSyncGroup? {

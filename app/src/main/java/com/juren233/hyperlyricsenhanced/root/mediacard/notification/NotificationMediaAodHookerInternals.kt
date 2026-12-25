@@ -555,14 +555,24 @@ internal class NativeApi private constructor(
     fun playbackSnapshot(
         controller: Any,
         fallbackDurationMs: Long = -1L,
+        prefetchedPlaybackState: PlaybackState? = null,
+        prefetchedMetadataDurationMs: Long? = null,
+        usePrefetched: Boolean = false,
     ): StandbyPlaybackSnapshot {
-        val mediaController = runCatching {
-            mediaControllerField.get(controller) as? MediaController
-        }.getOrNull()
-        val playbackState = mediaController?.playbackState
-        val metadataDuration = runCatching {
-            mediaController?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: -1L
-        }.getOrDefault(-1L)
+        val playbackState: PlaybackState?
+        val metadataDuration: Long
+        if (usePrefetched) {
+            playbackState = prefetchedPlaybackState
+            metadataDuration = prefetchedMetadataDurationMs ?: -1L
+        } else {
+            val mediaController = runCatching {
+                mediaControllerField.get(controller) as? MediaController
+            }.getOrNull()
+            playbackState = mediaController?.playbackState
+            metadataDuration = runCatching {
+                mediaController?.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: -1L
+            }.getOrDefault(-1L)
+        }
         val durationMs = when {
             metadataDuration > 0L -> metadataDuration
             fallbackDurationMs > 0L -> fallbackDurationMs

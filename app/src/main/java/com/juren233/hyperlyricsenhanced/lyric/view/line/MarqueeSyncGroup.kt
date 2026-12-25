@@ -71,6 +71,8 @@ internal class MarqueeSyncGroup {
 
     private val members = WeakHashMap<MarqueeSyncMember, Long>()
     private var nextRegistrationSeq = 0L
+    private val activeOverflowingBuffer = ArrayList<MarqueeSyncMember>(4)
+    private val activeSeqBuffer = ArrayList<Long>(4)
 
     var baseSpeedPxPerMs: Float = 0f
         private set
@@ -178,8 +180,10 @@ internal class MarqueeSyncGroup {
         frameTimeNanos: Long,
     ): Snapshot {
         val passIsFinalStop = computeIsFinalStopPass()
-        val activeOverflowing = activeOverflowingMembers(passIsFinalStop)
-        if (activeOverflowing.isEmpty() || activeOverflowing.none { it === member }) {
+        if (!members.containsKey(member) ||
+            !member.isSyncOverflowing ||
+            member.currentTravelPx(passIsFinalStop) <= 0f
+        ) {
             return currentSnapshot(passIsFinalStop)
         }
 
@@ -188,18 +192,42 @@ internal class MarqueeSyncGroup {
                 return currentSnapshot(lastSnapshotIsFinalStopPass)
             }
             lastDedupFrameNanos = frameTimeNanos
-        } else {
-            val lead = activeOverflowing.first()
-            if (lead !== member) {
-                return currentSnapshot(lastSnapshotIsFinalStopPass)
+        }
+
+        var maxTravelPx = 0f
+        val isLead: Boolean
+        activeOverflowingBuffer.clear()
+        activeSeqBuffer.clear()
+        try {
+            for ((candidate, seq) in members.entries) {
+                if (!candidate.isSyncOverflowing) continue
+                val travel = candidate.currentTravelPx(passIsFinalStop)
+                if (travel <= 0f) continue
+                if (travel > maxTravelPx) maxTravelPx = travel
+                var insertAt = activeOverflowingBuffer.size
+                while (insertAt > 0 && activeSeqBuffer[insertAt - 1] > seq) {
+                    insertAt--
+                }
+                activeOverflowingBuffer.add(insertAt, candidate)
+                activeSeqBuffer.add(insertAt, seq)
             }
+            if (activeOverflowingBuffer.isEmpty()) {
+                return currentSnapshot(passIsFinalStop)
+            }
+            isLead = activeOverflowingBuffer[0] === member
+        } finally {
+            activeOverflowingBuffer.clear()
+            activeSeqBuffer.clear()
+        }
+
+        if (frameTimeNanos == 0L && !isLead) {
+            return currentSnapshot(lastSnapshotIsFinalStopPass)
         }
 
         clearFrameFlags()
         lastSnapshotIsFinalStopPass = passIsFinalStop
 
         val clampedDeltaNanos = deltaNanos.coerceIn(0L, MAX_DELTA_NANOS)
-        val maxTravelPx = activeOverflowing.maxOf { it.currentTravelPx(passIsFinalStop) }
         lastMaxTravelPx = maxTravelPx
         if (maxTravelPx <= 0f) {
             return currentSnapshot(passIsFinalStop)
@@ -268,16 +296,6 @@ internal class MarqueeSyncGroup {
 
     private fun computeIsFinalStopPass(): Boolean =
         stopAtEnd && repeatCount > 0 && (currentRepeat + 1) >= repeatCount
-
-    private fun activeOverflowingMembers(passIsFinalStop: Boolean): List<MarqueeSyncMember> =
-        members.entries
-            .asSequence()
-            .filter { (member, _) ->
-                member.isSyncOverflowing && member.currentTravelPx(passIsFinalStop) > 0f
-            }
-            .sortedBy { it.value }
-            .map { it.key }
-            .toList()
 
     private fun clearFrameFlags() {
         lastDidAdvanceScrolling = false
