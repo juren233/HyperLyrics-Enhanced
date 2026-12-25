@@ -163,7 +163,7 @@ class StandbyPortraitBlurShiftVisualTest {
             offsetX = panelW + gap,
             panelW = panelW,
             panelH = panelH,
-            title = "AFTER (0.82 / 0.87 / ${"%.3f".format(afterPanelFrac)})",
+            title = "AFTER (0.80 / 0.85 / ${"%.3f".format(afterPanelFrac)})",
             blurStartFrac = StandbyAodPolicy.PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION,
             alphaStartFrac = StandbyAodPolicy.PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION,
             panelTopFrac = afterPanelFrac,

@@ -856,7 +856,7 @@
     <string name="sample_aod_next_3_translation">Let us walk into the dream ahead</string>
     <string name="title_aod_word_sync_effect">Word-by-Word</string>
     <string name="title_aod_standby_word_highlight_hdr">Enable highlight HDR on lock screen Standby</string>
-    <string name="summary_aod_standby_word_highlight_hdr">Only works on devices that support local HDR</string>
+    <string name="summary_aod_standby_word_highlight_hdr">Only takes effect on devices with hardware local HDR display support</string>
     <string name="title_aod_interlude_dots">Dynamic Dots</string>
     <string name="title_aod_lyric_scroll">Lyric Scroll</string>
     <string name="title_lock_screen_aod_style">Display Style</string>
@@ -879,11 +879,10 @@
     <string name="option_aod_standby_orientation_portrait">Portrait</string>
     <string name="option_aod_standby_orientation_landscape">Landscape</string>
     <string name="title_aod_standby_animated_cover">Animated Cover</string>
-    <string name="summary_aod_standby_animated_cover">Currently supports Apple Music only</string>
+    <string name="summary_aod_standby_animated_cover">Supports Apple Music animated covers only; choose Always to also fill with static covers</string>
     <string name="option_aod_standby_animated_cover_off">Off</string>
     <string name="option_aod_standby_animated_cover_on">On</string>
     <string name="option_aod_standby_animated_cover_always">Always</string>
-    <string name="summary_aod_standby_animated_cover_always">Apply this style to static covers too</string>
     <string name="title_aod_standby_lock_screen_cover_tap">Tap Lock Screen Cover to Enter Standby</string>
     <string name="summary_aod_standby_lyric_scroll">Scroll smoothly to the current lyric line</string>
     <string name="title_aod_standby_burn_in_protection">Reduce burn-in risk</string>

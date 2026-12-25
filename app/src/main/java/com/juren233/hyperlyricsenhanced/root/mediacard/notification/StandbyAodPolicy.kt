@@ -3,9 +3,6 @@ package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy
-import com.juren233.hyperlyricsenhanced.lyric.view.line.INTERLUDE_EXIT_DURATION_MS
-import com.juren233.hyperlyricsenhanced.lyric.view.line.InterludeDotsFrame
-import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsFrame
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
@@ -171,24 +168,26 @@ internal object StandbyAodPolicy {
     /** 手机逆时针横放（听筒在左、充电口在右）时，在竖屏画布中施加顺时针 90° 旋转。 */
     const val PORTRAIT_TO_LANDSCAPE_ROTATION_DEGREES = 90f
 
-    /** 竖屏全出血动态封面画幅高宽比（3:4 铺满，高 = 4W/3）、1:1 静态封面底部柔和出血倍数、底部渐进模糊/溶解区间与短屏最小文字区高度。 */
+    /** 竖屏全出血动态封面画幅高宽比（3:4 铺满，高 = 4W/3）、动态/静态封面底部柔和出血倍数、底部渐进模糊/溶解区间与短屏最小文字区高度。 */
     const val PORTRAIT_FULL_BLEED_ASPECT_HEIGHT_OVER_WIDTH = 4f / 3f
+    const val PORTRAIT_DYNAMIC_BLEED_HEIGHT_MULTIPLIER = 1.15f
     const val PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER = 1.36f
     const val PORTRAIT_EDGE_PADDING_DP = 28f
     const val PORTRAIT_MIN_LYRICS_PANEL_HEIGHT_DP = 150f
-    const val PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION = 0.82f
-    const val PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION = 0.87f
-    const val PORTRAIT_BOTTOM_BLUR_MAX_SIGMA_FRACTION = 0.056f
+    const val PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION = 0.80f
+    const val PORTRAIT_BOTTOM_ALPHA_START_CORE_FRACTION = 0.85f
+    const val PORTRAIT_BOTTOM_BLUR_MAX_SIGMA_FRACTION = 0.064f
     const val PORTRAIT_STATIC_BOTTOM_BLUR_START_CORE_FRACTION = 0.78f
     const val PORTRAIT_STATIC_BOTTOM_ALPHA_START_CORE_FRACTION = 0.85f
     const val PORTRAIT_STATIC_BOTTOM_BLUR_MAX_SIGMA_FRACTION = 0.068f
     /** 竖屏静态封面等沿用的内容区顶边在纵向渐进模糊区内的推进比例。 */
     const val PORTRAIT_DYNAMIC_PANEL_TOP_BLUR_PROGRESS = 0.35f
-    /** 竖屏全出血动态封面内容区顶边推进比例：`(0.91 - 0.82) / (1 - 0.82) = 0.50`，避开人物主体（如倒挂头发 ~78%）。 */
-    const val PORTRAIT_DYNAMIC_FULL_BLEED_PANEL_TOP_BLUR_PROGRESS = 0.50f
+    /** 竖屏全出血动态封面内容区顶边推进比例：`(0.912 - 0.80) / (1.15 - 0.80) = 0.32`，保持歌词顶部位置并增厚底部云雾交叉过渡带。 */
+    const val PORTRAIT_DYNAMIC_FULL_BLEED_PANEL_TOP_BLUR_PROGRESS = 0.32f
     const val PORTRAIT_DYNAMIC_PANEL_TOP_COVER_FRACTION =
         PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION +
-            (1f - PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION) * PORTRAIT_DYNAMIC_FULL_BLEED_PANEL_TOP_BLUR_PROGRESS
+            (PORTRAIT_DYNAMIC_BLEED_HEIGHT_MULTIPLIER - PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION) *
+            PORTRAIT_DYNAMIC_FULL_BLEED_PANEL_TOP_BLUR_PROGRESS
 
     /** 无 displayCutout 与状态栏高度可用时（如设置页预览），横屏左侧摄像头区域的默认参考宽度（dp）。 */
     const val DEFAULT_CAMERA_ZONE_DP = 42f
@@ -896,11 +895,7 @@ internal object StandbyAodPolicy {
     const val INSERT_START_ALPHA = 0f
     const val INSERT_START_SCALE = 0.25f
 
-    /** Standby 专属间奏尾段平滑收束与提前移除时的幽灵退场参数。 */
-    const val INTERLUDE_FINAL_DOT_COMPLETION_MS = 750L
-    const val INTERLUDE_SMOOTH_GROW_MS = 580L
-    const val INTERLUDE_SMOOTH_COLLAPSE_MS = 420L
-    const val INTERLUDE_SMOOTH_PEAK_SCALE = 1.35f
+    /** Standby 提前移除间奏时的幽灵退场参数。 */
     const val INTERLUDE_EXIT_GHOST_MS = 300L
     const val INTERLUDE_EXIT_GHOST_END_SCALE = 0.12f
     const val INTERLUDE_EXIT_GHOST_DRIFT_DP = -12f
@@ -1479,7 +1474,11 @@ internal object StandbyAodPolicy {
             .coerceAtMost((safeH - fullBottomPadding) * 0.45f)
             .coerceAtLeast(1f)
         val maxAllowedPanelTop = (safeH - fullBottomPadding - minReadablePanelH).coerceAtLeast(1f)
-        val bleedMultiplier = if (isDynamicSource) 1f else PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER
+        val bleedMultiplier = if (isDynamicSource) {
+            PORTRAIT_DYNAMIC_BLEED_HEIGHT_MULTIPLIER
+        } else {
+            PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER
+        }
         val blurStartCoreFrac = if (isDynamicSource) {
             PORTRAIT_BOTTOM_BLUR_START_CORE_FRACTION
         } else {
@@ -1512,12 +1511,8 @@ internal object StandbyAodPolicy {
         }
         val fullCoverWidth = (safeW * shrinkScale).coerceAtLeast(1f)
         val fullCoverLeft = ((safeW - fullCoverWidth) * 0.5f).coerceAtLeast(0f)
-        val fullCoverHeight = if (isDynamicSource) {
-            fullCoverCoreHeight
-        } else {
-            min(fullCoverCoreHeight * PORTRAIT_STATIC_BLEED_HEIGHT_MULTIPLIER, safeH)
-                .coerceAtLeast(fullCoverCoreHeight)
-        }
+        val fullCoverHeight = min(fullCoverCoreHeight * bleedMultiplier, safeH)
+            .coerceAtLeast(fullCoverCoreHeight)
         val fullPanelLeft = portraitSidePadding.coerceAtMost(safeW - 1f)
         val fullPanelRight = (safeW - portraitSidePadding).coerceAtLeast(fullPanelLeft + 1f)
         val fullBlurStartY = fullCoverCoreHeight * blurStartCoreFrac
@@ -1944,47 +1939,6 @@ internal object StandbyAodPolicy {
             return gapMid - itemHeight / 2f
         }
         return startColumnY + itemTop
-    }
-
-    /**
-     * Standby 专属前奏/间奏三点帧：
-     * 活跃呼吸与第 3 点补亮完全沿用 [resolveInterludeDotsFrame]，仅把尾段收束由
-     * 250ms `easeInCubic`（最低停在 0.5x）替换为最后 420ms 五次平滑步进收束至 0x/0 alpha，
-     * 消除自然结束前的突兀消失感；不影响超级岛与锁屏卡片 AOD。
-     */
-    fun resolveSmoothInterludeDotsFrame(
-        positionMs: Long,
-        beginMs: Long,
-        endMs: Long,
-    ): InterludeDotsFrame {
-        val durationMs = maxOf(1L, endMs - beginMs)
-        val elapsedMs = (positionMs - beginMs).coerceIn(0L, durationMs)
-        val exitStartMs = maxOf(1L, durationMs - INTERLUDE_EXIT_DURATION_MS)
-        if (elapsedMs < exitStartMs) {
-            return resolveInterludeDotsFrame(positionMs, beginMs, endMs)
-        }
-        val exitElapsed = (elapsedMs - exitStartMs).coerceIn(0L, INTERLUDE_EXIT_DURATION_MS)
-        if (exitElapsed < INTERLUDE_FINAL_DOT_COMPLETION_MS) {
-            return resolveInterludeDotsFrame(positionMs, beginMs, endMs)
-        }
-        val startFrame = resolveInterludeDotsFrame(beginMs + exitStartMs - 1L, beginMs, endMs)
-        val growEnd = INTERLUDE_FINAL_DOT_COMPLETION_MS + INTERLUDE_SMOOTH_GROW_MS
-        if (exitElapsed < growEnd) {
-            val p = smootherStep(
-                (exitElapsed - INTERLUDE_FINAL_DOT_COMPLETION_MS).toFloat() / INTERLUDE_SMOOTH_GROW_MS,
-            )
-            return InterludeDotsFrame(
-                dotAlphas = List(3) { 255 },
-                groupScale = lerp(startFrame.groupScale, INTERLUDE_SMOOTH_PEAK_SCALE, p),
-                groupAlpha = 255,
-            )
-        }
-        val p = smootherStep((exitElapsed - growEnd).toFloat() / INTERLUDE_SMOOTH_COLLAPSE_MS)
-        return InterludeDotsFrame(
-            dotAlphas = List(3) { 255 },
-            groupScale = lerp(INTERLUDE_SMOOTH_PEAK_SCALE, 0f, p),
-            groupAlpha = lerp(255f, 0f, p).roundToInt().coerceIn(0, 255),
-        )
     }
 
     /** 矩形线性插值。 */

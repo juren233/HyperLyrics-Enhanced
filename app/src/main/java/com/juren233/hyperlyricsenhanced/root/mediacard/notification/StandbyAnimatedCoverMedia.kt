@@ -1294,6 +1294,7 @@ internal class StandbyAnimatedCoverPlayer(
 
     private var portraitFitMode: Boolean = false
     internal var onFirstFrameReady: ((StandbyAnimatedArtwork) -> Unit)? = null
+    internal val isPortraitFitModeForTest: Boolean get() = portraitFitMode
     internal val hasDisplayedVideoFrameForTest: Boolean get() = firstFrameShown && textureView.visibility == View.VISIBLE
 
     internal fun hasDisplayedVideoFrame(): Boolean = firstFrameShown && textureView.visibility == View.VISIBLE

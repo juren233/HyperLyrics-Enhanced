@@ -71,6 +71,7 @@ internal object IslandLyricTextInjector {
         if (config.usesSpaceGateView) {
             configureSpaceGateViews(rootView)
         }
+        IslandMetadataMarqueeSync.syncCrossSlotMetadataMarquee(rootView, config, restart = false)
 
         changed = IslandNativeSlotPlacement.apply(
             rootView,
@@ -285,6 +286,7 @@ internal object IslandLyricTextInjector {
         if (config.usesSpaceGateView) {
             configureSpaceGateViews(rootView)
         }
+        IslandMetadataMarqueeSync.syncCrossSlotMetadataMarquee(rootView, config, restart = changed)
         if (BuildConfig.DEBUG && changed) {
             runCatching { IslandOverlapDiagnostics.onContentApplied(rootView, "content_applied") }
                 .onFailure { HookLogger.w(TAG, "超级岛重叠内容取证失败: ${it.javaClass.simpleName}") }
@@ -323,6 +325,9 @@ internal object IslandLyricTextInjector {
                 config,
                 playbackActive,
             )
+        }
+        if (playbackActive) {
+            IslandMetadataMarqueeSync.syncCrossSlotMetadataMarquee(rootView, config, restart = true)
         }
         if (BuildConfig.DEBUG && resumed > 0) {
             HookLogger.d(

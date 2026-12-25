@@ -22,6 +22,7 @@ import com.juren233.hyperlyricsenhanced.root.island.IslandHostRetirementPolicy
 import com.juren233.hyperlyricsenhanced.root.island.IslandPureMusicGate
 import com.juren233.hyperlyricsenhanced.root.island.IslandLyricTextInjector
 import com.juren233.hyperlyricsenhanced.root.island.IslandMediaReinstater
+import com.juren233.hyperlyricsenhanced.root.island.IslandMetadataMarqueeSync
 import com.juren233.hyperlyricsenhanced.root.island.IslandMusicWaveColorHooker
 import com.juren233.hyperlyricsenhanced.root.island.IslandNativeSlotPlacement
 import com.juren233.hyperlyricsenhanced.root.island.IslandProbeUtils
@@ -685,6 +686,7 @@ object BaseIslandRenderer : IslandRenderer {
         IslandLyricTextInjector.removeOwnedWrappersForReload()
         IslandNativeSlotPlacement.releaseForReload()
         IslandGaplessSeam.clearCache()
+        IslandMetadataMarqueeSync.clearAll()
         IslandViewRegistry.releaseForReload()
         nextSongPreviewActive.clear()
         IslandSlotContentAssembler.clearAllNextSongPreviewContent()
@@ -769,6 +771,11 @@ object BaseIslandRenderer : IslandRenderer {
         val leftChanged = updateSlot(cv, IslandProbeUtils.LEFT_TEST_VIEW_TAG, config.leftMode, prefs, config, mediaInfo)
         val rightChanged = updateSlot(cv, IslandProbeUtils.RIGHT_TEST_VIEW_TAG, config.rightMode, prefs, config, mediaInfo)
         val previewChanged = updateEndOfSongPreview(cv, packageName, prefs, config, LyriconDataBridge.currentPosition)
+        IslandMetadataMarqueeSync.syncCrossSlotMetadataMarquee(
+            cv,
+            config,
+            restart = leftChanged || rightChanged || previewChanged,
+        )
         return leftChanged || rightChanged || previewChanged || iconVisibilityChanged
     }
 
@@ -799,6 +806,7 @@ object BaseIslandRenderer : IslandRenderer {
     ): Boolean {
         val packageName = LyriconDataBridge.currentLyricPackageName.orEmpty()
         if (updateEndOfSongPreview(cv, packageName, prefs, config, LyriconDataBridge.currentPosition)) {
+            IslandMetadataMarqueeSync.syncCrossSlotMetadataMarquee(cv, config, restart = true)
             return true
         }
         val iconVisibilityChanged = syncIconVisibility(cv, config)
@@ -807,16 +815,19 @@ object BaseIslandRenderer : IslandRenderer {
             val mediaInfo = MediaMetadataHelper.getMediaInfo(cv.context, packageName, HookLogger)
             val leftChanged = updateSlot(cv, IslandProbeUtils.LEFT_TEST_VIEW_TAG, config.leftMode, prefs, config, mediaInfo)
             val rightChanged = updateSlot(cv, IslandProbeUtils.RIGHT_TEST_VIEW_TAG, config.rightMode, prefs, config, mediaInfo)
+            IslandMetadataMarqueeSync.syncCrossSlotMetadataMarquee(cv, config, restart = leftChanged || rightChanged)
             return leftChanged || rightChanged || iconVisibilityChanged
         }
         if (config.adjacentBackgroundTranslation && config.supportsAdjacentBackgroundTranslation) {
             val mediaInfo = MediaMetadataHelper.getMediaInfo(cv.context, packageName, HookLogger)
             val leftChanged = updateSlot(cv, IslandProbeUtils.LEFT_TEST_VIEW_TAG, config.leftMode, prefs, config, mediaInfo)
             val rightChanged = updateSlot(cv, IslandProbeUtils.RIGHT_TEST_VIEW_TAG, config.rightMode, prefs, config, mediaInfo)
+            IslandMetadataMarqueeSync.syncCrossSlotMetadataMarquee(cv, config, restart = leftChanged || rightChanged)
             return leftChanged || rightChanged
         }
         val leftChanged = updateLyricSlot(cv, IslandProbeUtils.LEFT_TEST_VIEW_TAG, config.leftMode, prefs, config)
         val rightChanged = updateLyricSlot(cv, IslandProbeUtils.RIGHT_TEST_VIEW_TAG, config.rightMode, prefs, config)
+        IslandMetadataMarqueeSync.syncCrossSlotMetadataMarquee(cv, config, restart = leftChanged || rightChanged)
         return leftChanged || rightChanged
     }
 

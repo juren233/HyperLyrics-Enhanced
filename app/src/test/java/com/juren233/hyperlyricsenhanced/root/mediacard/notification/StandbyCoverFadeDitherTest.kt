@@ -1151,9 +1151,10 @@ class StandbyCoverFadeDitherTest {
         val amp = StandbyCoverFadeEffect.ALPHA_DITHER_AMPLITUDE
         assertEquals(1f / 255f, amp, 1e-6f)
         assertEquals(amp to 0f, StandbyCoverFadeEffect.resolveDitherAmplitudes(verticalFade = true, heightPx = 1600f, coreBottomPx = 1600f, isStaticCover = false))
+        assertEquals(amp to 0f, StandbyCoverFadeEffect.resolveDitherAmplitudes(verticalFade = true, heightPx = 1840f, coreBottomPx = 1600f, isStaticCover = false))
         assertEquals(amp to 0f, StandbyCoverFadeEffect.resolveDitherAmplitudes(verticalFade = false, heightPx = 1200f, coreBottomPx = 1200f, isStaticCover = false))
         assertEquals(0f to amp, StandbyCoverFadeEffect.resolveDitherAmplitudes(verticalFade = true, heightPx = 1488f, coreBottomPx = 1200f, isStaticCover = true))
-        assertEquals(0f to amp, StandbyCoverFadeEffect.resolveDitherAmplitudes(verticalFade = true, heightPx = 1488f, coreBottomPx = 1200f, isStaticCover = false))
+        assertEquals(amp to 0f, StandbyCoverFadeEffect.resolveDitherAmplitudes(verticalFade = true, heightPx = 1488f, coreBottomPx = 1200f, isStaticCover = false))
         assertEquals(0f to amp, StandbyCoverFadeEffect.resolveDitherAmplitudes(verticalFade = false, heightPx = 1200f, coreBottomPx = 1200f, isStaticCover = true))
         assertEquals(
             null,

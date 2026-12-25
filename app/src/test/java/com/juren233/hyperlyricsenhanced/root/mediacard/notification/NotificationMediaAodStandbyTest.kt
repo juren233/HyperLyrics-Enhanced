@@ -52,7 +52,9 @@ import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.Song
 import com.juren233.hyperlyricsenhanced.lyric.model.lyricMetadataOf
 import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
+import com.juren233.hyperlyricsenhanced.lyric.view.line.InterludeDotsAnchor
 import com.juren233.hyperlyricsenhanced.lyric.view.line.interludeDotsWidth
+import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsAnchorX
 import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsStartX
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderNextTrackFrame
@@ -4201,7 +4203,6 @@ class NotificationMediaAodStandbyTest {
             text = "•••"
             textSize = 26f
             interludePlaceholderMode = true
-            smoothInterludeCollapse = true
         }
         rootContainer.addView(dotView, FrameLayout.LayoutParams(400, 120))
         rootContainer.measure(
@@ -4278,7 +4279,7 @@ class NotificationMediaAodStandbyTest {
                 centerIfPossible = false,
                 alignRight = false,
             )
-            val expectedPivotX = expectedStartX + dotsW / 2f
+            val expectedPivotX = resolveInterludeDotsAnchorX(expectedStartX, dotsW, InterludeDotsAnchor.START)
 
             // 移除前奏触发幽灵
             LyriconDataBridge.updatePosition(11_000L)
@@ -10249,6 +10250,420 @@ class NotificationMediaAodStandbyTest {
             appIconBmp.recycle()
             sameAsAppIcon.recycle()
             realLowRes.recycle()
+        }
+    }
+
+    @Test
+    fun `standby track switch rejects stale card refs and reloads when MEDIA_METADATA arrives for same token`() {
+        // 1) selectBestStandbyCoverCandidate: 标题校验过的 MEDIA_METADATA（minSide >= 256）优先于滞后高分旧卡片图；
+        //    过小（< 256）的 MEDIA_METADATA 仍回退到分辨率比较。
+        val trustedMedia = Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+        val staleHighFallback = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val staleHighIcon = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+        val pickedTrusted = selectBestStandbyCoverCandidate(
+            listOf(
+                StandbyCoverCandidate(StandbyCoverCandidateSource.FALLBACK_SNAPSHOT, staleHighFallback),
+                StandbyCoverCandidate(StandbyCoverCandidateSource.ARTWORK_ICON, staleHighIcon),
+                StandbyCoverCandidate(StandbyCoverCandidateSource.MEDIA_METADATA, trustedMedia),
+            ),
+        )
+        assertEquals(StandbyCoverCandidateSource.MEDIA_METADATA, pickedTrusted?.source)
+
+        val tinyMedia = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+        val pickedFallback = selectBestStandbyCoverCandidate(
+            listOf(
+                StandbyCoverCandidate(StandbyCoverCandidateSource.FALLBACK_SNAPSHOT, staleHighFallback),
+                StandbyCoverCandidate(StandbyCoverCandidateSource.MEDIA_METADATA, tinyMedia),
+            ),
+        )
+        assertEquals(StandbyCoverCandidateSource.FALLBACK_SNAPSHOT, pickedFallback?.source)
+
+        // 2) StandbyArtworkCache: MEDIA_METADATA 可覆盖同 token 下高分旧兜底缓存，且新指纹 MEDIA_METADATA 可覆盖旧指纹。
+        StandbyArtworkCache.clear()
+        val flow = MediaFlowArtwork.prepare(trustedMedia, blur = false)!!
+        assertTrue(
+            StandbyArtworkCache.put(
+                token = "same-token",
+                cover = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) },
+                flow = flow,
+                source = StandbyCoverCandidateSource.FALLBACK_SNAPSHOT,
+                mediaArtFingerprint = null,
+            ),
+        )
+        val fp1 = StandbyMediaArtFingerprint.of(trustedMedia)
+        assertTrue(
+            "MEDIA_METADATA must override FALLBACK_SNAPSHOT for same token even if smaller",
+            StandbyArtworkCache.put(
+                token = "same-token",
+                cover = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) },
+                flow = flow,
+                source = StandbyCoverCandidateSource.MEDIA_METADATA,
+                mediaArtFingerprint = fp1,
+            ),
+        )
+        val hit1 = StandbyArtworkCache.obtain("same-token")!!
+        assertEquals(StandbyCoverCandidateSource.MEDIA_METADATA, hit1.source)
+        assertEquals(400, hit1.cover.width)
+        hit1.cover.recycle()
+
+        val updatedMedia = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+        val fp2 = StandbyMediaArtFingerprint.of(updatedMedia)
+        assertTrue(
+            "Updated MEDIA_METADATA fingerprint must override prior MEDIA_METADATA entry",
+            StandbyArtworkCache.put(
+                token = "same-token",
+                cover = Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) },
+                flow = flow,
+                source = StandbyCoverCandidateSource.MEDIA_METADATA,
+                mediaArtFingerprint = fp2,
+            ),
+        )
+        val hit2 = StandbyArtworkCache.obtain("same-token")!!
+        assertEquals(fp2, hit2.mediaArtFingerprint)
+        hit2.cover.recycle()
+        StandbyArtworkCache.clear()
+
+        // 3) 端到端切歌：旧卡片引用滞后被拦截，新歌 MEDIA_METADATA 同 token 到达后无条件重新加载并交叉淡入；
+        //    即便同 token 先加载了 >=512px 非 MEDIA_METADATA 兜底图，新 MEDIA_METADATA 到达后仍必须覆盖。
+        MediaMetadataHelper.clearArtworkResolution()
+        MediaMetadataHelper.clearMediaInfoCache()
+        val pkg = "com.example.standby.switch"
+        val session = MediaSession(activity, "StandbyStaleCardRefTest").apply { isActive = true }
+        shadowOf(session.controller).setPackageName(pkg)
+        val sessionManager = activity.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+        shadowOf(sessionManager).addController(session.controller)
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            val bmpA = Bitmap.createBitmap(600, 600, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+            val bmpB = Bitmap.createBitmap(420, 420, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.GREEN) }
+            val bmpCHighFallback = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.YELLOW) }
+            val bmpCMedia = Bitmap.createBitmap(480, 480, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.CYAN) }
+            val iconA = Icon.createWithBitmap(bmpA)
+            val fallbackA = android.graphics.drawable.BitmapDrawable(activity.resources, bmpA)
+            val fallbackCHigh = android.graphics.drawable.BitmapDrawable(activity.resources, bmpCHighFallback)
+
+            fun bindSong(
+                title: String,
+                artist: String,
+                icon: Icon?,
+                fallback: android.graphics.drawable.Drawable?,
+                ver: Int,
+            ) {
+                val timeline = LyriconDataBridge.LyricTimelineSnapshot(
+                    lines = listOf(RichLyricLine(begin = 0L, end = 5_000L, text = "Line $title")),
+                    currentIndex = 0,
+                    isTextMode = false,
+                    version = ver,
+                )
+                val (prepared, idx) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+                    timeline = timeline,
+                    style = standbyStyle(),
+                    playerPackageName = pkg,
+                    context = activity,
+                    prefsOverride = prefs,
+                )
+                standby.bind(
+                    title = title,
+                    artist = artist,
+                    packageName = pkg,
+                    artworkIcon = icon,
+                    fallbackAlbumDrawable = fallback,
+                    timeline = timeline,
+                    preparedLines = prepared,
+                    activeIndex = idx,
+                    style = standbyStyle(),
+                    simplifyTraditional = false,
+                    removeCjkSpaces = false,
+                    playing = true,
+                    aodActive = true,
+                    mainTypeface = null,
+                    secondaryTypeface = null,
+                )
+            }
+
+            fun waitForCondition(timeoutMs: Long = 3_000L, cond: () -> Boolean) {
+                val deadline = System.currentTimeMillis() + timeoutMs
+                while (!cond() && System.currentTimeMillis() < deadline) {
+                    idle(20)
+                    if (!cond()) Thread.sleep(10)
+                }
+            }
+
+            // Song A 正常加载封面（RED, 600px）
+            val metaA = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, "Song A")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "Artist A")
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bmpA)
+                .build()
+            session.setMetadata(metaA)
+            shadowOf(session.controller).setMetadata(metaA)
+            MediaMetadataHelper.clearMediaInfoCache()
+            bindSong("Song A", "Artist A", iconA, fallbackA, ver = 1)
+            waitForCondition { standby.currentCoverBitmapForTest?.getPixel(300, 300) == Color.RED }
+            assertEquals(Color.RED, standby.currentCoverBitmapForTest?.getPixel(300, 300))
+
+            // 切歌到 Song B：SystemUI 卡片仍滞后传入 Song A 的同一引用 (iconA, fallbackA)，MediaMetadata 还是 Song A
+            bindSong("Song B", "Artist B", iconA, fallbackA, ver = 2)
+            assertTrue(standby.waitingForNewTrackCoverForTest)
+            idle(150)
+            Thread.sleep(60)
+            idle(150)
+            assertTrue(
+                "Stale card refs must keep waitingForNewTrackCover=true without replacing Song A cover",
+                standby.waitingForNewTrackCoverForTest,
+            )
+            assertEquals(Color.RED, standby.currentCoverBitmapForTest?.getPixel(300, 300))
+
+            // Song B 的 MEDIA_METADATA 到达（同 token!），必须无条件重新加载并交叉淡入为 GREEN (420px)
+            val metaB = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, "Song B")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "Artist B")
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bmpB)
+                .build()
+            session.setMetadata(metaB)
+            shadowOf(session.controller).setMetadata(metaB)
+            MediaMetadataHelper.clearMediaInfoCache()
+            bindSong("Song B", "Artist B", iconA, fallbackA, ver = 2)
+            waitForCondition { standby.currentCoverBitmapForTest?.getPixel(210, 210) == Color.GREEN }
+            assertFalse(standby.waitingForNewTrackCoverForTest)
+            assertEquals(420, standby.currentCoverBitmapForTest?.width)
+            assertEquals(Color.GREEN, standby.currentCoverBitmapForTest?.getPixel(210, 210))
+
+            // Song C：新卡片先加载了 >=512px (640px) 的 FALLBACK_SNAPSHOT (YELLOW)，之后 480px MEDIA_METADATA (CYAN) 到达
+            bindSong("Song C", "Artist C", null, fallbackCHigh, ver = 3)
+            waitForCondition { standby.currentCoverBitmapForTest?.getPixel(320, 320) == Color.YELLOW }
+            assertEquals(640, standby.currentCoverBitmapForTest?.width)
+            val metaC = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, "Song C")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, "Artist C")
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bmpCMedia)
+                .build()
+            session.setMetadata(metaC)
+            shadowOf(session.controller).setMetadata(metaC)
+            MediaMetadataHelper.clearMediaInfoCache()
+            bindSong("Song C", "Artist C", null, fallbackCHigh, ver = 3)
+            waitForCondition { standby.currentCoverBitmapForTest?.getPixel(240, 240) == Color.CYAN }
+            assertEquals(480, standby.currentCoverBitmapForTest?.width)
+            assertEquals(Color.CYAN, standby.currentCoverBitmapForTest?.getPixel(240, 240))
+        } finally {
+            if (!standby.isReleased()) standby.release()
+            session.release()
+            StandbyArtworkCache.clear()
+            MediaMetadataHelper.clearMediaInfoCache()
+            MediaMetadataHelper.clearArtworkResolution()
+            trustedMedia.recycle()
+            staleHighFallback.recycle()
+            staleHighIcon.recycle()
+            tinyMedia.recycle()
+            updatedMedia.recycle()
+        }
+    }
+
+    @Test
+    fun `progressive cover fade layout caches full bounds in RenderNode and invalidates on descendant updates`() {
+        val fadeLayout = StandbyCoverFadeFrameLayout(activity)
+        val childCover = ImageView(activity).apply {
+            setImageDrawable(ColorDrawable(Color.MAGENTA))
+        }
+        fadeLayout.addView(childCover)
+        rootContainer.addView(fadeLayout)
+        try {
+            fadeLayout.setCoreLayoutMetrics(
+                coreLeftOffsetPx = 0f,
+                coreWidthPx = 1200f,
+                leftBlurWidthPx = 0f,
+                coreHeightPx = 1200f,
+                verticalFade = true,
+                isStaticCover = true,
+            )
+            fadeLayout.measure(
+                View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1488, View.MeasureSpec.EXACTLY),
+            )
+            fadeLayout.layout(0, 0, 1200, 1488)
+            fadeLayout.setFullHeightAppearance(fullHeightFraction = 1f, fadeFraction = 1f)
+
+            assertEquals("外层 coverCard 保持 LAYER_TYPE_NONE 与既有约束一致", View.LAYER_TYPE_NONE, fadeLayout.layerType)
+            assertEquals("effectHost 仍为 coverCard 唯一直接子视图", 0, fadeLayout.indexOfChild(fadeLayout.effectHostForTest))
+            assertTrue("全高渐进模糊 RenderEffect 应成功挂载", fadeLayout.isProgressiveRenderEffectAttachedForTest)
+            assertTrue("初次挂载渐进模糊时缓存应标记为脏", fadeLayout.isProgressiveCacheDirtyForTest)
+
+            // 模拟硬件加速 Canvas 首次绘制：创建全尺寸 RenderNode 离屏合成层并清除脏标
+            val hwNode = android.graphics.RenderNode("TestHwHost").apply {
+                setPosition(0, 0, 1200, 1488)
+            }
+            val firstCanvas = hwNode.beginRecording(1200, 1488)
+            try {
+                fadeLayout.draw(firstCanvas)
+            } finally {
+                hwNode.endRecording()
+            }
+            assertTrue("硬件加速绘制后应建立全尺寸离屏缓存 RenderNode", fadeLayout.hasProgressiveCacheNodeForTest)
+            assertFalse("首次录完后缓存应处于干净态，供外部局部脏区直接复用", fadeLayout.isProgressiveCacheDirtyForTest)
+
+            // 模拟切歌/动态封面帧更新触发内部子视图（仅 0..1200 核心区）重绘：必须向上标脏并全量重录缓存层，不得漏刷 1200..1488 镜像外扩区
+            val beforeDescendantCount = fadeLayout.progressiveDescendantInvalidateCountForTest
+            fadeLayout.onDescendantInvalidated(fadeLayout.effectHostForTest, childCover)
+            assertEquals(beforeDescendantCount + 1, fadeLayout.progressiveDescendantInvalidateCountForTest)
+            assertTrue("内部封面子视图刷新必须将全尺寸缓存层标脏", fadeLayout.isProgressiveCacheDirtyForTest)
+
+            val secondCanvas = hwNode.beginRecording(1200, 1488)
+            try {
+                fadeLayout.draw(secondCanvas)
+            } finally {
+                hwNode.endRecording()
+            }
+            assertFalse("子视图变更重绘后缓存应恢复干净态", fadeLayout.isProgressiveCacheDirtyForTest)
+
+            // 退回非全高样式（fade=0）时必须立即释放离屏缓存 RenderNode，避免常驻 GPU 纹理
+            fadeLayout.setFullHeightAppearance(fullHeightFraction = 0f, fadeFraction = 0f)
+            assertFalse(fadeLayout.isProgressiveRenderEffectAttachedForTest)
+            assertFalse("关闭渐进模糊后必须释放缓存 RenderNode", fadeLayout.hasProgressiveCacheNodeForTest)
+
+            // 重新开启后从窗口卸载也必须释放缓存 RenderNode
+            fadeLayout.setFullHeightAppearance(fullHeightFraction = 1f, fadeFraction = 1f)
+            val thirdCanvas = hwNode.beginRecording(1200, 1488)
+            try {
+                fadeLayout.draw(thirdCanvas)
+            } finally {
+                hwNode.endRecording()
+            }
+            assertTrue(fadeLayout.hasProgressiveCacheNodeForTest)
+            rootContainer.removeView(fadeLayout)
+            assertFalse("从窗口移除时必须释放缓存 RenderNode", fadeLayout.hasProgressiveCacheNodeForTest)
+        } finally {
+            if (fadeLayout.parent === rootContainer) {
+                rootContainer.removeView(fadeLayout)
+            }
+        }
+    }
+
+    @Test
+    fun `auto orientation direct landscape reentry clears portraitFitMode so 3to4 video fills core width without transparent side gaps`() {
+        val appleProvider = com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
+            .OFFICIAL_PROVIDER_PACKAGE_PREFIX + "applemusic"
+        val applePkg = com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
+            .APPLE_MUSIC_PACKAGE_NAME
+        val tallFrame = com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
+            .decodeAnimatedArtwork(
+                com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol
+                    .encodeAnimatedArtwork(
+                        currentId = "reentry-tall-1",
+                        currentTitle = "雨天的尾巴",
+                        currentArtist = "Tester",
+                        albumId = "alb-reentry-1",
+                        videoUrl = "https://127.0.0.1/reentry_tall.m3u8",
+                        aspectRatio = 0.75f,
+                    ),
+            )!!
+        com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.accept(
+            providerPackageName = appleProvider,
+            playerPackageName = applePkg,
+            frame = tallFrame,
+        )
+        val styleAuto = lockScreenAodTextStyle(prefs).copy(
+            lockScreenStyle = RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY,
+            standbyOrientationMode = RootConstants.AOD_STANDBY_ORIENTATION_AUTO,
+            standbyAnimatedCoverMode = RootConstants.AOD_STANDBY_ANIMATED_COVER_ON,
+        )
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "reentry-tall-1",
+                name = "雨天的尾巴",
+                artist = "Tester",
+                lyrics = listOf(RichLyricLine(begin = 0, end = 5_000, text = "第一句歌词")),
+            ),
+        )
+        val timeline = LyriconDataBridge.timelineSnapshot()
+        val (prepared, activeIndex) = NotificationMediaAodLyricHooker.buildStandbyPreparedLines(
+            timeline = timeline,
+            style = styleAuto,
+            playerPackageName = applePkg,
+            context = activity,
+            prefsOverride = prefs,
+        )
+        val standby = NotificationMediaAodLyricHooker.createStandbyOverlay(rootContainer, activity)
+        try {
+            // 1. 复现横持二次进入：新建 StandbyOverlay 时锁屏宿主为竖屏 1200x2670，
+            //    bind() 早于传感器首帧运行，先按竖屏初始化（此时 portraitFitMode 会置为 true）。
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1200, 2670)
+            standby.bind(
+                title = "雨天的尾巴",
+                artist = "Tester",
+                packageName = applePkg,
+                artworkIcon = null,
+                fallbackAlbumDrawable = testCoverDrawable(Color.BLUE),
+                timeline = timeline,
+                preparedLines = prepared,
+                activeIndex = activeIndex,
+                style = styleAuto,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+            )
+            assertTrue(
+                "bind() 在传感器未上报前先按竖屏初始化，portraitFitMode 初始应为 true",
+                standby.animatedCoverPlayerForTest!!.isPortraitFitModeForTest,
+            )
+
+            // 2. 启动带锁屏锚点的进场变形（transitionProgress = 0），随后进场中途传感器回调横屏 270°。
+            val anchor = StandbyTransitionAnchor(
+                cardRect = StandbyRect(44f, 1200f, 1156f, 1520f),
+                albumRect = StandbyRect(88f, 1250f, 259f, 1421f),
+                cardCornerRadiusPx = 64f,
+                albumCornerRadiusPx = 24f,
+            )
+            standby.animateEnter(anchor = anchor)
+            assertTrue("进场动画启动后应处于变形中途", standby.morphProgressForTest < 0.999f)
+
+            standby.root.notifySensorOrientationForTest(270)
+            rootContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2670, View.MeasureSpec.EXACTLY),
+            )
+            rootContainer.layout(0, 0, 1200, 2670)
+
+            // 3. 推进至进场动画结束，确认横屏下 portraitFitMode 已同步清为 false，
+            //    且 3:4 视频在 0.86H 核心 TextureView 中走 CENTER_CROP（scaleX == 1f），绝不缩成 0.872 留透明黑/透边。
+            idle(StandbyAodPolicy.ENTER_TOTAL_DURATION_MS + 200L)
+            standby.animatedCoverPlayerForTest!!.refreshTransform()
+
+            assertFalse(
+                "横屏进场后 portraitFitMode 必须同步归零，否则 3:4 视频左右留透明带导致 AGSL 渐进模糊延伸消失",
+                standby.animatedCoverPlayerForTest!!.isPortraitFitModeForTest,
+            )
+            assertEquals(1f, standby.morphProgressForTest, 0.001f)
+            assertEquals(1f, standby.coverFadeFractionForTest, 0.001f)
+            assertFalse("稳态横屏全高封面不得保留 clipToOutline", standby.coverCard.clipToOutline)
+            assertTrue(
+                "稳态横屏全高封面必须挂载渐进模糊 RenderEffect",
+                standby.isProgressiveRenderEffectAttachedForTest,
+            )
+
+            val texView = standby.coverTextureView!!
+            assertTrue("横屏核心 TextureView 宽高比应约为 0.86", texView.width > 0 && texView.height > 0)
+            val values = FloatArray(9)
+            texView.getTransform(android.graphics.Matrix()).getValues(values)
+            assertEquals("横屏 3:4 视频横向缩放必须满铺为 1.0，不得被 portrait fitInside 缩为 0.872", 1f, values[android.graphics.Matrix.MSCALE_X], 0.002f)
+            assertTrue("横屏 3:4 视频纵向应走 CENTER_CROP 轻裁 (>1.10)，实际=${values[android.graphics.Matrix.MSCALE_Y]}", values[android.graphics.Matrix.MSCALE_Y] > 1.10f)
+
+            // 4. 核对 coverCard 轮廓与稳态布局尺寸同步：横屏宽应大于核心宽（具备左右外扩区），且 outlineProvider 未残留竖屏宽度裁切。
+            val fadeLayout = standby.coverCard as StandbyCoverFadeFrameLayout
+            val coreW = fadeLayout.resolvedCoreWidthPx(fadeLayout.width)
+            assertTrue("横屏 coverCard 宽(${fadeLayout.width})应大于核心宽($coreW)", fadeLayout.width > coreW)
+            val outlineProvider = standby.coverCard.outlineProvider as StandbyCoverOutlineProvider
+            assertEquals(fadeLayout.width.toFloat(), outlineProvider.outlineWidthPx ?: fadeLayout.width.toFloat(), 1f)
+            assertEquals(fadeLayout.height.toFloat(), outlineProvider.outlineHeightPx ?: fadeLayout.height.toFloat(), 1f)
+        } finally {
+            standby.release()
+            com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache.clearPlayers(setOf(applePkg))
         }
     }
 

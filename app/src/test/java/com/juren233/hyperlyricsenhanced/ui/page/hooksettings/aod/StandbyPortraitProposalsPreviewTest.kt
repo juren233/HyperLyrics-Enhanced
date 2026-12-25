@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
+import top.yukonga.miuix.kmp.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -158,7 +158,12 @@ class StandbyPortraitProposalsPreviewTest {
         assertEquals(0f, dynamicMetrics.coverLeft, 0.001f)
         assertEquals(0f, dynamicMetrics.coverTop, 0.001f)
         assertEquals(PHONE_WIDTH_DP, dynamicMetrics.coverWidth, 0.001f)
-        assertEquals(PHONE_WIDTH_DP * 4f / 3f, dynamicMetrics.coverSide, 0.01f)
+        assertEquals(PHONE_WIDTH_DP * 4f / 3f, dynamicMetrics.coverCoreHeight, 0.01f)
+        assertEquals(
+            PHONE_WIDTH_DP * 4f / 3f * StandbyAodPolicy.PORTRAIT_DYNAMIC_BLEED_HEIGHT_MULTIPLIER,
+            dynamicMetrics.coverSide,
+            0.01f,
+        )
         assertEquals(0f, StandbyAodPolicy.resolveCoverCornerRadiusPx(dynamicMetrics.coverSide, 1f), 0.001f)
 
         val finalBoardOut = renderBoardToPng(
@@ -611,11 +616,12 @@ private fun StandbyPortraitStandbyContent(
                 },
         )
 
-        val (positions, alphas) = remember(fadeFraction, metrics.coverSide, metrics.coverCoreHeight) {
+        val (positions, alphas) = remember(fadeFraction, metrics.coverSide, metrics.coverCoreHeight, metrics.isStaticFullHeightCover) {
             StandbyAodPolicy.resolveVerticalBottomFadeEffectiveAlphas(
                 fadeFraction = fadeFraction,
                 totalHeightPx = metrics.coverSide,
                 coreHeightPx = metrics.coverCoreHeight,
+                hasStaticOutwardBleed = metrics.isStaticFullHeightCover,
             )
         }
         val fadeStops = remember(positions, alphas) {

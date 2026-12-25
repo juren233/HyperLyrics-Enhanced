@@ -96,7 +96,7 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
     state.playing = NotificationMediaAodLyricHooker.resolvePlaying(
         api,
         controller,
-        state.mediaData ?: api.getMediaData(controller)
+        NotificationMediaAodLyricHooker.resolveLiveMediaData(api, controller, state),
     )
     synchronizeLyricPosition(api, controller)
     val player = api.getPlayer(holder)
@@ -133,7 +133,9 @@ internal fun NotificationMediaAodLyricHooker.applyState(controller: Any, state: 
     NotificationMediaAodLyricHooker.removeStandbyOverlay(state)
     NotificationMediaAodStandbySystemGuards.syncStandbySystemGuards()
     val lyricPackage = LyriconDataBridge.currentLyricPackageName
-    val mediaPackage = api.packageName(state.mediaData ?: api.getMediaData(controller))
+    val mediaPackage = api.packageName(
+        NotificationMediaAodLyricHooker.resolveLiveMediaData(api, controller, state),
+    )
     val activePlayerPackage = lyricPackage?.takeIf { it.isNotBlank() } ?: mediaPackage
     val content = appendNextSongPreview(
         content = currentContent(
@@ -410,10 +412,12 @@ internal fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
     val packageMatches = lyricPackage.isNullOrBlank() ||
         mediaPackage.isNullOrBlank() || lyricPackage == mediaPackage
 
-    val rawMediaTitle = api.songTitle(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
-        ?: api.getTitleText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
-    val rawMediaArtist = api.artistName(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
-        ?: api.getArtistText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+    val mediaDataTitle = api.songTitle(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
+    val mediaDataArtist = api.artistName(mediaData)?.trim().takeUnless { it.isNullOrBlank() }
+    val holderTitle = api.getTitleText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+    val holderArtist = api.getArtistText(holder).text?.toString()?.trim().takeUnless { it.isNullOrBlank() }
+    val rawMediaTitle = mediaDataTitle ?: holderTitle
+    val rawMediaArtist = mediaDataArtist ?: holderArtist
     val sessionMetadata = api.mediaMetadata(controller)
     val sessionPlaybackState = api.playbackState(controller)
     val sessionMediaId = sessionMetadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)
@@ -425,6 +429,14 @@ internal fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
         ?.trim().takeUnless { it.isNullOrBlank() }
     val sessionDisplaySubtitle = sessionMetadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
         ?.trim().takeUnless { it.isNullOrBlank() }
+    val sessionTitle = sessionMetadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+        ?.trim().takeUnless { it.isNullOrBlank() }
+        ?: sessionDisplayTitle
+    val sessionArtist = sessionMetadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+        ?.trim().takeUnless { it.isNullOrBlank() }
+        ?: sessionMetadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?.trim().takeUnless { it.isNullOrBlank() }
+        ?: sessionDisplaySubtitle
     val sessionPackage = mediaPackage ?: activePlayerPackage
     val sanitizedTrack = if (sessionMetadata != null && !sessionPackage.isNullOrBlank()) {
         MediaSessionMetadataAdapter.processVerdict(sessionPackage, sessionMetadata, sessionPlaybackState)
@@ -437,9 +449,11 @@ internal fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
     val recoveredArtist = sanitizedTrack
         ?.takeIf { it.status == SanitizedTrack.Status.RECOVERED }
         ?.artist?.trim().takeUnless { it.isNullOrBlank() }
-    val effectiveMediaTitle = recoveredTitle ?: rawMediaTitle
-    val effectiveMediaArtist = recoveredArtist ?: rawMediaArtist
     val sessionPolluted = sanitizedTrack?.isPolluted == true
+    val effectiveMediaTitle = recoveredTitle
+        ?: if (!sessionPolluted) sessionTitle ?: holderTitle ?: mediaDataTitle else rawMediaTitle
+    val effectiveMediaArtist = recoveredArtist
+        ?: if (!sessionPolluted) sessionArtist ?: holderArtist ?: mediaDataArtist else rawMediaArtist
     val lyricSong = LyriconDataBridge.currentSong
     val lyricMatchesCurrentTrack = if (lyricSong == null) {
         true
@@ -486,17 +500,27 @@ internal fun NotificationMediaAodLyricHooker.resolveStandbyAvailability(
         lyricSong != null && (
             sessionPolluted ||
                 MediaSessionMetadataSanitizer.combinedExplains(rawMediaArtist, lyricSongName, lyricSongArtist) ||
-                (!sessionAlbum.isNullOrBlank() &&
-                    MediaSessionMetadataSanitizer.combinedExplains(rawMediaArtist, sessionAlbum, lyricSongArtist)) ||
-                (mediaIdMatches && rawMediaTitle != lyricSongName)
+                MediaSessionMetadataSanitizer.combinedExplains(sessionArtist, lyricSongName, lyricSongArtist) ||
+                (!sessionAlbum.isNullOrBlank() && (
+                    MediaSessionMetadataSanitizer.combinedExplains(rawMediaArtist, sessionAlbum, lyricSongArtist) ||
+                        MediaSessionMetadataSanitizer.combinedExplains(sessionArtist, sessionAlbum, lyricSongArtist)
+                    )) ||
+                (mediaIdMatches && (
+                    (!rawMediaTitle.isNullOrBlank() && rawMediaTitle != lyricSongName) ||
+                        (!sessionTitle.isNullOrBlank() && sessionTitle != lyricSongName)
+                    ))
             )
     val title = if (hasCarLyricsPollution) {
         recoveredTitle ?: lyricSongName ?: sessionDisplayTitle ?: effectiveMediaTitle.orEmpty()
+    } else if (!sessionPolluted) {
+        sessionTitle ?: holderTitle ?: mediaDataTitle ?: lyricSongName.orEmpty()
     } else {
         effectiveMediaTitle ?: lyricSongName.orEmpty()
     }
     val artist = if (hasCarLyricsPollution) {
         recoveredArtist ?: lyricSongArtist ?: sessionDisplaySubtitle ?: effectiveMediaArtist.orEmpty()
+    } else if (!sessionPolluted) {
+        sessionArtist ?: holderArtist ?: mediaDataArtist ?: lyricSongArtist.orEmpty()
     } else {
         effectiveMediaArtist ?: lyricSongArtist.orEmpty()
     }
@@ -673,7 +697,7 @@ internal fun NotificationMediaAodLyricHooker.handleLockScreenCoverTap(
     val context = player.context
     val keyguardLocked = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
     val interactive = context.getSystemService(PowerManager::class.java)?.isInteractive == true
-    val mediaData = state.mediaData ?: api.getMediaData(controller)
+    val mediaData = resolveLiveMediaData(api, controller, state)
     val availability = resolveStandbyAvailability(
         controller = controller,
         state = state,
@@ -718,7 +742,7 @@ internal fun NotificationMediaAodLyricHooker.applyStandbyState(
     restoreActions(state)
     NotificationMediaAodLyricHooker.removeLockScreenCardOverlay(state)
 
-    val mediaData = state.mediaData ?: api.getMediaData(controller)
+    val mediaData = resolveLiveMediaData(api, controller, state)
     val availability = resolveStandbyAvailability(
         controller = controller,
         state = state,

@@ -970,4 +970,141 @@ class StandbyNoLyricRuntimeTest {
             session.release()
         }
     }
+
+    @Test
+    fun `resolveStandbyAvailability prefers rewritten Apple Music session metadata and refreshes matching controller`() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("test_apple_music_metadata_sync", Context.MODE_PRIVATE)
+        prefs.edit(commit = true) {
+            clear()
+            putInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STYLE, RootConstants.LOCK_SCREEN_AOD_STYLE_STANDBY)
+        }
+        val applePkg = OfficialProviderCatalog.APPLE_MUSIC_PACKAGE_NAME
+        val session = android.media.session.MediaSession(context, "apple-music-rewrite").apply { isActive = true }
+        shadowOf(session.controller).setPackageName(applePkg)
+        val rewrittenMeta = android.media.MediaMetadata.Builder()
+            .putString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID, "am-rewrite-1")
+            .putString(android.media.MediaMetadata.METADATA_KEY_TITLE, "晴天")
+            .putString(android.media.MediaMetadata.METADATA_KEY_ARTIST, "周杰伦")
+            .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, 269_000L)
+            .build()
+        session.setMetadata(rewrittenMeta)
+        shadowOf(session.controller).setMetadata(rewrittenMeta)
+        shadowOf(session.controller).setPlaybackState(
+            android.media.session.PlaybackState.Builder()
+                .setState(android.media.session.PlaybackState.STATE_PLAYING, 12_000L, 1f)
+                .build(),
+        )
+
+        class FakeMediaData(
+            @JvmField val isPlaying: Boolean,
+            @JvmField val packageName: String,
+            @JvmField val song: String,
+            @JvmField val artist: String,
+        )
+        class FakeHolder(
+            @JvmField val player: android.view.ViewGroup,
+            @JvmField val titleText: android.widget.TextView,
+            @JvmField val artistText: android.widget.TextView,
+        )
+        class FakeController(
+            @JvmField val holder: FakeHolder,
+            @JvmField var mediaData: FakeMediaData,
+            @JvmField val mediaController: android.media.session.MediaController,
+        )
+
+        val player = FrameLayout(activity)
+        val titleView = android.widget.TextView(activity).apply { text = "Sunny Day" }
+        val artistView = android.widget.TextView(activity).apply { text = "Jay Chou" }
+        val holder = FakeHolder(player, titleView, artistView)
+        val staleMediaData = FakeMediaData(true, applePkg, "Sunny Day", "Jay Chou")
+        val liveMediaData = FakeMediaData(true, applePkg, "Live Title", "Live Artist")
+        val controller = FakeController(holder, liveMediaData, session.controller)
+        val api = NativeApi.createForTest(FakeHolder::class.java, FakeController::class.java, FakeMediaData::class.java)
+        val state = ControllerState(mediaData = staleMediaData, holder = holder)
+
+        LyriconDataBridge.updateLyricPackage(applePkg)
+        LyriconDataBridge.updateSong(
+            Song(
+                id = "am-rewrite-1",
+                name = "晴天",
+                artist = "周杰伦",
+                duration = 269_000L,
+                lyrics = listOf(RichLyricLine(begin = 0L, end = 20_000L, text = "故事的小黄花")),
+            ),
+        )
+        LyriconDataBridge.updatePosition(12_000L)
+        NotificationMediaAodLyricHooker.prefsOverrideForTest = prefs
+        try {
+            // 1) resolveLiveMediaData 必须优先读取 controller 最新 mediaData 并回写 state.mediaData
+            val resolvedMediaData = NotificationMediaAodLyricHooker.resolveLiveMediaData(api, controller, state)
+            assertTrue(resolvedMediaData === liveMediaData)
+            assertTrue(state.mediaData === liveMediaData)
+
+            // 2) 非车载污染场景下，sessionMetadata 已校正时优先采用实时 sessionMetadata（即便 mediaData 与 holder 仍是旧英文）
+            val rewrittenAvailability = NotificationMediaAodLyricHooker.resolveStandbyAvailability(
+                controller = controller,
+                state = state,
+                api = api,
+                holder = holder,
+                player = player,
+                mediaData = staleMediaData,
+                textStyle = lockScreenAodTextStyle(prefs),
+            )
+            assertEquals("晴天", rewrittenAvailability.title)
+            assertEquals("周杰伦", rewrittenAvailability.artist)
+
+            // 3) sessionMetadata 无标题/歌手时回退到卡片实时 holder.titleText/artistText（高于过期 mediaData）
+            val emptyMeta = android.media.MediaMetadata.Builder()
+                .putString(android.media.MediaMetadata.METADATA_KEY_MEDIA_ID, "am-rewrite-1")
+                .putLong(android.media.MediaMetadata.METADATA_KEY_DURATION, 269_000L)
+                .build()
+            session.setMetadata(emptyMeta)
+            shadowOf(session.controller).setMetadata(emptyMeta)
+            titleView.text = "卡片实时歌名"
+            artistView.text = "卡片实时歌手"
+            val holderFallbackAvailability = NotificationMediaAodLyricHooker.resolveStandbyAvailability(
+                controller = controller,
+                state = state,
+                api = api,
+                holder = holder,
+                player = player,
+                mediaData = staleMediaData,
+                textStyle = lockScreenAodTextStyle(prefs),
+            )
+            assertEquals("卡片实时歌名", holderFallbackAvailability.title)
+            assertEquals("卡片实时歌手", holderFallbackAvailability.artist)
+
+            // 4) 当 LyriconDataBridge.currentLyricPackageName 不同，只要 Standby states 存在匹配包控制器仍须触发刷新
+            LyriconDataBridge.updateLyricPackage("com.other.player")
+            val loader = controller.javaClass.classLoader!!
+            val previousApi = NotificationMediaAodLyricHooker.nativeApis.put(loader, api)
+            NotificationMediaAodLyricHooker.states[controller] = state
+            try {
+                assertTrue(NotificationMediaAodLyricHooker.shouldRefreshForMediaInfoChange(applePkg))
+                assertFalse(NotificationMediaAodLyricHooker.shouldRefreshForMediaInfoChange("com.unrelated.app"))
+
+                // 5) 同 mediaId 元数据/封面刷新（sessionChanged）仅在 Standby 活跃上下文中触发
+                assertFalse(NotificationMediaAodLyricHooker.shouldRefreshStandbyForSessionChange(applePkg))
+                state.fullAod = true
+                assertTrue(NotificationMediaAodLyricHooker.shouldRefreshStandbyForSessionChange(applePkg))
+                assertFalse(NotificationMediaAodLyricHooker.shouldRefreshStandbyForSessionChange("com.unrelated.app"))
+                state.fullAod = false
+                state.manualLockScreenStandby = true
+                assertTrue(NotificationMediaAodLyricHooker.shouldRefreshStandbyForSessionChange(applePkg))
+                state.manualLockScreenStandby = false
+            } finally {
+                if (previousApi != null) {
+                    NotificationMediaAodLyricHooker.nativeApis[loader] = previousApi
+                } else {
+                    NotificationMediaAodLyricHooker.nativeApis.remove(loader)
+                }
+            }
+        } finally {
+            NotificationMediaAodLyricHooker.states.remove(controller)
+            NotificationMediaAodLyricHooker.prefsOverrideForTest = null
+            com.juren233.hyperlyricsenhanced.common.media.MediaSessionMetadataAdapter.resetProcessState()
+            session.release()
+        }
+    }
 }

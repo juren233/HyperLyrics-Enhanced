@@ -86,9 +86,7 @@ internal object StandbyCoverFadeEffect {
         coreBottomPx: Float,
         isStaticCover: Boolean,
     ): Pair<Float, Float> {
-        val safeCoreRight = if (verticalFade) coreBottomPx.coerceIn(1f, heightPx.coerceAtLeast(1f)) else heightPx
-        val hasStaticVerticalBleed = verticalFade && heightPx > safeCoreRight + 0.5f
-        val useStaticDither = isStaticCover || hasStaticVerticalBleed
+        val useStaticDither = isStaticCover
         return if (useStaticDither) {
             0f to ALPHA_DITHER_AMPLITUDE
         } else {
@@ -131,15 +129,14 @@ internal object StandbyCoverFadeEffect {
         val safeClipRight = clipRightPx.coerceIn(safeClipLeft + 1f, widthPx)
         val safeClipBottom = clipBottomPx.coerceIn(safeClipTop + 1f, heightPx)
         val safeClipCorner = clipCornerRadiusPx.coerceAtLeast(0f)
-        val hasStaticVerticalBleed = verticalFade && heightPx > safeCoreRight + 0.5f
         val profile = if (verticalFade) {
             StandbyAodPolicy.resolvePortraitBottomBlurProfile(
-                hasStaticOutwardBleed = hasStaticVerticalBleed || isStaticCover,
+                hasStaticOutwardBleed = isStaticCover,
             )
         } else {
             StandbyAodPolicy.resolveLandscapeRightBlurProfile(isStaticCover)
         }
-        val useStaticDither = isStaticCover || hasStaticVerticalBleed
+        val useStaticDither = isStaticCover
         val alphaDitherAmp = if (useStaticDither) 0f else ALPHA_DITHER_AMPLITUDE
         val staticDitherAmp = if (useStaticDither) ALPHA_DITHER_AMPLITUDE else 0f
         val leftMaxSigma = if (verticalFade) {

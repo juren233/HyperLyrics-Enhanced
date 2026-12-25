@@ -810,12 +810,14 @@ internal object IslandSlotContentAssembler {
                     target.line = line
                     target.setPlaybackActive(playbackActive)
                     if (marquee) applyMetadataMarquee(target, config, force = true)
+                    else clearMetadataMarqueeSync(target)
                 }
                 is SpaceGateRichLyricLineView -> {
                     target.continuousSpaceGate = false
                     target.line = line
                     target.setPlaybackActive(playbackActive)
                     if (marquee) applyMetadataMarquee(target, config, force = true)
+                    else clearMetadataMarqueeSync(target)
                 }
             }
         }
@@ -1305,12 +1307,14 @@ internal object IslandSlotContentAssembler {
             }
             when (target) {
                 is RichLyricLineView -> {
+                    target.clearMetadataMarqueeSync()
                     target.line = targetLine
                     IslandSeparatedLyricTransition.contentApplied(target, separatedRole)
                     target.setPlaybackActive(playbackActive)
                     if (config.lyricMarqueeEnabled) target.post { target.requestStartMarquee() }
                 }
                 is SpaceGateRichLyricLineView -> {
+                    target.clearMetadataMarqueeSync()
                     target.continuousSpaceGate = continuousSpaceGate
                     IslandGaplessSeam.syncFromSlot(target, config)
                     target.line = targetLine
@@ -1438,12 +1442,14 @@ internal object IslandSlotContentAssembler {
                 is RichLyricLineView -> {
                     if (contentChanged || viewContentLost) target.line = newLine
                     IslandSeparatedLyricTransition.contentApplied(target, false.takeIf { config.isSeparatedMode })
-                    applyMetadataMarquee(target, config)
+                    if (config.metadataMarqueeEnabled) applyMetadataMarquee(target, config)
+                    else clearMetadataMarqueeSync(target)
                 }
                 is SpaceGateRichLyricLineView -> {
                     target.continuousSpaceGate = false
                     if (contentChanged || viewContentLost) target.line = newLine
-                    applyMetadataMarquee(target, config)
+                    if (config.metadataMarqueeEnabled) applyMetadataMarquee(target, config)
+                    else clearMetadataMarqueeSync(target)
                 }
             }
         }
@@ -1573,6 +1579,7 @@ internal object IslandSlotContentAssembler {
             } else {
                 val gapBefore = IslandGaplessSeam.isActiveSlot(target)
                 update(target)
+                IslandMetadataMarqueeSync.onDeferredSlotContentApplied(target, config)
                 val gapChanged = IslandGaplessSeam.isActiveSlot(target) != gapBefore
                 relayoutAfterDeferredContent(target, config, forceForGapChange = gapChanged)
             }
@@ -1749,6 +1756,13 @@ internal object IslandSlotContentAssembler {
             translationOnly = translationOnly,
             nextLinePreview = nextLinePreview
         )
+    }
+
+    private fun clearMetadataMarqueeSync(view: View) {
+        when (view) {
+            is RichLyricLineView -> view.clearMetadataMarqueeSync()
+            is SpaceGateRichLyricLineView -> view.clearMetadataMarqueeSync()
+        }
     }
 
     private fun applyMetadataMarquee(

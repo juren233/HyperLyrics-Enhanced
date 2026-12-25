@@ -152,9 +152,13 @@ class AodWordSyncTextViewMotionTest {
         val fgMotion = layoutAndDraw(view)
 
         val plan = readPrivateAny("motionPlan") as AodWordMotion.AodWordMotionPlan
-        assertFalse("Short English must not be emphasized", plan.allWords[0].emphasized)
-        assertFalse("Chinese must not be emphasized", plan.allWords[1].emphasized)
-        assertTrue("Long short-length English foreground must be emphasized", plan.allWords[2].emphasized)
+        val helloWord = plan.allWords.first { text.substring(it.charStart, it.charEnd).trim() == "Hello" }
+        val longWord = plan.allWords.first { text.substring(it.charStart, it.charEnd).trim() == "long" }
+        val chineseWords = plan.allWords.filter { it.charStart >= 6 && it.charEnd <= 10 }
+        assertFalse("Short English must not be emphasized", helloWord.emphasized)
+        assertTrue("Chinese phrase must segment into sub-words", chineseWords.isNotEmpty())
+        assertTrue("Short segmented Chinese sub-words must not be emphasized", chineseWords.none { it.emphasized })
+        assertTrue("Long short-length English foreground must be emphasized", longWord.emphasized)
 
         assertTrue(pixelsDiffer(sweepOnly, fgMotion) > 200)
         assertTrue(
@@ -760,7 +764,7 @@ class AodWordSyncTextViewMotionTest {
         val longHalo = countHaloOutsideRef(hanLongBmp, hanShortNoGlowBmp)
         val backingHalo = countHaloOutsideRef(hanBackingBmp, hanShortNoGlowBmp)
         val offHalo = countHaloOutsideRef(hanOffBmp, hanShortNoGlowBmp)
-        // 验证中文长音不缩放：主体亮像素（>=220）包围盒高度与无柔光对照一致。
+        // 验证中文单字长音同步具备英文同款缩放：主体亮像素（>=220）包围盒高度大于无柔光短音对照。
         fun brightHeight(bmp: Bitmap): Int {
             var minY = bmp.height
             var maxY = -1
@@ -799,7 +803,10 @@ class AodWordSyncTextViewMotionTest {
         if (tag == "after_fixed") {
             assertTrue("Han long note must render visible halo outside glyph, got $longHalo", longHalo > 200)
             assertTrue("Backing Han must not emit long-note halo, got $backingHalo", backingHalo < 20)
-            assertTrue("Chinese long note must not scale: longCoreH=$longCoreH shortCoreH=$shortCoreH", kotlin.math.abs(longCoreH - shortCoreH) <= 2)
+            assertTrue(
+                "Chinese long note must scale like English long note: longCoreH=$longCoreH shortCoreH=$shortCoreH",
+                longCoreH in (shortCoreH + 2)..(shortCoreH + 16),
+            )
         }
     }
 

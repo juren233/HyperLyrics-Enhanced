@@ -6,7 +6,6 @@
 
 package com.juren233.hyperlyricsenhanced.lyric.view.line
 
-import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Typeface
 import android.text.TextPaint
@@ -18,7 +17,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.dp
 import com.juren233.hyperlyricsenhanced.lyric.view.line.model.LyricModel
 import kotlin.math.abs
 
-internal class SpaceGateScrollTextRenderer : LineRenderer {
+internal class SpaceGateScrollTextRenderer : LineRenderer, MarqueeSyncMember {
 
     companion object {
         private const val DEFAULT_SPEED_DP = 40f
@@ -27,15 +26,65 @@ internal class SpaceGateScrollTextRenderer : LineRenderer {
     private val interpolator = LinearInterpolator()
 
     var ghostSpacing: Float = 40f.dp
-    var scrollSpeed: Float = pxPerMs(DEFAULT_SPEED_DP)
-        set(value) { field = pxPerMs(value) }
+    var scrollSpeed: Float = marqueeDpPerSecToPxPerMs(DEFAULT_SPEED_DP)
+        set(value) { field = marqueeDpPerSecToPxPerMs(value) }
     var initialDelayMs: Int = 400
     var loopDelayMs: Int = 800
     var repeatCount: Int = -1
     var stopAtEnd: Boolean = false
 
-    override val isPlaying get() = isRunning || isPendingDelay
-    override val isFinished get() = finished
+    var syncGroup: MarqueeSyncGroup? = null
+        set(value) {
+            if (field === value) return
+            field?.unregister(this)
+            field = value
+            value?.register(this)
+        }
+
+    private fun activeSyncGroup(viewWidth: Int): MarqueeSyncGroup? =
+        syncGroup?.takeUnless { hasRightPreview(viewWidth) }
+
+    override val isSyncOverflowing: Boolean
+        get() = lastViewWidth > 0 &&
+            !hasRightPreview(lastViewWidth) &&
+            contentWidthForLast() > lastViewWidth.toFloat()
+
+    override val syncBaseSpeedPxPerMs: Float get() = scrollSpeed
+    override val syncInitialDelayMs: Int get() = initialDelayMs
+    override val syncLoopDelayMs: Int get() = loopDelayMs
+    override val syncRepeatCount: Int get() = repeatCount
+    override val syncStopAtEnd: Boolean get() = stopAtEnd
+
+    override fun currentTravelPx(isFinalStopPass: Boolean): Float {
+        if (!isSyncOverflowing) return 0f
+        val contentWidth = contentWidthForLast()
+        return if (isFinalStopPass) {
+            (contentWidth - lastViewWidth.toFloat()).coerceAtLeast(0f)
+        } else {
+            contentWidth + ghostSpacing
+        }
+    }
+
+    internal fun refreshSyncGeometry(
+        modelWidth: Float,
+        viewWidth: Int,
+        modelAlignedRight: Boolean = lastModelAlignedRight,
+    ) {
+        lastLyricWidth = modelWidth
+        lastViewWidth = viewWidth
+        lastModelAlignedRight = modelAlignedRight
+    }
+
+    override val isPlaying: Boolean
+        get() = activeSyncGroup(lastViewWidth)?.let { group ->
+            if (isSyncOverflowing) group.isPlaying else false
+        } ?: (isRunning || isPendingDelay)
+
+    override val isFinished: Boolean
+        get() = activeSyncGroup(lastViewWidth)?.let { group ->
+            if (isSyncOverflowing) group.isFinished else true
+        } ?: finished
+
     override val isStarted get() = true
     override var centerIfPossible = false
     override var alignRight = false
@@ -68,8 +117,15 @@ internal class SpaceGateScrollTextRenderer : LineRenderer {
     var currentRepeat = 0
     var delayRemainingNanos = 0L
     var currentUnitOffset = 0f
+    private fun contentWidthForLast(): Float = SpaceGateLineLayout(
+        lastLyricWidth, lastViewWidth.toFloat(), seamLayout, seamX,
+        lastModelAlignedRight, centerIfPossible, alignRight,
+        nextLineOnRight = nextLineOnRight,
+    ).scrollWidth
+
     private var lastViewWidth = 0
     private var lastLyricWidth = 0f
+    private var lastModelAlignedRight = false
     private var cachedBaseline = 0f
     private var cachedViewHeight = -1
 
@@ -78,10 +134,41 @@ internal class SpaceGateScrollTextRenderer : LineRenderer {
         model: LyricModel,
         state: LineState,
         viewWidth: Int
+    ): Boolean = step(deltaNanos, model, state, viewWidth, frameTimeNanos = 0L)
+
+    override fun step(
+        deltaNanos: Long,
+        model: LyricModel,
+        state: LineState,
+        viewWidth: Int,
+        frameTimeNanos: Long
     ): Boolean {
         lastViewWidth = viewWidth
         lastLyricWidth = model.width
+        lastModelAlignedRight = model.isAlignedRight
         if (BuildConfig.DEBUG) logPlainTrace(state, layoutWidthFor(model, viewWidth), viewWidth.toFloat())
+
+        val group = activeSyncGroup(viewWidth)
+        if (group != null) {
+            if (!isSyncOverflowing) {
+                val offsetChanged = state.scrollOffset != 0f
+                currentUnitOffset = 0f
+                state.scrollOffset = 0f
+                state.isScrollFinished = true
+                return offsetChanged
+            }
+            val snapshot = group.advance(this, deltaNanos, frameTimeNanos)
+            val travel = currentTravelPx(snapshot.isFinalStopPass)
+            val offset = MarqueeSyncGroup.resolveOffsetPx(snapshot.progress, travel)
+            val prevOffset = state.scrollOffset
+            currentUnitOffset = offset
+            state.scrollOffset = -offset
+            state.isScrollFinished = snapshot.phase == MarqueeSyncGroup.Phase.FINISHED
+            return snapshot.didAdvanceScrolling ||
+                snapshot.didResetToZero ||
+                snapshot.didFinish ||
+                state.scrollOffset != prevOffset
+        }
 
         if (finished) return false
 
@@ -274,7 +361,8 @@ internal class SpaceGateScrollTextRenderer : LineRenderer {
     ) {
         lastViewWidth = viewWidth
         lastLyricWidth = model.width
-        startFromBeginning(model, state)
+        lastModelAlignedRight = model.isAlignedRight
+        startOrJoinSyncGroup(viewWidth, state)
     }
 
     override fun update(
@@ -286,10 +374,34 @@ internal class SpaceGateScrollTextRenderer : LineRenderer {
     ) {
         lastViewWidth = viewWidth
         lastLyricWidth = model.width
-        startFromBeginning(model, state)
+        lastModelAlignedRight = model.isAlignedRight
+        startOrJoinSyncGroup(viewWidth, state)
     }
 
-    private fun startFromBeginning(model: LyricModel, state: LineState) {
+    private fun startOrJoinSyncGroup(viewWidth: Int, state: LineState) {
+        val group = activeSyncGroup(viewWidth)
+        if (group != null) {
+            state.reset()
+            group.ensureStarted()
+            if (!isSyncOverflowing) {
+                currentUnitOffset = 0f
+                state.scrollOffset = 0f
+                state.isScrollFinished = true
+            } else {
+                val offset = MarqueeSyncGroup.resolveOffsetPx(
+                    group.progress,
+                    currentTravelPx(group.isFinalStopPass),
+                )
+                currentUnitOffset = offset
+                state.scrollOffset = -offset
+                state.isScrollFinished = group.isFinished
+            }
+            return
+        }
+        startFromBeginning(state)
+    }
+
+    private fun startFromBeginning(state: LineState) {
         resetInternal()
         state.reset()
 
@@ -302,6 +414,8 @@ internal class SpaceGateScrollTextRenderer : LineRenderer {
 
     override fun reset(state: LineState) {
         resetInternal()
+        lastLyricWidth = 0f
+        lastModelAlignedRight = false
         state.reset()
     }
 
@@ -349,10 +463,6 @@ internal class SpaceGateScrollTextRenderer : LineRenderer {
 
     private var lastTraceUnitOffset = Float.NaN
     private var lastTraceFlags = ""
-
-    private fun pxPerMs(dpPerSec: Float): Float {
-        return (dpPerSec * Resources.getSystem().displayMetrics.density) / 1000f
-    }
 
     override fun seamPlanFor(model: LyricModel, state: LineState, viewWidth: Int): SeamStripPlan? =
         layoutFor(model, viewWidth).plan(state.scrollOffset)

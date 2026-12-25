@@ -846,7 +846,7 @@
     <string name="sample_aod_next_3_translation">继续走向梦的延续</string>
     <string name="title_aod_word_sync_effect">逐字效果</string>
     <string name="title_aod_standby_word_highlight_hdr">在锁屏Standby启用高光HDR</string>
-    <string name="summary_aod_standby_word_highlight_hdr">只有支持局部HDR的设备有效</string>
+    <string name="summary_aod_standby_word_highlight_hdr">仅在屏幕硬件支持局部 HDR 的设备生效</string>
     <string name="title_aod_interlude_dots">灵动圆点</string>
     <string name="title_aod_lyric_scroll">歌词滚动</string>
     <string name="title_lock_screen_aod_style">显示样式</string>
@@ -869,11 +869,10 @@
     <string name="option_aod_standby_orientation_portrait">竖屏</string>
     <string name="option_aod_standby_orientation_landscape">横屏</string>
     <string name="title_aod_standby_animated_cover">动态封面</string>
-    <string name="summary_aod_standby_animated_cover">现仅支持 Apple Music</string>
+    <string name="summary_aod_standby_animated_cover">仅支持 Apple Music 动态封面，选择「始终」后静态封面也将铺满</string>
     <string name="option_aod_standby_animated_cover_off">不开启</string>
     <string name="option_aod_standby_animated_cover_on">开启</string>
     <string name="option_aod_standby_animated_cover_always">始终</string>
-    <string name="summary_aod_standby_animated_cover_always">非动态封面也使用该样式</string>
     <string name="title_aod_standby_lock_screen_cover_tap">锁屏封面点击进入Standby</string>
     <string name="summary_aod_standby_lyric_scroll">换句时平滑滚动到当前歌词</string>
     <string name="title_aod_standby_burn_in_protection">减少烧屏可能性</string>

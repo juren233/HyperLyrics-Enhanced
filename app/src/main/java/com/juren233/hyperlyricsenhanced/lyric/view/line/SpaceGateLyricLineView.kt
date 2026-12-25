@@ -148,6 +148,23 @@ open class SpaceGateLyricLineView(context: Context, attrs: AttributeSet? = null)
     fun setMarqueeLoopDelay(ms: Int) { scrollRenderer.loopDelayMs = ms }
     fun setMarqueeRepeatCount(count: Int) { scrollRenderer.repeatCount = count }
     fun setMarqueeStopAtEnd(stop: Boolean) { scrollRenderer.stopAtEnd = stop }
+    internal val marqueeSpeedPxPerMs: Float get() = scrollRenderer.scrollSpeed
+    internal fun setMarqueeSyncGroup(group: MarqueeSyncGroup?) {
+        scrollRenderer.refreshSyncGeometry(_model.width, getSpaceGateVirtualWidth(), _model.isAlignedRight)
+        scrollRenderer.syncGroup = group
+    }
+    internal fun restartSyncedMarquee() {
+        if (isStaticPreview || !isPlainText) return
+        if (scrollRenderer.syncGroup == null) return
+        scrollRenderer.refreshSyncGeometry(_model.width, getSpaceGateVirtualWidth(), _model.isAlignedRight)
+        lineState.reset()
+        scrollStarted = false
+        if (playbackActive && scrollUnlocked && isOverflow) {
+            startScrolling()
+        } else {
+            invalidate()
+        }
+    }
     val isPlainText: Boolean get() = _model.isPlainText
     val isInterludeIndicator: Boolean get() = interludeDotsRenderer.isIndicator(_model)
     val isWordSync: Boolean get() = !isPlainText
@@ -621,6 +638,7 @@ open class SpaceGateLyricLineView(context: Context, attrs: AttributeSet? = null)
             model.updateSizesDiagnosed(paint, MixedTypefaceText.typefaceSelector(base, narrow), preparedWidth, reason)
         }
         rightPreview.configure(textPaint, currentTypefaceSelector, backgroundColors, currentFontSignature())
+        scrollRenderer.refreshSyncGeometry(model.width, getSpaceGateVirtualWidth(), model.isAlignedRight)
     }
 
     fun relayout() {
@@ -673,6 +691,7 @@ open class SpaceGateLyricLineView(context: Context, attrs: AttributeSet? = null)
             updateColorsIfReady()
         }
         if (w != oldw && w > 0) {
+            scrollRenderer.refreshSyncGeometry(_model.width, getSpaceGateVirtualWidth(), _model.isAlignedRight)
             MarqueeDiag.d(this, "width_changed") {
                 "w=$w oldw=$oldw overflow=$isOverflow lineWidth=$lineWidth virtualWidth=${getSpaceGateVirtualWidth()}"
             }
@@ -899,6 +918,7 @@ open class SpaceGateLyricLineView(context: Context, attrs: AttributeSet? = null)
             scrollRenderer.seamX = seam.toFloat()
             syncRenderer.seamX = seam.toFloat()
         }
+        scrollRenderer.refreshSyncGeometry(model.width, getSpaceGateVirtualWidth(), model.isAlignedRight)
         // Both layout and seam must reach the renderer before capacity is evaluated.
         if (layoutChanged || seamChanged) onAvailableWidthChanged()
     }
@@ -1375,7 +1395,7 @@ open class SpaceGateLyricLineView(context: Context, attrs: AttributeSet? = null)
             lastFrameNanos = frameTimeNanos
 
             val renderer = activeRenderer
-            val changed = renderer.step(deltaNanos, _model, lineState, virtualWidth)
+            val changed = renderer.step(deltaNanos, _model, lineState, virtualWidth, frameTimeNanos)
             if (changed) {
                 postInvalidateOnAnimation()
                 siblingView?.postInvalidateOnAnimation()

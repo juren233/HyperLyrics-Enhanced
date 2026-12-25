@@ -30,9 +30,12 @@ import android.view.Gravity
 import android.widget.TextView
 import kotlin.math.roundToInt
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
+import com.juren233.hyperlyricsenhanced.lyric.view.line.InterludeDotsAnchor
 import com.juren233.hyperlyricsenhanced.lyric.view.line.InterludeDotsFrame
 import com.juren233.hyperlyricsenhanced.lyric.view.line.drawInterludeDots
 import com.juren233.hyperlyricsenhanced.lyric.view.line.interludeDotsWidth
+import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsAnchor
+import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsAnchorX
 import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsFrame
 import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsStartX
 
@@ -64,9 +67,6 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     private var keepAlive: (() -> Unit)? = null
     private var loopRunning = false
     private var lastKeepAliveMs = 0L
-
-    /** 仅全屏 Standby 开启：间奏尾段 420ms 五次平滑收束至 0x/0 alpha，不改动超级岛与卡片 AOD。 */
-    var smoothInterludeCollapse: Boolean = false
 
     /** 仅全屏 Standby 开启：在原扫光上叠加逐词上浮、柔光与长音放大，其他 AOD 调用保持原样。 */
     var standbyWordMotion: Boolean = false
@@ -174,6 +174,12 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     }
     private var clusterScaleBuf = FloatArray(8)
     private var clusterDxBuf = FloatArray(8)
+    private var lineLeftExpBuf = FloatArray(8)
+    private var lineRightExpBuf = FloatArray(8)
+    private var lineShiftBuf = FloatArray(8)
+    private var lineScaleDampBuf = FloatArray(8)
+    private var shiftedCharLeft = FloatArray(0)
+    private var shiftedCharRight = FloatArray(0)
     private val sweepColorsPool = arrayOfNulls<IntArray>(MAX_CACHED_STOPS + 1)
     private val sweepPositionsPool = arrayOfNulls<FloatArray>(MAX_CACHED_STOPS + 1)
     private val density = context.resources.displayMetrics.density
@@ -284,7 +290,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             frozenInterludeFrame = null
             if (interludeChanged || lastDrawnInterludeFrame == null) {
                 val position = AodWordProgress.currentPositionMs().coerceIn(interlude.first, interlude.last)
-                lastDrawnInterludeFrame = resolveInterludeFrameForView(position, interlude)
+                lastDrawnInterludeFrame = resolveInterludeDotsFrame(position, interlude.first, interlude.last)
             }
         } else if (!interludePlaceholderMode) {
             lastDrawnInterludeFrame = null
@@ -334,7 +340,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         lastDrawnInterludeFrame?.let { return it }
         val range = interlude ?: return null
         val position = AodWordProgress.currentPositionMs().coerceIn(range.first, range.last)
-        return resolveInterludeFrameForView(position, range)
+        return resolveInterludeDotsFrame(position, range.first, range.last)
     }
 
     /**
@@ -360,21 +366,38 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         return captured
     }
 
-    /** 返回三点指示器在当前视图坐标系下的水平视觉中心 X（用于按圆点中心缩放）。 */
-    fun resolveInterludeDotsCenterX(): Float {
+    /** 返回三点指示器在当前视图水平 gravity 对应的缩放锚点。 */
+    fun resolveInterludeDotsAnchorForView(): InterludeDotsAnchor {
+        val horizontal = gravity and Gravity.HORIZONTAL_GRAVITY_MASK
+        return resolveInterludeDotsAnchor(
+            isAlignedRight = false,
+            centerIfPossible = horizontal == Gravity.CENTER_HORIZONTAL,
+            alignRight = horizontal == Gravity.RIGHT || horizontal == Gravity.END,
+        )
+    }
+
+    /** 返回三点指示器在当前视图坐标系下的水平缩放锚点 X（左对齐锚左缘、右对齐锚右缘、居中锚中心）。 */
+    fun resolveInterludeDotsAnchorX(): Float {
         val textSize = paint.textSize
         val totalWidth = interludeDotsWidth(textSize)
         val horizontal = gravity and Gravity.HORIZONTAL_GRAVITY_MASK
+        val centerIfPossible = horizontal == Gravity.CENTER_HORIZONTAL
+        val alignRight = horizontal == Gravity.RIGHT || horizontal == Gravity.END
         val layoutWidth = layout?.width?.toFloat()
             ?: (width - compoundPaddingLeft - compoundPaddingRight).coerceAtLeast(0).toFloat()
         val startX = resolveInterludeDotsStartX(
             totalWidth = totalWidth,
             viewWidth = layoutWidth,
             isAlignedRight = false,
-            centerIfPossible = horizontal == Gravity.CENTER_HORIZONTAL,
-            alignRight = horizontal == Gravity.RIGHT || horizontal == Gravity.END,
+            centerIfPossible = centerIfPossible,
+            alignRight = alignRight,
         )
-        return compoundPaddingLeft + startX + totalWidth / 2f
+        val anchor = resolveInterludeDotsAnchor(
+            isAlignedRight = false,
+            centerIfPossible = centerIfPossible,
+            alignRight = alignRight,
+        )
+        return compoundPaddingLeft + resolveInterludeDotsAnchorX(startX, totalWidth, anchor)
     }
 
     /** 最后一个字唱完后还要留出补亮时间，帧循环跑到补满为止。 */
@@ -486,16 +509,9 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         canvas.restore()
     }
 
-    private fun resolveInterludeFrameForView(position: Long, range: LongRange): InterludeDotsFrame =
-        if (smoothInterludeCollapse) {
-            StandbyAodPolicy.resolveSmoothInterludeDotsFrame(position, range.first, range.last)
-        } else {
-            resolveInterludeDotsFrame(position, range.first, range.last)
-        }
-
     private fun drawInterlude(canvas: Canvas, layout: Layout, range: LongRange) {
         val position = AodWordProgress.currentPositionMs().coerceIn(range.first, range.last)
-        val frame = resolveInterludeFrameForView(position, range)
+        val frame = resolveInterludeDotsFrame(position, range.first, range.last)
         lastDrawnInterludeFrame = frame
         drawInterludeFrame(canvas, layout, frame)
     }
@@ -503,16 +519,23 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     private fun drawInterludeFrame(canvas: Canvas, layout: Layout, frame: InterludeDotsFrame) {
         val textSize = paint.textSize
         val horizontal = gravity and Gravity.HORIZONTAL_GRAVITY_MASK
+        val centerIfPossible = horizontal == Gravity.CENTER_HORIZONTAL
+        val alignRight = horizontal == Gravity.RIGHT || horizontal == Gravity.END
+        val anchor = resolveInterludeDotsAnchor(
+            isAlignedRight = false,
+            centerIfPossible = centerIfPossible,
+            alignRight = alignRight,
+        )
         val startX = resolveInterludeDotsStartX(
             totalWidth = interludeDotsWidth(textSize),
             viewWidth = layout.width.toFloat(),
             isAlignedRight = false,
-            centerIfPossible = horizontal == Gravity.CENTER_HORIZONTAL,
-            alignRight = horizontal == Gravity.RIGHT || horizontal == Gravity.END,
+            centerIfPossible = centerIfPossible,
+            alignRight = alignRight,
         )
         dotPaint.color = currentTextColor
         dotPaint.shader = null
-        drawInterludeDots(canvas, dotPaint, frame, textSize, startX, layout.height / 2f)
+        drawInterludeDots(canvas, dotPaint, frame, textSize, startX, layout.height / 2f, anchor = anchor)
     }
 
     /** 按当前排版量出每个字符的左右横坐标（与旧版 progressX 同一口径），再建补亮模型；排版不变时复用。 */
@@ -952,23 +975,125 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             val saveCount = if (directFullOpaque) -1 else {
                 canvas.saveLayer(layerLeft, layerTop, layerRight, layerBottom, null)
             }
+            val wordCount = words.size
+            val lineAlignment = resolveLineHorizontalAlignment(layout, line)
+            val lineRtl = plan.isLineRtl(line)
+            if (wordCount > lineShiftBuf.size) {
+                lineLeftExpBuf = FloatArray(wordCount)
+                lineRightExpBuf = FloatArray(wordCount)
+                lineShiftBuf = FloatArray(wordCount)
+                lineScaleDampBuf = FloatArray(wordCount)
+            }
+            var hasHorizontalMotion = false
+            if (wordCount > 0) {
+                for (wi in 0 until wordCount) {
+                    val w = words[wi]
+                    if (!w.emphasized) {
+                        lineLeftExpBuf[wi] = 0f
+                        lineRightExpBuf[wi] = 0f
+                    } else {
+                        var scaledWidth = 0f
+                        val cs = w.clusters
+                        for (ci in cs.indices) {
+                            val c = cs[ci]
+                            val emp = AodWordMotion.emphasisAt(c.riseStartMs, c.fallStartMs, c.phaseDurationMs, positionMs) * motionFactor
+                            scaledWidth += c.width * (1f + (w.peakScale - 1f) * emp)
+                        }
+                        val exp = ((scaledWidth - w.width) * 0.5f).coerceAtLeast(0f)
+                        lineLeftExpBuf[wi] = exp
+                        lineRightExpBuf[wi] = exp
+                        if (exp > 0.01f) hasHorizontalMotion = true
+                    }
+                }
+                AodWordMotion.computeLineWordHorizontalShifts(
+                    words = words,
+                    leftExpansions = lineLeftExpBuf,
+                    rightExpansions = lineRightExpBuf,
+                    lineLeft = lineLeft,
+                    lineRight = lineRight,
+                    availableLeft = maskLeft,
+                    availableRight = maskRight,
+                    alignment = lineAlignment,
+                    outShifts = lineShiftBuf,
+                    outScaleFactors = lineScaleDampBuf,
+                )
+                if (!hasHorizontalMotion) {
+                    for (wi in 0 until wordCount) {
+                        if (kotlin.math.abs(lineShiftBuf[wi]) > 0.01f) {
+                            hasHorizontalMotion = true
+                            break
+                        }
+                    }
+                }
+            }
+            val needShiftedMask = !directFullOpaque && lit && !full && wordCount > 0 && hasHorizontalMotion
+            val maskCharLeft: FloatArray
+            val maskCharRight: FloatArray
+            if (needShiftedMask) {
+                if (shiftedCharLeft.size < length) {
+                    shiftedCharLeft = FloatArray(length)
+                    shiftedCharRight = FloatArray(length)
+                }
+                val copyEnd = lineEnd.coerceAtMost(length)
+                for (c in lineStart.coerceAtLeast(0) until copyEnd) {
+                    shiftedCharLeft[c] = charLeft[c]
+                    shiftedCharRight[c] = charRight[c]
+                }
+                maskCharLeft = shiftedCharLeft
+                maskCharRight = shiftedCharRight
+            } else {
+                maskCharLeft = charLeft
+                maskCharRight = charRight
+            }
             if (words.isEmpty()) {
                 canvas.drawText(text, lineStart, lineEnd, lineLeft, baseline, brightPaint)
             } else {
-                for (word in words) {
+                for (wi in 0 until wordCount) {
                     drawMotionWordOpaque(
                         canvas = canvas,
                         text = text,
                         fill = fill,
                         positionMs = positionMs,
-                        word = word,
-                        isRtl = plan.isLineRtl(line),
+                        word = words[wi],
+                        isRtl = lineRtl,
                         baseline = baseline,
                         pivotOffsetFromBaseline = pivotOffsetFromBaseline,
                         opaqueRgb = opaqueRgb,
                         motionFactor = motionFactor,
                         hdrRatio = hdrRatio,
+                        wordShiftX = lineShiftBuf[wi],
+                        scaleDamping = lineScaleDampBuf[wi],
+                        outShiftedCharLeft = if (needShiftedMask) shiftedCharLeft else null,
+                        outShiftedCharRight = if (needShiftedMask) shiftedCharRight else null,
                     )
+                }
+                if (needShiftedMask) {
+                    for (wi in 1 until wordCount) {
+                        val prevWord = words[wi - 1]
+                        val nextWord = words[wi]
+                        val gapStart = prevWord.charEnd
+                        val gapEnd = nextWord.charStart.coerceAtMost(length)
+                        if (gapStart in 1 until gapEnd && nextWord.charStart < length) {
+                            val gapCount = gapEnd - gapStart
+                            if (!lineRtl) {
+                                val gapL = shiftedCharRight[gapStart - 1]
+                                val gapR = maxOf(gapL, shiftedCharLeft[nextWord.charStart])
+                                val step = (gapR - gapL) / gapCount
+                                for (g in 0 until gapCount) {
+                                    shiftedCharLeft[gapStart + g] = gapL + step * g
+                                    shiftedCharRight[gapStart + g] = gapL + step * (g + 1)
+                                }
+                            } else {
+                                val gapR = shiftedCharLeft[gapStart - 1]
+                                val gapL = minOf(gapR, shiftedCharRight[nextWord.charStart])
+                                val step = (gapR - gapL) / gapCount
+                                for (g in 0 until gapCount) {
+                                    shiftedCharRight[gapStart + g] = gapR - step * g
+                                    shiftedCharLeft[gapStart + g] = gapR - step * (g + 1)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if (!directFullOpaque) {
@@ -991,11 +1116,11 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                             lineStart = lineStart,
                             lineEnd = lineEnd,
                             textLength = length,
-                            charLeft = charLeft,
-                            charRight = charRight,
+                            charLeft = maskCharLeft,
+                            charRight = maskCharRight,
                             maskLeft = maskLeft,
                             maskRight = maskRight,
-                            isRtl = plan.isLineRtl(line),
+                            isRtl = lineRtl,
                             brightColor = bright,
                             dimColor = dimColor,
                             outColors = colors,
@@ -1026,7 +1151,8 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
 
             // 在 saveLayer/DST_IN 之外直绘 Gainmap 局部 HDR 高光层，进度严格对齐同一 AodWordFill。
             if (hdrRatio > 1.01f && lit && words.isNotEmpty()) {
-                for (word in words) {
+                for (wi in 0 until wordCount) {
+                    val word = words[wi]
                     if (!word.emphasized && !word.hasClusterGlow) continue
                     drawEmphasizedHdrOverlay(
                         canvas = canvas,
@@ -1039,8 +1165,24 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                         pivotOffsetFromBaseline = pivotOffsetFromBaseline,
                         motionFactor = motionFactor,
                         hdrRatio = hdrRatio,
+                        wordShiftX = lineShiftBuf[wi],
+                        scaleDamping = lineScaleDampBuf[wi],
                     )
                 }
+            }
+        }
+    }
+
+    private fun resolveLineHorizontalAlignment(layout: Layout, line: Int): Int {
+        val paraAlign = layout.getParagraphAlignment(line)
+        val isRtl = layout.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT
+        return when (paraAlign) {
+            Layout.Alignment.ALIGN_CENTER -> 0
+            Layout.Alignment.ALIGN_OPPOSITE -> if (isRtl) -1 else 1
+            else -> when (gravity and Gravity.HORIZONTAL_GRAVITY_MASK) {
+                Gravity.CENTER_HORIZONTAL -> 0
+                Gravity.RIGHT, Gravity.END -> 1
+                else -> -1
             }
         }
     }
@@ -1170,6 +1312,8 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         pivotOffsetFromBaseline: Float,
         motionFactor: Float,
         hdrRatio: Float,
+        wordShiftX: Float = 0f,
+        scaleDamping: Float = 1f,
     ) {
         val runs = word.glowRuns
         if (runs.isEmpty() || motionFactor <= 0.004f) return
@@ -1202,7 +1346,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                     } else {
                         0f
                     }
-                    val dstCenterX = cluster.centerX
+                    val dstCenterX = cluster.centerX + wordShiftX
                     val dstCenterY = pivotY + lift
                     val glyphLeft = dstCenterX + cached.glyphOffsetLeft
                     val glyphTop = dstCenterY + cached.glyphOffsetTop
@@ -1219,14 +1363,14 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                         positionMs = positionMs,
                         charStart = cluster.charStart,
                         charEnd = cluster.charEnd,
-                        clusterDstLeft = cluster.left,
-                        clusterDstRight = cluster.right,
+                        clusterDstLeft = cluster.left + wordShiftX,
+                        clusterDstRight = cluster.right + wordShiftX,
                         runBeginMs = run.beginMs,
                         runEndMs = run.endMs,
                         runFadeStartMs = run.fadeStartMs,
                         runFadeEndMs = run.fadeEndMs,
-                        runDstLeft = run.left,
-                        runDstRight = run.right,
+                        runDstLeft = run.left + wordShiftX,
+                        runDstRight = run.right + wordShiftX,
                         isFirstInRun = i == run.firstCluster,
                         isLastInRun = i == run.lastCluster,
                         isRtl = isRtl,
@@ -1246,7 +1390,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         for (i in 0 until count) {
             val c = clusters[i]
             val emphasis = AodWordMotion.emphasisAt(c.riseStartMs, c.fallStartMs, c.phaseDurationMs, positionMs) * motionFactor
-            scales[i] = 1f + (word.peakScale - 1f) * emphasis
+            scales[i] = 1f + (word.peakScale - 1f) * emphasis * scaleDamping
         }
         AodWordMotion.computeCenteredOffsets(clusters, scales, word.centerX, dx)
         for (run in runs) {
@@ -1258,7 +1402,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             var runDstRight = Float.NEGATIVE_INFINITY
             for (i in run.firstCluster..run.lastCluster) {
                 val c = clusters[i]
-                val cx = c.centerX + dx[i]
+                val cx = c.centerX + dx[i] + wordShiftX
                 val hw = c.width * 0.5f * scales[i]
                 if (cx - hw < runDstLeft) runDstLeft = cx - hw
                 if (cx + hw > runDstRight) runDstRight = cx + hw
@@ -1280,7 +1424,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                 } else {
                     0f
                 }
-                val dstCenterX = cluster.centerX + dx[i]
+                val dstCenterX = cluster.centerX + dx[i] + wordShiftX
                 val dstCenterY = pivotY + lift
                 val glyphLeft = dstCenterX + cached.glyphOffsetLeft * scale
                 val glyphTop = dstCenterY + cached.glyphOffsetTop * scale
@@ -1335,6 +1479,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         baselineOffsetFromPivotY: Float,
         motionFactor: Float,
         hdrRatio: Float,
+        wordShiftX: Float = 0f,
     ) {
         if (motionFactor <= 0.004f) return
         val e0 = AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 0f, positionMs, isRtl, run.fadeStartMs, run.fadeEndMs) * motionFactor
@@ -1368,7 +1513,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         for (i in run.firstCluster..run.lastCluster) {
             val cluster = clusters[i]
             val scale = scales?.get(i) ?: 1f
-            val offsetX = dx?.get(i) ?: 0f
+            val offsetX = (dx?.get(i) ?: 0f) + wordShiftX
             val dstCenterX = cluster.centerX + offsetX
             val hw = cluster.width * 0.5f * scale
             if (dstCenterX - hw < runDstLeft) runDstLeft = dstCenterX - hw
@@ -1416,7 +1561,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             ) ?: continue
             val glowBmp = cached.glowBitmap ?: continue
             val scale = scales?.get(i) ?: 1f
-            val offsetX = dx?.get(i) ?: 0f
+            val offsetX = (dx?.get(i) ?: 0f) + wordShiftX
             val lift = if (cluster.liftEnabled) {
                 AodWordMotion.liftAt(cluster.liftStartMs, positionMs, targetLiftPx) * motionFactor
             } else {
@@ -1478,10 +1623,21 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         opaqueRgb: Int,
         motionFactor: Float,
         hdrRatio: Float,
+        wordShiftX: Float = 0f,
+        scaleDamping: Float = 1f,
+        outShiftedCharLeft: FloatArray? = null,
+        outShiftedCharRight: FloatArray? = null,
     ) {
         val clusters = word.clusters
         val count = clusters.size
         if (!word.emphasized) {
+            if (outShiftedCharLeft != null && outShiftedCharRight != null && wordShiftX != 0f) {
+                val end = word.charEnd.coerceAtMost(outShiftedCharLeft.size)
+                for (c in word.charStart.coerceAtLeast(0) until end) {
+                    outShiftedCharLeft[c] = charLeft[c] + wordShiftX
+                    outShiftedCharRight[c] = charRight[c] + wordShiftX
+                }
+            }
             val pivotY = baseline + pivotOffsetFromBaseline
             val baselineOffsetFromPivotY = -pivotOffsetFromBaseline
             val colorFilter = tintFilterFor(opaqueRgb)
@@ -1504,12 +1660,13 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                     baselineOffsetFromPivotY = baselineOffsetFromPivotY,
                     motionFactor = motionFactor,
                     hdrRatio = hdrRatio,
+                    wordShiftX = wordShiftX,
                 )
             }
             for (i in 0 until count) {
                 val cluster = clusters[i]
                 if (!cluster.liftEnabled && !cluster.glowEnabled) {
-                    canvas.drawText(text, cluster.charStart, cluster.charEnd, cluster.left, baseline, brightPaint)
+                    canvas.drawText(text, cluster.charStart, cluster.charEnd, cluster.left + wordShiftX, baseline, brightPaint)
                     continue
                 }
                 val lift = if (cluster.liftEnabled) {
@@ -1527,7 +1684,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                         wantHdrRatio = hdrRatio,
                     )
                     if (cached != null) {
-                        val dstCenterX = cluster.centerX
+                        val dstCenterX = cluster.centerX + wordShiftX
                         val dstCenterY = pivotY + lift
                         val glyphLeft = dstCenterX + cached.glyphOffsetLeft
                         val glyphTop = dstCenterY + cached.glyphOffsetTop
@@ -1544,7 +1701,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                     val glowIntensity = AodWordMotion.glowIntensityAt(cluster, positionMs) * motionFactor
                     val glowAlpha = AodWordMotion.emphasisGlowAlpha(glowIntensity, motionFactor = 1f)
                     canvas.save()
-                    canvas.translate(0f, lift)
+                    canvas.translate(wordShiftX, lift)
                     brightPaint.color = opaqueRgb
                     if (glowAlpha >= 1) {
                         brightPaint.setShadowLayer(
@@ -1562,7 +1719,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                 // 普通上浮字形：1.0x 固定光栅 + 浮点 RectF 双线性，消除整数像素阶梯，且不分配柔光/HDR 图。
                 val liftCached = getOrRasterizeLiftGlyph(text, cluster.charStart, cluster.charEnd)
                 if (liftCached != null) {
-                    val left = cluster.left + liftCached.offsetLeftFromClusterLeft
+                    val left = cluster.left + wordShiftX + liftCached.offsetLeftFromClusterLeft
                     val top = baseline + liftCached.offsetTopFromBaseline + lift
                     glyphDstRect.set(
                         left,
@@ -1573,7 +1730,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                     canvas.drawBitmap(liftCached.glyphBitmap, null, glyphDstRect, bitmapPaint)
                 } else {
                     canvas.save()
-                    canvas.translate(0f, lift)
+                    canvas.translate(wordShiftX, lift)
                     canvas.drawText(text, cluster.charStart, cluster.charEnd, cluster.left, baseline, brightPaint)
                     canvas.restore()
                 }
@@ -1594,9 +1751,34 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                 phaseDurationMs = cluster.phaseDurationMs,
                 positionMs = positionMs,
             ) * motionFactor
-            scales[i] = 1f + (word.peakScale - 1f) * emphasis
+            scales[i] = 1f + (word.peakScale - 1f) * emphasis * scaleDamping
         }
         AodWordMotion.computeCenteredOffsets(clusters, scales, word.centerX, dx)
+        if (outShiftedCharLeft != null && outShiftedCharRight != null) {
+            val limit = outShiftedCharLeft.size
+            for (i in 0 until count) {
+                val cluster = clusters[i]
+                val cStart = cluster.charStart.coerceAtLeast(0)
+                val cEnd = cluster.charEnd.coerceAtMost(limit)
+                val span = cEnd - cStart
+                if (span <= 0) continue
+                val dstCenterX = cluster.centerX + dx[i] + wordShiftX
+                val halfW = cluster.width * 0.5f * scales[i]
+                val cLeft = dstCenterX - halfW
+                val cRight = dstCenterX + halfW
+                if (span == 1) {
+                    outShiftedCharLeft[cStart] = cLeft
+                    outShiftedCharRight[cStart] = cRight
+                } else {
+                    val step = (cRight - cLeft) / span
+                    for (c in cStart until cEnd) {
+                        val offset = if (isRtl) cEnd - 1 - c else c - cStart
+                        outShiftedCharLeft[c] = cLeft + step * offset
+                        outShiftedCharRight[c] = cLeft + step * (offset + 1)
+                    }
+                }
+            }
+        }
         val pivotY = baseline + pivotOffsetFromBaseline
         val baselineOffsetFromPivotY = -pivotOffsetFromBaseline
         val colorFilter = tintFilterFor(opaqueRgb)
@@ -1604,7 +1786,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         bitmapPaint.alpha = 255
         glowBitmapPaint.colorFilter = colorFilter
 
-        // 英文强化词同样使用共用空间退光柔光层（与缩放轨迹 emphasisAt 完全解耦）。
+        // 英文强化词与中文方案 A 词/成语同样使用共用空间退光柔光层。
         for (run in word.glowRuns) {
             drawRunSdrGlow(
                 canvas = canvas,
@@ -1620,6 +1802,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                 baselineOffsetFromPivotY = baselineOffsetFromPivotY,
                 motionFactor = motionFactor,
                 hdrRatio = hdrRatio,
+                wordShiftX = wordShiftX,
             )
         }
 
@@ -1640,7 +1823,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                 wantHdrRatio = hdrRatio,
             )
             if (cached != null) {
-                val dstCenterX = cluster.centerX + dx[i]
+                val dstCenterX = cluster.centerX + dx[i] + wordShiftX
                 val dstCenterY = pivotY + lift
                 val glyphLeft = dstCenterX + cached.glyphOffsetLeft * scale
                 val glyphTop = dstCenterY + cached.glyphOffsetTop * scale
@@ -1656,7 +1839,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                 val glowIntensity = AodWordMotion.glowIntensityAt(cluster, positionMs) * motionFactor
                 val glowAlpha = AodWordMotion.emphasisGlowAlpha(glowIntensity, motionFactor = 1f)
                 canvas.save()
-                canvas.translate(dx[i], lift)
+                canvas.translate(dx[i] + wordShiftX, lift)
                 if (scale != 1f) canvas.scale(scale, scale, cluster.centerX, pivotY)
                 brightPaint.color = opaqueRgb
                 if (glowAlpha >= 1) {

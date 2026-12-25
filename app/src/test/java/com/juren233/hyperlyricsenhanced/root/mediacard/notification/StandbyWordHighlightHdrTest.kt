@@ -29,6 +29,8 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod.AodSettingsSpec
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.aod.AodSettingsState
 import java.io.File
 import java.io.FileOutputStream
+import java.time.Duration
+import java.util.concurrent.Executor
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,6 +46,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowChoreographer
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -56,9 +59,15 @@ class StandbyWordHighlightHdrTest {
         var ratioAvailable: Boolean = true,
         var currentRatio: Float = 1f,
         var highestRatio: Float = 1f,
+        var supportsRatioListener: Boolean = true,
     ) : StandbyHdrWindowController.DisplayProbe {
         var lastSnapshotSdk: Int = -1
         var highestRatioReadCount: Int = 0
+        var ratioListenerRegisterCount: Int = 0
+        var ratioListenerUnregisterCount: Int = 0
+        private val activeListeners = mutableListOf<Pair<Executor, () -> Unit>>()
+
+        val activeRatioListenerCount: Int get() = activeListeners.size
 
         override fun getDisplay(view: View): Display? = displayProvider()
 
@@ -76,6 +85,31 @@ class StandbyWordHighlightHdrTest {
                 currentRatio = currentRatio,
                 highestRatio = effectiveHighest,
             )
+        }
+
+        override fun registerHdrSdrRatioListener(
+            display: Display,
+            sdkInt: Int,
+            executor: Executor,
+            onChanged: () -> Unit,
+        ): (() -> Unit)? {
+            if (!supportsRatioListener || sdkInt < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || !ratioAvailable) {
+                return null
+            }
+            val entry = executor to onChanged
+            activeListeners += entry
+            ratioListenerRegisterCount++
+            return {
+                if (activeListeners.remove(entry)) {
+                    ratioListenerUnregisterCount++
+                }
+            }
+        }
+
+        fun dispatchHdrSdrRatioChanged() {
+            activeListeners.toList().forEach { (executor, callback) ->
+                executor.execute { callback() }
+            }
         }
     }
 
@@ -128,7 +162,7 @@ class StandbyWordHighlightHdrTest {
             loadStringFromXml("src/main/res/values/strings.xml", "title_aod_standby_word_highlight_hdr"),
         )
         assertEquals(
-            "只有支持局部HDR的设备有效",
+            "仅在屏幕硬件支持局部 HDR 的设备生效",
             loadStringFromXml("src/main/res/values/strings.xml", "summary_aod_standby_word_highlight_hdr"),
         )
         val context = RuntimeEnvironment.getApplication()
@@ -140,7 +174,7 @@ class StandbyWordHighlightHdrTest {
         }.getOrNull()
         if (compiledTitle != null) {
             assertEquals("在锁屏Standby启用高光HDR", compiledTitle)
-            assertEquals("只有支持局部HDR的设备有效", compiledSummary)
+            assertEquals("仅在屏幕硬件支持局部 HDR 的设备生效", compiledSummary)
         }
         assertFalse(RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_WORD_HIGHLIGHT_HDR)
         assertTrue(
@@ -614,7 +648,8 @@ class StandbyWordHighlightHdrTest {
         assertTrue("Mid-word total HDR draws must stay bounded (<= 24), got ${enMidWord.size}", enMidWord.size in 2..24)
         assertEquals("Leftmost sung letter should hit full 255 without pulse dip", 255, enMidWord.minByOrNull { it.left }!!.alpha)
 
-        // 2) 中文单字与多字 "爱歌"（0..3000ms，每字 1500ms）：不缩放、字内左右分亮度、不重启。
+        // 2) 中文单字与多字 "爱歌"（0..3000ms，每字 1500ms）：方案 A 启用整词柔光 + 缩放，字内左右分亮度、不重启。
+        com.juren233.hyperlyricsenhanced.common.lyric.ChineseLyricWordSegmenter.warmUp(activity)
         val cnText = "爱歌"
         val cnWords = listOf(LyricWord(begin = 0L, end = 3_000L, text = cnText))
         val (_, cnStart) = drawHdrFrame(cnText, cnWords, posMs = 0L)
@@ -627,8 +662,42 @@ class StandbyWordHighlightHdrTest {
 
         val (_, cnMidSecond) = drawHdrFrame(cnText, cnWords, posMs = 2_250L)
         assertTrue(cnMidSecond.isNotEmpty())
-        assertEquals("First Han char must stay full 255 while second sweeps", 255, cnMidSecond.minByOrNull { it.left }!!.alpha)
-        assertEquals("Chinese HDR glyph height must not scale", sortedCn.first().dstHeight, cnMidSecond.first().dstHeight, 0.05f)
+        val sortedCnSecond = cnMidSecond.sortedBy { it.left }
+        // "爱"(0..1500) 与 "歌"(1500..3000) 被正确切分为两词：t=2250ms 时 "爱" 已退光，"歌" 正在扫入并缩放。
+        assertTrue(
+            "Second Han char '歌' should be actively sweeping HDR at 2250ms, got $sortedCnSecond",
+            sortedCnSecond.first().alpha in 100..255,
+        )
+        // "爱歌"(0..3000) 经 HMM 聚合成两字词时，t=2250ms 首字保持满 HDR，次字正在扫入并保持缩放区间 [1.0, 1.14]。
+        assertTrue(
+            "Chinese HDR glyph must scale smoothly under Scheme A within [1.0, 1.14]: first=${sortedCn.first().dstHeight} second=${sortedCnSecond.first().dstHeight}",
+            sortedCnSecond.first().dstHeight >= sortedCn.first().dstHeight - 0.5f &&
+                sortedCnSecond.first().dstHeight <= sortedCn.first().dstHeight * AodWordMotion.SCALE_MAX + 0.5f,
+        )
+
+        // 中文两字词 "我们"（0..3000ms）：整词共享一个 GlowRun，扫到第二字时第一字仍保持满 HDR 255。
+        val pairText = "我们"
+        val pairWords = listOf(LyricWord(begin = 0L, end = 3_000L, text = pairText))
+        val (_, pairMidSecond) = drawHdrFrame(pairText, pairWords, posMs = 2_250L)
+        assertTrue(pairMidSecond.isNotEmpty())
+        assertEquals("First char of 2-char Chinese word must stay full 255 while second sweeps", 255, pairMidSecond.minByOrNull { it.left }!!.alpha)
+
+        // 中文四字成语 "海阔天空"（1600ms）：整词连续 HDR 高光 + 缩放 + 退光，不拆成 2+2。
+        val idiomText = "海阔天空"
+        val idiomWords = listOf(
+            LyricWord(begin = 0L, end = 300L, text = "海"),
+            LyricWord(begin = 300L, end = 600L, text = "阔"),
+            LyricWord(begin = 600L, end = 1_000L, text = "天"),
+            LyricWord(begin = 1_000L, end = 1_600L, text = "空"),
+        )
+        val (_, idiomEnd) = drawHdrFrame(idiomText, idiomWords, posMs = 1_600L)
+        val sortedIdiomEnd = idiomEnd.sortedBy { it.left }
+        assertTrue("Expected whole idiom HDR glow at end, got $sortedIdiomEnd", sortedIdiomEnd.isNotEmpty() && sortedIdiomEnd.first().alpha >= 250)
+        val (_, idiomTrail) = drawHdrFrame(idiomText, idiomWords, posMs = 1_900L)
+        val sortedIdiomTrail = idiomTrail.sortedBy { it.left }
+        assertTrue("Idiom HDR must sweep L->R on exit: $sortedIdiomTrail", sortedIdiomTrail.size >= 2 && sortedIdiomTrail.first().alpha < sortedIdiomTrail.last().alpha)
+        val (_, idiomAfter) = drawHdrFrame(idiomText, idiomWords, posMs = 2_220L)
+        assertEquals(0, idiomAfter.size)
 
         // 词末保持满光（包络不提前衰减，左侧满亮；右侧按 AodWordFill 自身 300ms 柔边收尾），退光期从左向右扫退。
         val (_, cnEnd) = drawHdrFrame(cnText, cnWords, posMs = 3_000L)
@@ -1049,5 +1118,632 @@ class StandbyWordHighlightHdrTest {
         overlay.release()
         LyriconDataBridge.currentLyricLine = null
         LyriconDataBridge.currentPosition = 0L
+    }
+
+    @Test
+    fun `sdr dst-in sweep mask tracks scaled and shifted Chinese idiom bounds without dimming expanded right edge`() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        com.juren233.hyperlyricsenhanced.common.lyric.ChineseLyricWordSegmenter.warmUp(activity)
+        val view = AodWordSyncTextView(activity).apply {
+            includeFontPadding = false
+            gravity = android.view.Gravity.START or android.view.Gravity.TOP
+            setTextColor(Color.WHITE)
+            textSize = 30f
+            standbyWordMotion = true
+            standbyBackgroundRow = false
+            standbyWordHighlightHdr = false
+        }
+        val text = "海阔天空是我"
+        val words = listOf(
+            LyricWord(begin = 0L, end = 500L, text = "海"),
+            LyricWord(begin = 500L, end = 1_000L, text = "阔"),
+            LyricWord(begin = 1_000L, end = 1_500L, text = "天"),
+            LyricWord(begin = 1_500L, end = 2_000L, text = "空"),
+            LyricWord(begin = 2_000L, end = 2_300L, text = "是"),
+            LyricWord(begin = 2_300L, end = 2_600L, text = "我"),
+        )
+        val w = 1080
+        val h = 240
+        view.text = text
+        LyriconDataBridge.currentPosition = 2_000L
+        view.bindWordSync("standby_main", text, words, playing = true, wordMotionEligible = true) {}
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+        )
+        view.layout(0, 0, w, h)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.BLACK)
+        view.draw(canvas)
+
+        val charRightField = AodWordSyncTextView::class.java.getDeclaredField("charRight").apply { isAccessible = true }
+        val shiftedLeftField = AodWordSyncTextView::class.java.getDeclaredField("shiftedCharLeft").apply { isAccessible = true }
+        val shiftedRightField = AodWordSyncTextView::class.java.getDeclaredField("shiftedCharRight").apply { isAccessible = true }
+        val unshiftedRight = charRightField.get(view) as FloatArray
+        val shiftedLeft = shiftedLeftField.get(view) as FloatArray
+        val shiftedRight = shiftedRightField.get(view) as FloatArray
+
+        // 左对齐 4 字成语放大 1.14x 后，第 4 字 "空" 实际右缘应远超未缩放 charRight[3]。
+        assertTrue(
+            "Expected expanded right edge of '空' (${shiftedRight[3]}) > unshifted (${unshiftedRight[3]}) + 20px",
+            shiftedRight[3] > unshiftedRight[3] + 20f,
+        )
+
+        fun maxLumaInX(xStart: Int, xEnd: Int): Int {
+            var best = 0
+            val xs = xStart.coerceIn(0, w - 1)
+            val xe = xEnd.coerceIn(xs + 1, w)
+            for (y in 0 until h) {
+                for (x in xs until xe) {
+                    val r = Color.red(bmp.getPixel(x, y))
+                    if (r > best) best = r
+                }
+            }
+            return best
+        }
+
+        // 在超出未缩放右缘的扩展区间内，"空" 已唱完（词尾含 AodWordFill 300ms 柔边），SDR DST_IN 遮罩必须保持高亮（远高于 40% 暗态 ~102）。
+        val expandedZoneMaxAtEnd = maxLumaInX((unshiftedRight[3] + 4f).toInt(), (shiftedRight[3] - 4f).toInt())
+        assertTrue(
+            "Expanded right edge of sung '空' at word end must stay bright (>= 200, not 40% dim ~102), got $expandedZoneMaxAtEnd",
+            expandedZoneMaxAtEnd >= 200,
+        )
+        // 未唱到的第 6 字 "我"（位于右移后的 shiftedLeft[5]..shiftedRight[5]）仍应保持未唱暗态（<= 140）。
+        val unsungZoneMax = maxLumaInX((shiftedLeft[5] + 4f).toInt(), (shiftedRight[5] - 4f).toInt())
+        assertTrue(
+            "Shifted unsung '我' must stay dim (<= 140), got $unsungZoneMax",
+            unsungZoneMax in 40..140,
+        )
+
+        // 再推进 150ms 至 t=2150ms："空" 柔边完全扫过且成语仍在回落放大态，"我" 仍未开唱，扩展右缘须达满亮 (>= 245)。
+        LyriconDataBridge.currentPosition = 2_150L
+        canvas.drawColor(Color.BLACK)
+        view.draw(canvas)
+        val shiftedLeftMid = shiftedLeftField.get(view) as FloatArray
+        val shiftedRightMid = shiftedRightField.get(view) as FloatArray
+        assertTrue(
+            "Expected '空' still expanded at t=2150ms (${shiftedRightMid[3]} > ${unshiftedRight[3]} + 10px)",
+            shiftedRightMid[3] > unshiftedRight[3] + 10f,
+        )
+        val expandedZoneMaxMid = maxLumaInX((unshiftedRight[3] + 4f).toInt(), (shiftedRightMid[3] - 4f).toInt())
+        assertTrue(
+            "Expanded right edge of fully settled '空' must hit full brightness (>= 245), got $expandedZoneMaxMid",
+            expandedZoneMaxMid >= 245,
+        )
+        val unsungZoneMaxMid = maxLumaInX((shiftedLeftMid[5] + 4f).toInt(), (shiftedRightMid[5] - 4f).toInt())
+        assertTrue(
+            "Shifted unsung '我' at t=2150ms must remain dim (<= 140), got $unsungZoneMaxMid",
+            unsungZoneMaxMid in 40..140,
+        )
+
+        bmp.recycle()
+        LyriconDataBridge.currentLyricLine = null
+        LyriconDataBridge.currentPosition = 0L
+    }
+
+    @Test
+    fun `hdr whole-word highlight works for japanese mixed words and korean aggregated eojeol`() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWordSegmenter.warmUp(activity)
+        val view = AodWordSyncTextView(activity).apply {
+            includeFontPadding = false
+            setTextColor(Color.WHITE)
+            textSize = 28f
+            standbyWordMotion = true
+            standbyBackgroundRow = false
+            standbyWordHighlightHdr = true
+            standbyWordHighlightHdrRatio = 2.5f
+        }
+        val w = 900
+        val h = 160
+        val host = FrameLayout(activity)
+        activity.setContentView(host)
+        host.addView(view, FrameLayout.LayoutParams(w, h))
+        shadowOf(Looper.getMainLooper()).idle()
+
+        fun drawHdr(text: String, words: List<LyricWord>, posMs: Long): List<RecordedHdrDraw> {
+            view.text = text
+            LyriconDataBridge.currentPosition = posMs
+            view.bindWordSync("main", text, words, playing = false, wordMotionEligible = true) {}
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, w, h)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
+            val rec = RecordingHwCanvas(bmp)
+            view.draw(rec)
+            bmp.recycle()
+            return rec.hdrDraws
+        }
+
+        // 日文混合词 `愛してる`（1600ms >= 1400ms）：整词 HDR 高光 + 缩放
+        val jaText = "愛してる"
+        val jaWords = listOf(
+            LyricWord(begin = 0L, end = 400L, text = "愛"),
+            LyricWord(begin = 400L, end = 800L, text = "し"),
+            LyricWord(begin = 800L, end = 1_200L, text = "て"),
+            LyricWord(begin = 1_200L, end = 1_600L, text = "る"),
+        )
+        assertEquals(0, drawHdr(jaText, jaWords, 0L).size)
+        val jaEnd = drawHdr(jaText, jaWords, 1_600L).sortedBy { it.left }
+        assertTrue("Japanese '愛してる' must emit whole-word HDR draws at end, got $jaEnd", jaEnd.isNotEmpty() && jaEnd.first().alpha >= 250)
+        assertEquals(0, drawHdr(jaText, jaWords, 2_220L).size)
+
+        // 韩文逐音节 `사+랑+해`（1500ms >= 1350ms）：聚合为整词 HDR 高光 + 缩放
+        val koText = "사랑해"
+        val koWords = listOf(
+            LyricWord(begin = 0L, end = 500L, text = "사"),
+            LyricWord(begin = 500L, end = 1_000L, text = "랑"),
+            LyricWord(begin = 1_000L, end = 1_500L, text = "해"),
+        )
+        assertEquals(0, drawHdr(koText, koWords, 0L).size)
+        val koEnd = drawHdr(koText, koWords, 1_500L).sortedBy { it.left }
+        assertTrue("Korean '사랑해' must emit whole-word HDR draws at end, got $koEnd", koEnd.isNotEmpty() && koEnd.first().alpha >= 250)
+        assertEquals(0, drawHdr(koText, koWords, 2_120L).size)
+
+        // 中文五字成语 `一去不复返`（1600ms >= 1500ms）：整词 HDR 高光
+        val zh5Text = "一去不复返"
+        val zh5Words = zh5Text.mapIndexed { idx, ch ->
+            LyricWord(begin = idx * 320L, end = (idx + 1) * 320L, text = ch.toString())
+        }
+        val zh5End = drawHdr(zh5Text, zh5Words, 1_600L).sortedBy { it.left }
+        assertTrue("5-char Chinese idiom '一去不复返' must emit whole-word HDR draws, got $zh5End", zh5End.isNotEmpty() && zh5End.first().alpha >= 250)
+
+        LyriconDataBridge.currentLyricLine = null
+        LyriconDataBridge.currentPosition = 0L
+    }
+
+    private fun buildPreparedLineForHdrTest(
+        line: com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine,
+        isInterlude: Boolean = false,
+    ): StandbyPreparedLine = StandbyPreparedLine(
+        sourceLine = line,
+        content = AodLyricContent(
+            main = line.text.orEmpty(),
+            translation = "",
+            backing = "",
+            backingTranslation = "",
+            overlappingMain = "",
+            overlappingTranslation = "",
+            overlappingBacking = "",
+            overlappingBackingTranslation = "",
+            next = "",
+            mainAlignment = AodLyricAlignment.LEFT,
+            backingAlignment = AodLyricAlignment.LEFT,
+            overlappingAlignment = AodLyricAlignment.LEFT,
+            overlappingBackingAlignment = AodLyricAlignment.LEFT,
+            nextAlignment = AodLyricAlignment.CENTER,
+        ),
+        isInterlude = isInterlude,
+        isNextSongPreview = false,
+    )
+
+    private fun readOverlayRowHdrState(overlay: StandbyOverlay): List<Pair<Boolean, Float>> {
+        val field = overlay.javaClass.getDeclaredField("itemViews").apply { isAccessible = true }
+        val items = field.get(overlay) as List<*>
+        return items.map { item ->
+            val main = item!!.javaClass.getDeclaredField("main").apply { isAccessible = true }.get(item) as AodWordSyncTextView
+            main.standbyWordHighlightHdr to main.standbyWordHighlightHdrRatio
+        }
+    }
+
+    @Test
+    fun `async hdr headroom rise after COLOR_MODE_HDR request enables first line immediately via display listener without rebind`() {
+        try {
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            val host = FrameLayout(activity)
+            activity.setContentView(host, FrameLayout.LayoutParams(1080, 2400))
+            val overlay = NotificationMediaAodLyricHooker.createStandbyOverlay(host, activity)
+            val fakeDisplay = activity.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            shadowOf(fakeDisplay).setState(Display.STATE_ON)
+            host.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            host.layout(0, 0, 1080, 2400)
+            shadowOf(Looper.getMainLooper()).idle()
+            ShadowChoreographer.setPaused(true)
+
+            val windowRoot = overlay.root.rootView
+            // 复现真实冷启动：首次申请 COLOR_MODE_HDR 当下系统 display.hdrSdrRatio 仍为 1.0f。
+            val probe = FakeDisplayProbe({ fakeDisplay }, isHdr = true, ratioAvailable = true, currentRatio = 1.0f, highestRatio = 5.0f)
+            val ops = FakeWindowOps().apply { hostColorMode[windowRoot] = ActivityInfo.COLOR_MODE_DEFAULT }
+            overlay.hdrWindowController = StandbyHdrWindowController(sdkInt = 36, displayProbe = probe, windowOps = ops)
+
+            val line1 = com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine(
+                begin = 15_000L,
+                end = 19_000L,
+                text = "关于爱的定义",
+                words = listOf(
+                    LyricWord(begin = 15_000L, end = 16_000L, text = "关于"),
+                    LyricWord(begin = 16_000L, end = 19_000L, text = "爱的定义"),
+                ),
+            )
+            LyriconDataBridge.currentLyricLine = line1
+            LyriconDataBridge.currentPosition = 15_100L
+            val prefs = activity.getSharedPreferences("test_hdr_async_listener", Context.MODE_PRIVATE).apply {
+                edit(commit = true) { clear() }
+            }
+            val style = lockScreenAodTextStyle(prefs).copy(
+                standbyWordSyncEffect = true,
+                standbyWordHighlightHdr = true,
+            )
+
+            overlay.setHdrDisplayStateAllowed(true)
+            overlay.setManualLockScreenMode(
+                touchExitEnabled = true,
+                preventScreenOffEnabled = false,
+                exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+                onManualExitRequested = null,
+            )
+            overlay.bind(
+                title = "关于爱的定义",
+                artist = "方大同",
+                packageName = "com.apple.android.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = LyriconDataBridge.LyricTimelineSnapshot(
+                    version = 1,
+                    songVersion = 1,
+                    isTextMode = false,
+                    lines = listOf(line1),
+                    currentIndex = 0,
+                ),
+                preparedLines = listOf(buildPreparedLineForHdrTest(line1)),
+                activeIndex = 0,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+                prefsOverride = prefs,
+            )
+
+            // 首帧已发出 COLOR_MODE_HDR 并挂上 Display 监听，但因当前比值=1.0f 暂不叠印 HDR。
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            assertEquals(1, ops.applyCalls.size)
+            assertEquals(1, probe.activeRatioListenerCount)
+            assertFalse(overlay.hdrWindowController.isHdrWindowActive)
+            assertEquals(listOf(false to 1f), readOverlayRowHdrState(overlay))
+
+            // 模拟 16ms 后（早于 50ms 兜底重查）系统回调 Display.hdrSdrRatio 变化（不换句、不重新 bind）。
+            probe.currentRatio = 2.0f
+            probe.dispatchHdrSdrRatioChanged()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16L))
+
+            assertTrue(
+                "First line must activate HDR automatically when Display ratio rises",
+                overlay.hdrWindowController.isHdrWindowActive,
+            )
+            assertEquals(listOf(true to 2.5f), readOverlayRowHdrState(overlay))
+            assertEquals("Must not issue redundant updateViewLayout calls", 1, ops.applyCalls.size)
+
+            // 退出/息屏释放后必须立即注销 Display 监听并清除行级 HDR。
+            overlay.setHdrDisplayStateAllowed(false)
+            assertEquals(ActivityInfo.COLOR_MODE_DEFAULT, ops.hostColorMode[windowRoot])
+            assertEquals(0, probe.activeRatioListenerCount)
+            assertEquals(1, probe.ratioListenerUnregisterCount)
+            assertEquals(listOf(false to 1f), readOverlayRowHdrState(overlay))
+
+            overlay.release()
+        } finally {
+            ShadowChoreographer.setPaused(false)
+            LyriconDataBridge.currentLyricLine = null
+            LyriconDataBridge.currentPosition = 0L
+        }
+    }
+
+    @Test
+    fun `bounded headroom recheck enables first line when display ratio listener is unavailable`() {
+        try {
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            val host = FrameLayout(activity)
+            activity.setContentView(host, FrameLayout.LayoutParams(1080, 2400))
+            val overlay = NotificationMediaAodLyricHooker.createStandbyOverlay(host, activity)
+            val fakeDisplay = activity.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            shadowOf(fakeDisplay).setState(Display.STATE_ON)
+            host.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            host.layout(0, 0, 1080, 2400)
+            shadowOf(Looper.getMainLooper()).idle()
+            ShadowChoreographer.setPaused(true)
+
+            val windowRoot = overlay.root.rootView
+            val probe = FakeDisplayProbe(
+                displayProvider = { fakeDisplay },
+                isHdr = true,
+                ratioAvailable = true,
+                currentRatio = 1.0f,
+                highestRatio = 5.0f,
+                supportsRatioListener = false,
+            )
+            val ops = FakeWindowOps().apply { hostColorMode[windowRoot] = ActivityInfo.COLOR_MODE_DEFAULT }
+            overlay.hdrWindowController = StandbyHdrWindowController(sdkInt = 35, displayProbe = probe, windowOps = ops)
+
+            val line1 = com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine(
+                begin = 0L,
+                end = 3_000L,
+                text = "love",
+                words = listOf(LyricWord(begin = 0L, end = 3_000L, text = "love")),
+            )
+            LyriconDataBridge.currentLyricLine = line1
+            LyriconDataBridge.currentPosition = 100L
+            val prefs = activity.getSharedPreferences("test_hdr_recheck", Context.MODE_PRIVATE).apply {
+                edit(commit = true) { clear() }
+            }
+            val style = lockScreenAodTextStyle(prefs).copy(
+                standbyWordSyncEffect = true,
+                standbyWordHighlightHdr = true,
+            )
+
+            overlay.setHdrDisplayStateAllowed(true)
+            overlay.setManualLockScreenMode(
+                touchExitEnabled = true,
+                preventScreenOffEnabled = false,
+                exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+                onManualExitRequested = null,
+            )
+            overlay.bind(
+                title = "Song",
+                artist = "Artist",
+                packageName = "com.apple.android.music",
+                artworkIcon = null,
+                fallbackAlbumDrawable = null,
+                timeline = LyriconDataBridge.LyricTimelineSnapshot(
+                    version = 1,
+                    songVersion = 1,
+                    isTextMode = false,
+                    lines = listOf(line1),
+                    currentIndex = 0,
+                ),
+                preparedLines = listOf(buildPreparedLineForHdrTest(line1)),
+                activeIndex = 0,
+                style = style,
+                simplifyTraditional = false,
+                removeCjkSpaces = false,
+                playing = true,
+                aodActive = true,
+                mainTypeface = null,
+                secondaryTypeface = null,
+                prefsOverride = prefs,
+            )
+
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            assertEquals(listOf(false to 1f), readOverlayRowHdrState(overlay))
+
+            // 40ms 后系统拉高比值至 1.9f，但未触发 Display 回调；有界兜底重查在 50ms 触发并补开第一句 HDR。
+            probe.currentRatio = 1.9f
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60L))
+
+            assertTrue(overlay.hdrWindowController.isHdrWindowActive)
+            assertEquals(listOf(true to 1.9f), readOverlayRowHdrState(overlay))
+            assertEquals(1, ops.applyCalls.size)
+
+            overlay.release()
+        } finally {
+            ShadowChoreographer.setPaused(false)
+            LyriconDataBridge.currentLyricLine = null
+            LyriconDataBridge.currentPosition = 0L
+        }
+    }
+
+    @Test
+    fun `song switch buffering intro interlude and inter-line gap keep HDR window warm while pause timeout or screen-off releases`() {
+        try {
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            val host = FrameLayout(activity)
+            activity.setContentView(host, FrameLayout.LayoutParams(1080, 2400))
+            val overlay = NotificationMediaAodLyricHooker.createStandbyOverlay(host, activity)
+            val fakeDisplay = activity.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            shadowOf(fakeDisplay).setState(Display.STATE_ON)
+            host.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY),
+            )
+            host.layout(0, 0, 1080, 2400)
+            shadowOf(Looper.getMainLooper()).idle()
+            ShadowChoreographer.setPaused(true)
+
+            val windowRoot = overlay.root.rootView
+            val probe = FakeDisplayProbe({ fakeDisplay }, isHdr = true, ratioAvailable = true, currentRatio = 2.5f, highestRatio = 5.0f)
+            val ops = FakeWindowOps().apply { hostColorMode[windowRoot] = ActivityInfo.COLOR_MODE_DEFAULT }
+            overlay.hdrWindowController = StandbyHdrWindowController(sdkInt = 36, displayProbe = probe, windowOps = ops)
+
+            val songALine = com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine(
+                begin = 0L,
+                end = 4_000L,
+                text = "Hello",
+                words = listOf(LyricWord(begin = 0L, end = 4_000L, text = "Hello")),
+            )
+            val songBIntro = com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine(
+                begin = 0L,
+                end = 15_000L,
+                text = "•••",
+                words = null,
+                metadata = com.juren233.hyperlyricsenhanced.lyric.model.LyricMetadata(
+                    mapOf(com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys.INSTRUMENTAL to "true")
+                ),
+            )
+            val songBLine1 = com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine(
+                begin = 15_000L,
+                end = 19_000L,
+                text = "第一句高光",
+                words = listOf(
+                    LyricWord(begin = 15_000L, end = 16_000L, text = "第一句"),
+                    LyricWord(begin = 16_000L, end = 19_000L, text = "高光"),
+                ),
+            )
+            val songBLine2 = com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine(
+                begin = 21_000L,
+                end = 25_000L,
+                text = "第二句高光",
+                words = listOf(
+                    LyricWord(begin = 21_000L, end = 22_000L, text = "第二句"),
+                    LyricWord(begin = 22_000L, end = 25_000L, text = "高光"),
+                ),
+            )
+            val songBTimeline = LyriconDataBridge.LyricTimelineSnapshot(
+                version = 2,
+                songVersion = 2,
+                isTextMode = false,
+                lines = listOf(songBIntro, songBLine1, songBLine2),
+                currentIndex = 0,
+            )
+            val songBPrepared = listOf(
+                buildPreparedLineForHdrTest(songBIntro, isInterlude = true),
+                buildPreparedLineForHdrTest(songBLine1),
+                buildPreparedLineForHdrTest(songBLine2),
+            )
+            val prefs = activity.getSharedPreferences("test_hdr_warmth", Context.MODE_PRIVATE).apply {
+                edit(commit = true) { clear() }
+            }
+            val style = lockScreenAodTextStyle(prefs).copy(
+                standbyWordSyncEffect = true,
+                standbyWordHighlightHdr = true,
+            )
+
+            overlay.setHdrDisplayStateAllowed(true)
+            overlay.setManualLockScreenMode(
+                touchExitEnabled = true,
+                preventScreenOffEnabled = false,
+                exitMode = RootConstants.DEFAULT_HOOK_LOCK_SCREEN_AOD_STANDBY_MANUAL_EXIT_MODE,
+                onManualExitRequested = null,
+            )
+
+            fun bindSong(
+                title: String,
+                timeline: LyriconDataBridge.LyricTimelineSnapshot,
+                prepared: List<StandbyPreparedLine>,
+                activeIndex: Int,
+                playing: Boolean,
+            ) {
+                overlay.bind(
+                    title = title,
+                    artist = "Artist",
+                    packageName = "com.apple.android.music",
+                    artworkIcon = null,
+                    fallbackAlbumDrawable = null,
+                    timeline = timeline,
+                    preparedLines = prepared,
+                    activeIndex = activeIndex,
+                    style = style,
+                    simplifyTraditional = false,
+                    removeCjkSpaces = false,
+                    playing = playing,
+                    aodActive = true,
+                    mainTypeface = null,
+                    secondaryTypeface = null,
+                    prefsOverride = prefs,
+                )
+            }
+
+            // 1) 歌曲 A 正常播放：窗口进入 COLOR_MODE_HDR 且行级 HDR 激活。
+            LyriconDataBridge.currentLyricLine = songALine
+            LyriconDataBridge.currentPosition = 1_000L
+            bindSong(
+                title = "Song A",
+                timeline = LyriconDataBridge.LyricTimelineSnapshot(
+                    version = 1,
+                    songVersion = 1,
+                    isTextMode = false,
+                    lines = listOf(songALine),
+                    currentIndex = 0,
+                ),
+                prepared = listOf(buildPreparedLineForHdrTest(songALine)),
+                activeIndex = 0,
+                playing = true,
+            )
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            assertEquals(1, ops.applyCalls.size)
+            assertTrue(readOverlayRowHdrState(overlay).single().first)
+
+            // 2) 切歌瞬间 BUFFERING（playing=false 且当前行暂空）：行级 HDR 立即关闭，窗口 COLOR_MODE_HDR 在宽限内保持保温不拆装。
+            LyriconDataBridge.currentLyricLine = null
+            bindSong(
+                title = "Song B",
+                timeline = LyriconDataBridge.LyricTimelineSnapshot(
+                    version = 1,
+                    songVersion = 2,
+                    isTextMode = false,
+                    lines = emptyList(),
+                    currentIndex = -1,
+                ),
+                prepared = emptyList(),
+                activeIndex = -1,
+                playing = false,
+            )
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            assertEquals("Buffering must not tear down COLOR_MODE_HDR", 1, ops.applyCalls.size)
+            assertTrue(readOverlayRowHdrState(overlay).none { it.first })
+
+            // 3) 150ms 后 Song B 起播进入 15s 前奏（当前行无逐字，但整首有逐字歌词）：窗口保持 COLOR_MODE_HDR，行级 HDR 保持关闭。
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(150L))
+            LyriconDataBridge.currentLyricLine = songBIntro
+            LyriconDataBridge.currentPosition = 500L
+            bindSong("Song B", songBTimeline, songBPrepared, activeIndex = 0, playing = true)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(2_000L))
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            assertEquals("Intro of word-sync song must keep COLOR_MODE_HDR warm without churning", 1, ops.applyCalls.size)
+            assertTrue("Intro row must not enable Gainmap", readOverlayRowHdrState(overlay).none { it.first })
+
+            // 4) 第一句开唱：窗口已保温，帧 0 立刻激活第一句 HDR。
+            LyriconDataBridge.currentLyricLine = songBLine1
+            LyriconDataBridge.currentPosition = 15_100L
+            bindSong("Song B", songBTimeline.copy(currentIndex = 1), songBPrepared, activeIndex = 1, playing = true)
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            assertEquals(1, ops.applyCalls.size)
+            assertEquals(listOf(false to 1f, true to 2.5f, false to 1f), readOverlayRowHdrState(overlay))
+
+            // 5) 第一句与第二句之间短暂空白（currentLyricLine=null）：窗口仍保温，行级立即关闭；第二句开唱帧 0 即亮 HDR。
+            LyriconDataBridge.currentLyricLine = null
+            LyriconDataBridge.currentPosition = 19_500L
+            bindSong("Song B", songBTimeline.copy(currentIndex = 1), songBPrepared, activeIndex = 1, playing = true)
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            assertTrue(readOverlayRowHdrState(overlay).none { it.first })
+
+            LyriconDataBridge.currentLyricLine = songBLine2
+            LyriconDataBridge.currentPosition = 21_100L
+            bindSong("Song B", songBTimeline.copy(currentIndex = 2), songBPrepared, activeIndex = 2, playing = true)
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            assertEquals(1, ops.applyCalls.size)
+            assertEquals(listOf(false to 1f, false to 1f, true to 2.5f), readOverlayRowHdrState(overlay))
+
+            // 6) 真正暂停超过宽限（1200ms）：自动释放 COLOR_MODE_HDR 恢复 SDR。
+            bindSong("Song B", songBTimeline.copy(currentIndex = 2), songBPrepared, activeIndex = 2, playing = false)
+            assertTrue("Row HDR must turn off immediately on pause", readOverlayRowHdrState(overlay).none { it.first })
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(StandbyOverlay.HDR_TRANSITION_RELEASE_GRACE_MS + 100L))
+            assertEquals(
+                "Sustained pause past grace must release COLOR_MODE_HDR",
+                ActivityInfo.COLOR_MODE_DEFAULT,
+                ops.hostColorMode[windowRoot],
+            )
+            assertFalse(overlay.hdrWindowController.isWindowHdrRequested)
+
+            // 7) 恢复播放后模拟在宽限内息屏/退出：必须零延迟立即释放，绝不等待宽限。
+            bindSong("Song B", songBTimeline.copy(currentIndex = 2), songBPrepared, activeIndex = 2, playing = true)
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            bindSong("Song B", songBTimeline.copy(currentIndex = 2), songBPrepared, activeIndex = 2, playing = false)
+            assertEquals(ActivityInfo.COLOR_MODE_HDR, ops.hostColorMode[windowRoot])
+            overlay.setHdrDisplayStateAllowed(false)
+            assertEquals(
+                "Screen-off/exit during grace must release COLOR_MODE_HDR immediately with 0ms delay",
+                ActivityInfo.COLOR_MODE_DEFAULT,
+                ops.hostColorMode[windowRoot],
+            )
+            assertFalse(overlay.hdrWindowController.isWindowHdrRequested)
+
+            overlay.release()
+        } finally {
+            ShadowChoreographer.setPaused(false)
+            LyriconDataBridge.currentLyricLine = null
+            LyriconDataBridge.currentPosition = 0L
+        }
     }
 }

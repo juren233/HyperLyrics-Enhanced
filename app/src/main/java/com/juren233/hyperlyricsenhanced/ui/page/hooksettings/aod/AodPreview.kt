@@ -501,8 +501,7 @@ private fun LockScreenStandbyScreen(
     } else {
         1f
     }
-    val previewIsAnimatedSource = state.standbyAnimatedCoverMode ==
-        RootConstants.AOD_STANDBY_ANIMATED_COVER_ON
+    // 预览统一按静态全高封面样式渲染（「开启」与「始终」预览一致，不影响运行时动态封面判定）。
     val landscapeMetrics = StandbyAodPolicy.resolveLayoutMetrics(
         canvasWidth = landscapeW,
         canvasHeight = landscapeH,
@@ -511,7 +510,7 @@ private fun LockScreenStandbyScreen(
         density = 1f,
         fullHeightFraction = fullHeightFraction,
         coverAspectRatio = previewCoverAspectRatio,
-        isAnimatedCoverSource = previewIsAnimatedSource,
+        isAnimatedCoverSource = false,
     )
     val portraitMetrics = StandbyAodPolicy.resolveLayoutMetrics(
         canvasWidth = landscapeH,
@@ -521,7 +520,7 @@ private fun LockScreenStandbyScreen(
         density = 1f,
         fullHeightFraction = fullHeightFraction,
         coverAspectRatio = previewCoverAspectRatio,
-        isAnimatedCoverSource = previewIsAnimatedSource,
+        isAnimatedCoverSource = false,
     )
     val metrics = when {
         p <= 0.0001f -> landscapeMetrics
@@ -919,8 +918,7 @@ private fun LockScreenStandbyScreen(
                                     fadeFraction = fadeFraction,
                                     totalHeightPx = coverHeightPx,
                                     coreHeightPx = coverCoreHeightPx,
-                                    hasStaticOutwardBleed = coverHeightPx > coverCoreHeightPx + 0.5f ||
-                                        metrics.isStaticFullHeightCover,
+                                    hasStaticOutwardBleed = metrics.isStaticFullHeightCover,
                                 )
                             } else {
                                 StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
@@ -1021,8 +1019,7 @@ private fun LockScreenStandbyScreen(
                                         fadeFraction = fadeFraction,
                                         totalHeightPx = size.height,
                                         coreHeightPx = coverCoreHeightPx.coerceAtMost(size.height),
-                                        hasStaticOutwardBleed = size.height > coverCoreHeightPx + 0.5f ||
-                                            metrics.isStaticFullHeightCover,
+                                        hasStaticOutwardBleed = metrics.isStaticFullHeightCover,
                                     )
                                     val stops = Array(positions.size) { index ->
                                         positions[index] to Color.Black.copy(alpha = alphas[index])

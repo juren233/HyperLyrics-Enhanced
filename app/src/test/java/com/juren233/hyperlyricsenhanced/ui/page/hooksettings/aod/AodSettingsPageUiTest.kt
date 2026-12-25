@@ -1120,7 +1120,6 @@ class AodSettingsPageUiTest {
         val offLabel = RuntimeEnvironment.getApplication().getString(R.string.option_aod_standby_animated_cover_off)
         val onLabel = RuntimeEnvironment.getApplication().getString(R.string.option_aod_standby_animated_cover_on)
         val alwaysLabel = RuntimeEnvironment.getApplication().getString(R.string.option_aod_standby_animated_cover_always)
-        val alwaysSummary = RuntimeEnvironment.getApplication().getString(R.string.summary_aod_standby_animated_cover_always)
 
         val animatedBounds = compose.onNodeWithText(animatedCoverLabel).getUnclippedBoundsInRoot()
         val clockBounds = compose.onNodeWithText(clockModeLabel).getUnclippedBoundsInRoot()
@@ -1133,13 +1132,25 @@ class AodSettingsPageUiTest {
         assertTrue(count(offLabel) >= 1)
         assertEquals(1, count(onLabel))
         assertEquals(1, count(alwaysLabel))
-        assertEquals(1, count(alwaysSummary))
+        assertEquals(0, count("非动态封面也使用该样式"))
 
         compose.onNodeWithText(onLabel).performClick()
         compose.waitForIdle()
         assertEquals(
             RootConstants.AOD_STANDBY_ANIMATED_COVER_ON,
             prefs.getInt(RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_ANIMATED_COVER, -1),
+        )
+        val onStandbyNode = compose.onNodeWithTag(AOD_STANDBY_PREVIEW_TEST_TAG, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+        val onBounds: Rect = onStandbyNode.boundsInWindow
+        val onScreen = WindowScreenshot.capture(activity)
+        val onRegion = android.graphics.Bitmap.createBitmap(
+            onScreen,
+            onBounds.left.roundToInt().coerceIn(0, onScreen.width - 1),
+            onBounds.top.roundToInt().coerceIn(0, onScreen.height - 1),
+            (onBounds.right.roundToInt() - onBounds.left.roundToInt()).coerceAtLeast(1),
+            (onBounds.bottom.roundToInt() - onBounds.top.roundToInt()).coerceAtLeast(1),
         )
 
         compose.onNodeWithText(animatedCoverLabel).performClick()
@@ -1160,6 +1171,17 @@ class AodSettingsPageUiTest {
         val top = standbyBounds.top.roundToInt().coerceIn(0, screen.height - 1)
         val right = standbyBounds.right.roundToInt().coerceIn(left + 1, screen.width)
         val bottom = standbyBounds.bottom.roundToInt().coerceIn(top + 1, screen.height)
+        val alwaysRegion = android.graphics.Bitmap.createBitmap(
+            screen,
+            left,
+            top,
+            (right - left).coerceAtLeast(1),
+            (bottom - top).coerceAtLeast(1),
+        )
+        assertTrue(
+            "「开启」与「始终」预览像素应完全一致",
+            onRegion.sameAs(alwaysRegion),
+        )
         val midY = (top + bottom) / 2
         val leftCutoutPixel = screen.getPixel((left + 4).coerceAtMost(right - 1), midY)
         assertTrue(

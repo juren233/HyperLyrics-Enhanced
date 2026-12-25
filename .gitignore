@@ -28,10 +28,12 @@ AGENTS.md
 CLAUDE.md
 app/src/main/java/com/juren233/hyperlyricsenhanced/ui/utils/ContributorsProvider.kt
 app/src/main/res/drawable/contributor_*.png
+app/src/main/res/drawable/contributor_*.jpg
 DEBUGGING_MISTAKES.md
 .trae/
 apks/
 scripts/*
+!scripts/build_zh_lyric_dictionary.py
 !scripts/sync_shared_to_providers.py
 !scripts/pairing_notify.py
 !scripts/test_pairing_notify.py

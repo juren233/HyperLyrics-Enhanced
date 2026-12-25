@@ -480,6 +480,54 @@ object NotificationMediaAodLyricHooker {
         }
     }
 
+    internal fun resolveLiveMediaData(
+        api: NativeApi,
+        controller: Any,
+        state: ControllerState,
+    ): Any? {
+        val live = api.getMediaData(controller)
+        if (live != null) {
+            state.mediaData = live
+            return live
+        }
+        return state.mediaData
+    }
+
+    internal fun shouldRefreshForMediaInfoChange(packageName: String): Boolean {
+        if (packageName.isBlank()) return false
+        if (packageName == LyriconDataBridge.currentLyricPackageName) return true
+        return synchronized(states) { states.entries.toList() }.any { (controller, state) ->
+            val api = resolveApi(controller.javaClass.classLoader) ?: return@any false
+            val mediaData = runCatching { resolveLiveMediaData(api, controller, state) }.getOrNull()
+                ?: state.mediaData
+            api.packageName(mediaData) == packageName
+        }
+    }
+
+    private val sessionMetadataRefreshRunnable = Runnable { refresh() }
+
+    /**
+     * 同 mediaId 下媒体标题/歌手被覆盖校正（如 Apple Music 原版元数据改写）或延迟到达新封面位图时，
+     * MediaMetadataHelper 仅触发 sessionChanged 而非 mediaInfoChanged；仅在 Standby 活跃上下文中合并投递刷新。
+     */
+    internal fun shouldRefreshStandbyForSessionChange(packageName: String): Boolean {
+        if (packageName.isBlank()) return false
+        val hasStandbyContext = synchronized(states) {
+            states.values.any { state ->
+                state.standbyOverlay != null || state.fullAod || state.manualLockScreenStandby
+            }
+        }
+        if (!hasStandbyContext) return false
+        return shouldRefreshForMediaInfoChange(packageName)
+    }
+
+    internal fun onMediaSessionChanged(packageName: String?) {
+        val pkg = packageName?.takeIf { it.isNotBlank() } ?: return
+        if (!shouldRefreshStandbyForSessionChange(pkg)) return
+        mainHandler.removeCallbacks(sessionMetadataRefreshRunnable)
+        mainHandler.post(sessionMetadataRefreshRunnable)
+    }
+
     fun onPlaybackStateChanged(isPlaying: Boolean) = runOnMain {
         MediaCardDiagnosticLogger.log(
             stage = "aod",
@@ -489,7 +537,7 @@ object NotificationMediaAodLyricHooker {
         val lyricPackage = LyriconDataBridge.currentLyricPackageName
         synchronized(states) { states.entries.toList() }.forEach { (controller, state) ->
             val api = resolveApi(controller.javaClass.classLoader) ?: return@forEach
-            val mediaPackage = api.packageName(state.mediaData ?: api.getMediaData(controller))
+            val mediaPackage = api.packageName(resolveLiveMediaData(api, controller, state))
             if (lyricPackage.isNullOrBlank() || mediaPackage.isNullOrBlank() || mediaPackage == lyricPackage) {
                 state.playing = isPlaying
                 safeApply(controller, state)
@@ -576,6 +624,7 @@ object NotificationMediaAodLyricHooker {
         dozeRefreshApis.clear()
         firstAodPluginCallbackClasses.clear()
         mainHandler.removeCallbacks(positionPollRunnable)
+        mainHandler.removeCallbacks(sessionMetadataRefreshRunnable)
         positionPollScheduled = false
         resetNextSongPreviewRefreshState()
         keyguardGoingAway = false

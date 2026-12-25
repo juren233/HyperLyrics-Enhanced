@@ -8,6 +8,8 @@ package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
 import android.content.pm.ActivityInfo
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import android.view.View
 import android.view.WindowManager
@@ -15,6 +17,8 @@ import androidx.annotation.RequiresApi
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import java.lang.ref.WeakReference
+import java.util.concurrent.Executor
+import java.util.function.Consumer
 
 /**
  * 锁屏 Standby 歌词高光局部 HDR 的窗口色彩模式受控控制器（API 34+）。
@@ -35,13 +39,20 @@ internal class StandbyHdrWindowController(
     private val sdkInt: Int = Build.VERSION.SDK_INT,
     private val displayProbe: DisplayProbe = SystemDisplayProbe,
     private val windowOps: WindowOps = SystemWindowOps,
+    private val callbackExecutor: Executor = MainThreadExecutor,
 ) {
     private var requested: Boolean = false
     private var ownedRootRef: WeakReference<View>? = null
     private var failedRootRef: WeakReference<View>? = null
+    private var ratioListenerDisplayRef: WeakReference<Display>? = null
+    private var unregisterRatioListenerHandle: (() -> Unit)? = null
+    private var listenerGeneration: Int = 0
     private var savedColorMode: Int = ActivityInfo.COLOR_MODE_DEFAULT
     private var lastAppliedColorMode: Int = ActivityInfo.COLOR_MODE_DEFAULT
     private var lastDiagKey: String = ""
+
+    /** `Display.hdrSdrRatio` 异步变化时在主线程回调，供上层及时把当前活跃行从 SDR 切到 HDR。 */
+    internal var onHeadroomChanged: (() -> Unit)? = null
 
     /** 本控制器是否已向窗口写入 `COLOR_MODE_HDR` 并持有恢复所有权。 */
     var isWindowHdrRequested: Boolean = false
@@ -110,6 +121,7 @@ internal class StandbyHdrWindowController(
             isWindowHdrRequested = requested && ownedRootRef?.get() === rootView
             isWindowHdrApplied = true
             updateMeasuredHeadroomState(isHw = isHw, snapshot = snapshot)
+            ensureRatioListenerRegistered(display)
             logDiagOnce(
                 "hdr_active|sdk=$sdkInt|owned=$isWindowHdrRequested|headroom=$hasMeasuredHdrHeadroom|" +
                     "cur=${"%.2f".format(snapshot.currentRatio)}|high=${"%.2f".format(snapshot.highestRatio)}|" +
@@ -127,6 +139,7 @@ internal class StandbyHdrWindowController(
             isWindowHdrRequested = true
             isWindowHdrApplied = false
             clearHeadroomState()
+            unregisterRatioListener()
             logDiagOnce("mode_revoked|mode=$currentMode") {
                 "Standby HDR window mode changed away from HDR (mode=$currentMode), fallback SDR without retry"
             }
@@ -138,6 +151,7 @@ internal class StandbyHdrWindowController(
             isWindowHdrRequested = false
             isWindowHdrApplied = false
             clearHeadroomState()
+            unregisterRatioListener()
             return 1f
         }
 
@@ -145,6 +159,7 @@ internal class StandbyHdrWindowController(
             isWindowHdrRequested = false
             isWindowHdrApplied = false
             clearHeadroomState()
+            unregisterRatioListener()
             logDiagOnce("no_window|hasWin=$hasWindow|mode=$currentMode") {
                 "Standby HDR fallback to SDR: window unavailable (hasWindow=$hasWindow)"
             }
@@ -159,6 +174,7 @@ internal class StandbyHdrWindowController(
                 isWindowHdrRequested = false
                 isWindowHdrApplied = false
                 clearHeadroomState()
+                unregisterRatioListener()
                 logDiagOnce("apply_false") {
                     "Standby HDR request declined (applyColorModeCopy returned false), fallback SDR"
                 }
@@ -172,19 +188,26 @@ internal class StandbyHdrWindowController(
             isWindowHdrRequested = true
             val actualMode = windowOps.readColorMode(rootView)
             isWindowHdrApplied = actualMode == ActivityInfo.COLOR_MODE_HDR
+            val postSnapshot = if (isWindowHdrApplied) {
+                displayProbe.snapshot(display, sdkInt)
+            } else {
+                snapshot
+            }
             if (isWindowHdrApplied) {
-                updateMeasuredHeadroomState(isHw = isHw, snapshot = snapshot)
+                updateMeasuredHeadroomState(isHw = isHw, snapshot = postSnapshot)
+                ensureRatioListenerRegistered(display)
             } else {
                 clearHeadroomState()
+                unregisterRatioListener()
             }
             logDiagOnce(
                 "req|sdk=$sdkInt|prev=$previousMode|actual=$actualMode|headroom=$hasMeasuredHdrHeadroom|" +
-                    "cur=${"%.2f".format(snapshot.currentRatio)}|high=${"%.2f".format(snapshot.highestRatio)}|" +
+                    "cur=${"%.2f".format(postSnapshot.currentRatio)}|high=${"%.2f".format(postSnapshot.highestRatio)}|" +
                     "target=${"%.2f".format(activeTargetRatio)}",
             ) {
                 "Standby HDR requested: sdk=$sdkInt, prevMode=$previousMode, actualMode=$actualMode, " +
-                    "headroom=$hasMeasuredHdrHeadroom, current=${"%.2f".format(snapshot.currentRatio)}, " +
-                    "highest=${"%.2f".format(snapshot.highestRatio)}, target=${"%.2f".format(activeTargetRatio)}"
+                    "headroom=$hasMeasuredHdrHeadroom, current=${"%.2f".format(postSnapshot.currentRatio)}, " +
+                    "highest=${"%.2f".format(postSnapshot.highestRatio)}, target=${"%.2f".format(activeTargetRatio)}"
             }
             activeTargetRatio
         } catch (t: Throwable) {
@@ -194,6 +217,7 @@ internal class StandbyHdrWindowController(
             isWindowHdrRequested = false
             isWindowHdrApplied = false
             clearHeadroomState()
+            unregisterRatioListener()
             logDiagOnce("err|${t.javaClass.simpleName}") {
                 "Standby HDR request failed, fallback SDR (no retry): ${t.javaClass.simpleName}: ${t.message}"
             }
@@ -230,11 +254,43 @@ internal class StandbyHdrWindowController(
         activeTargetRatio = 1f
     }
 
+    private fun ensureRatioListenerRegistered(display: Display) {
+        if (sdkInt < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        if (unregisterRatioListenerHandle != null && ratioListenerDisplayRef?.get() === display) return
+        unregisterRatioListener()
+        val generation = ++listenerGeneration
+        val handle = displayProbe.registerHdrSdrRatioListener(
+            display = display,
+            sdkInt = sdkInt,
+            executor = callbackExecutor,
+            onChanged = {
+                if (generation == listenerGeneration && isWindowHdrApplied) {
+                    onHeadroomChanged?.invoke()
+                }
+            },
+        )
+        if (handle != null) {
+            ratioListenerDisplayRef = WeakReference(display)
+            unregisterRatioListenerHandle = handle
+        }
+    }
+
+    private fun unregisterRatioListener() {
+        listenerGeneration++
+        val handle = unregisterRatioListenerHandle
+        unregisterRatioListenerHandle = null
+        ratioListenerDisplayRef = null
+        if (handle != null) {
+            runCatching { handle.invoke() }
+        }
+    }
+
     private fun releaseInternal(reason: String) {
         clearHeadroomState()
         isWindowHdrApplied = false
         isWindowHdrRequested = false
         failedRootRef = null
+        unregisterRatioListener()
         if (!requested) return
         val rootView = ownedRootRef?.get()
         val restoreMode = savedColorMode
@@ -285,6 +341,13 @@ internal class StandbyHdrWindowController(
     internal interface DisplayProbe {
         fun getDisplay(view: View): Display?
         fun snapshot(display: Display, sdkInt: Int): DisplayHdrSnapshot
+        /** 注册 `Display.hdrSdrRatio` 异步变化监听，返回取消注册句柄；不支持或不可用时返回 `null`。 */
+        fun registerHdrSdrRatioListener(
+            display: Display,
+            sdkInt: Int,
+            executor: Executor,
+            onChanged: () -> Unit,
+        ): (() -> Unit)? = null
     }
 
     internal interface WindowOps {
@@ -319,6 +382,40 @@ internal class StandbyHdrWindowController(
                 highestRatio = highestRatio,
             )
         }
+
+        override fun registerHdrSdrRatioListener(
+            display: Display,
+            sdkInt: Int,
+            executor: Executor,
+            onChanged: () -> Unit,
+        ): (() -> Unit)? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                sdkInt < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            ) {
+                return null
+            }
+            return Api34Display.registerHdrSdrRatioListener(display, executor, onChanged)
+        }
+    }
+
+    private object MainThreadExecutor : Executor {
+        @Volatile
+        private var cachedLooper: Looper? = null
+        @Volatile
+        private var cachedHandler: Handler? = null
+
+        override fun execute(command: Runnable) {
+            val mainLooper = Looper.getMainLooper()
+            val handler = if (cachedLooper === mainLooper) {
+                cachedHandler
+            } else {
+                null
+            } ?: Handler(mainLooper).also {
+                cachedLooper = mainLooper
+                cachedHandler = it
+            }
+            handler.post(command)
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -336,6 +433,24 @@ internal class StandbyHdrWindowController(
             } catch (_: Throwable) {
                 1f
             }
+
+        fun registerHdrSdrRatioListener(
+            display: Display,
+            executor: Executor,
+            onChanged: () -> Unit,
+        ): (() -> Unit)? {
+            if (!isHdrSdrRatioAvailable(display)) return null
+            val listener = Consumer<Display> { onChanged() }
+            return try {
+                display.registerHdrSdrRatioChangedListener(executor, listener)
+                val unregister: () -> Unit = {
+                    runCatching { display.unregisterHdrSdrRatioChangedListener(listener) }
+                }
+                unregister
+            } catch (_: Throwable) {
+                null
+            }
+        }
     }
 
     @RequiresApi(API_LEVEL_BAKLAVA)

@@ -123,12 +123,14 @@ class AodWordMotionTest {
 
         val cjk = "我们的歌"
         val cjkPlan = plan(cjk, words(Triple(0, 2_000, cjk)), listOf(0 until cjk.length), width = { 40f })!!
-        val cjkWord = cjkPlan.allWords.single()
-        assertFalse("Chinese must not get emphasis glow/scale", cjkWord.emphasized)
-        assertEquals(1f, cjkWord.peakScale, 0.0001f)
-        assertEquals(4, cjkWord.clusters.size)
-        assertTrue(cjkWord.clusters.all { it.liftEnabled && !it.emphasisEnabled })
-        assertEquals(listOf(0f, 500f, 1_000f, 1_500f), cjkWord.clusters.map { it.liftStartMs })
+        assertEquals(3, cjkPlan.allWords.size)
+        assertEquals(listOf("我们", "的", "歌"), cjkPlan.allWords.map { cjk.substring(it.charStart, it.charEnd) })
+        assertTrue("Short segmented Chinese words must not get emphasis glow/scale", cjkPlan.allWords.none { it.emphasized })
+        assertTrue(cjkPlan.allWords.all { it.peakScale == 1f })
+        val cjkClusters = cjkPlan.allWords.flatMap { it.clusters.toList() }
+        assertEquals(4, cjkClusters.size)
+        assertTrue(cjkClusters.all { it.liftEnabled && !it.emphasisEnabled })
+        assertEquals(listOf(0f, 500f, 1_000f, 1_500f), cjkClusters.map { it.liftStartMs })
     }
 
     @Test
@@ -361,18 +363,18 @@ class AodWordMotionTest {
 
     @Test
     fun `han long note glow triggers at 1000ms per cluster without scaling or leaking to unsung or non-han`() {
-        // 单字边界：999ms 无光，1000ms 有光，均不缩放且不走英文 emphasized 路径。
+        // 单字边界：999ms 无光无缩放，1000ms 命中方案 A（整词柔光 + 1.04x 起步缩放）。
         val shortHan = plan("爱", words(Triple(0, 999, "爱")), listOf(0 until 1), width = { 40f })!!.allWords.single()
         assertFalse(shortHan.emphasized)
         assertFalse(shortHan.clusters[0].glowEnabled)
         assertEquals(1f, shortHan.peakScale, 0.0001f)
 
         val longHan = plan("爱", words(Triple(0, 1_000, "爱")), listOf(0 until 1), width = { 40f })!!.allWords.single()
-        assertFalse(longHan.emphasized)
-        assertFalse(longHan.clusters[0].emphasisEnabled)
+        assertTrue(longHan.emphasized)
+        assertTrue(longHan.isHanWordEmphasis)
+        assertTrue(longHan.clusters[0].emphasisEnabled)
         assertTrue(longHan.clusters[0].glowEnabled)
-        assertTrue(longHan.clusters[0].isHanGlow)
-        assertEquals(1f, longHan.peakScale, 0.0001f)
+        assertEquals(1.04f, longHan.peakScale, 0.0001f)
         // 柔光包络：起唱前 0，持续期 1.0，结束后 600ms 内从左向右柔和退光至 0。
         val hc = longHan.clusters[0]
         assertEquals(0f, AodWordMotion.glowIntensityAt(hc, 0.0), 0.0001f)
@@ -382,6 +384,10 @@ class AodWordMotionTest {
         val fading = AodWordMotion.glowIntensityAt(hc, 1_210.0)
         assertTrue("Expected smooth decay mid-fade, got $fading", fading in 0.1f..0.9f)
         assertEquals(0f, AodWordMotion.glowIntensityAt(hc, 1_600.0), 0.0001f)
+        // 缩放防偷跑：起唱前严格 0，唱中抬升，词尾 600ms 平滑回落至 0。
+        assertEquals(0f, AodWordMotion.emphasisAt(hc.riseStartMs, hc.fallStartMs, hc.phaseDurationMs, 0.0), 0.0001f)
+        assertTrue(AodWordMotion.emphasisAt(hc.riseStartMs, hc.fallStartMs, hc.phaseDurationMs, 600.0) > 0.99f)
+        assertEquals(0f, AodWordMotion.emphasisAt(hc.riseStartMs, hc.fallStartMs, hc.phaseDurationMs, 1_600.0), 0.0001f)
 
         // 空间退光方向：LTR 左侧先退右侧后退，RTL 镜像右侧先退左侧后退；单字内部连续。
         val midTrailLeft = AodWordMotion.highlightSpatialFactor(0f, 1_000f, normX = 0f, positionMs = 1_300.0, isRtl = false)
@@ -412,33 +418,433 @@ class AodWordMotionTest {
         val scaleEmphasisAtEnd = AodWordMotion.emphasisAt(c0.riseStartMs, c0.fallStartMs, c0.phaseDurationMs, 1_500.0)
         assertTrue("Scale emphasis still follows original pulse (<0.5 at word end), got $scaleEmphasisAtEnd", scaleEmphasisAtEnd < 0.5f)
 
-        // 多汉字单一时间段：保守均分，禁止总时长误点亮每个短字。
-        val multiShort = plan("我们的歌", words(Triple(0, 2_000, "我们的歌")), listOf(0 until 4), width = { 40f })!!.allWords.single()
-        assertTrue("4 chars in 2000ms (500ms each) must NOT glow", multiShort.clusters.none { it.glowEnabled })
+        // 多汉字单一时间段："我们的歌"切分为["我们","的","歌"]，2000ms均分后均未达方案 A 门槛。
+        val multiShortPlan = plan("我们的歌", words(Triple(0, 2_000, "我们的歌")), listOf(0 until 4), width = { 40f })!!
+        assertEquals(3, multiShortPlan.allWords.size)
+        assertTrue("Segmented '我们'(1000ms)/'的'(500ms)/'歌'(500ms) must NOT glow or scale",
+            multiShortPlan.allWords.all { !it.emphasized && it.clusters.none { c -> c.glowEnabled } })
 
+        // 4000ms 均分："我们"(2000ms, k=2 -> 1.14x)、"的"(1000ms, k=1 -> 1.04x)、"歌"(1000ms, k=1 -> 1.04x)。
         val multiLongPlan = plan("我们的歌", words(Triple(0, 4_000, "我们的歌")), listOf(0 until 4), width = { 40f })!!
-        val multiLong = multiLongPlan.allWords.single()
-        assertTrue(multiLong.clusters.all { it.glowEnabled && !it.emphasisEnabled })
-        assertEquals(1f, multiLong.peakScale, 0.0001f)
-        // t=500ms 只点亮第 0 字，未唱的第 1/2/3 字严格为 0。
-        assertEquals(1f, AodWordMotion.glowIntensityAt(multiLong.clusters[0], 500.0), 0.0001f)
-        assertEquals(0f, AodWordMotion.glowIntensityAt(multiLong.clusters[1], 500.0), 0.0001f)
-        assertEquals(0f, AodWordMotion.glowIntensityAt(multiLong.clusters[2], 500.0), 0.0001f)
-        assertEquals(0f, AodWordMotion.glowIntensityAt(multiLong.clusters[3], 500.0), 0.0001f)
+        assertEquals(3, multiLongPlan.allWords.size)
+        val women = multiLongPlan.allWords[0]
+        assertTrue(women.emphasized && women.isHanWordEmphasis)
+        assertEquals(1.14f, women.peakScale, 0.0001f)
+        assertEquals(2, women.clusters.size)
+        // t=500ms："我们" 第 0 字起唱放大发光，未唱的第 1 字严格不放大（riseStart=1000ms）。
+        assertTrue(AodWordMotion.emphasisAt(women.clusters[0].riseStartMs, women.clusters[0].fallStartMs, women.clusters[0].phaseDurationMs, 500.0) > 0f)
+        assertEquals(0f, AodWordMotion.emphasisAt(women.clusters[1].riseStartMs, women.clusters[1].fallStartMs, women.clusters[1].phaseDurationMs, 500.0), 0.0001f)
+        assertEquals(0f, AodWordMotion.emphasisAt(women.clusters[1].riseStartMs, women.clusters[1].fallStartMs, women.clusters[1].phaseDurationMs, 1_000.0), 0.0001f)
         assertTrue(multiLongPlan.motionEndMs >= 4_000f + AodWordMotion.HAN_GLOW_FALL_MS)
 
-        // 混合汉字 + 假名 + 标点：仅汉字发光，假名与标点不发光。
-        val mixed = plan("爱かな。", words(Triple(0, 4_000, "爱かな。")), listOf(0 until 4), width = { 40f })!!.allWords.single()
-        assertEquals(listOf(true, false, false, false), mixed.clusters.map { it.glowEnabled })
+        // 混合汉字 + 假名 + 标点：按行判定为日文，标点独立为非发光非缩放普通原子。
+        val mixedPlan = plan("爱かな。", words(Triple(0, 4_000, "爱かな。")), listOf(0 until 4), width = { 40f })!!
+        val mixedPunct = mixedPlan.allWords.last()
+        assertEquals("。", "爱かな。".substring(mixedPunct.charStart, mixedPunct.charEnd))
+        assertFalse(mixedPunct.emphasized)
+        assertEquals(1f, mixedPunct.peakScale, 0.0001f)
+        assertFalse(mixedPunct.clusters[0].glowEnabled)
+        assertTrue(mixedPlan.allWords.dropLast(1).all { it.emphasized && it.peakScale > 1f })
 
-        // 伴唱汉字不发光。
+        // 伴唱汉字不发光也不缩放。
         val backingHan = plan("爱", words(Triple(0, 2_000, "爱")), listOf(0 until 1), width = { 40f }, isBackground = true)!!.allWords.single()
         assertFalse(backingHan.clusters[0].glowEnabled)
         assertEquals(1f, backingHan.peakScale, 0.0001f)
 
-        // 假名单独长音不发光。
+        // 假名单独长音：统一 CJK 规则下 <1000ms 不发光，>=1000ms 整词发光与缩放。
+        val kanaShort = plan("あ", words(Triple(0, 999, "あ")), listOf(0 until 1), width = { 40f })!!.allWords.single()
+        assertFalse(kanaShort.clusters[0].glowEnabled)
+        assertEquals(1f, kanaShort.peakScale, 0.0001f)
         val kanaLong = plan("あ", words(Triple(0, 2_000, "あ")), listOf(0 until 1), width = { 40f })!!.allWords.single()
-        assertFalse(kanaLong.clusters[0].glowEnabled)
+        assertTrue(kanaLong.emphasized && kanaLong.clusters[0].glowEnabled)
+        assertEquals(1.14f, kanaLong.peakScale, 0.0001f)
+    }
+
+    @Test
+    fun `chinese scheme A thresholds and han peak scale match specification`() {
+        // k == 1
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 1, 999f, 999f))
+        assertTrue(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 1, 1_000f, 1_000f))
+        // k == 2
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 2, 1_000f, 500f))
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 2, 1_000f, 799f))
+        assertTrue(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 2, 1_000f, 800f))
+        assertTrue(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 2, 1_100f, 550f))
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 2, 1_099f, 550f))
+        // k == 3 / 4
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 3, 1_499f, 500f))
+        assertTrue(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 3, 1_500f, 500f))
+        assertTrue(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 4, 1_000f, 800f))
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 4, 1_000f, 799f))
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 4, 1_499f, 400f))
+        assertTrue(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 4, 1_500f, 400f))
+        // 伴唱 / l0 / k > 5 (中文)
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(true, false, 4, 3_000f, 1_000f))
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(false, true, 4, 3_000f, 1_000f))
+        assertTrue(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 5, 1_500f, 300f))
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 5, 1_499f, 300f))
+        assertFalse(AodWordMotion.isHanWordSchemeAEmphasized(false, false, 6, 3_000f, 1_000f))
+
+        // 日文 (1..7) 与韩文 (1..7) 门槛验证
+        val ja = com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWordSegmenter.CjkLanguage.JAPANESE
+        val ko = com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWordSegmenter.CjkLanguage.KOREAN
+        assertTrue(AodWordMotion.isCjkWordEmphasized(false, false, ja, 4, 1_400f, 350f))
+        assertFalse(AodWordMotion.isCjkWordEmphasized(false, false, ja, 4, 1_399f, 350f))
+        assertTrue(AodWordMotion.isCjkWordEmphasized(false, false, ja, 7, 1_400f, 200f))
+        assertFalse(AodWordMotion.isCjkWordEmphasized(false, false, ja, 8, 3_000f, 1_000f))
+        assertTrue(AodWordMotion.isCjkWordEmphasized(false, false, ko, 4, 1_350f, 340f))
+        assertFalse(AodWordMotion.isCjkWordEmphasized(false, false, ko, 4, 1_349f, 340f))
+        assertTrue(AodWordMotion.isCjkWordEmphasized(false, false, ko, 7, 1_350f, 200f))
+        assertFalse(AodWordMotion.isCjkWordEmphasized(false, false, ko, 8, 3_000f, 1_000f))
+
+        // hanWordPeakScale 单调且严格封顶 1.14f
+        assertEquals(1f, AodWordMotion.hanWordPeakScale(999f), 0.0001f)
+        assertEquals(1.04f, AodWordMotion.hanWordPeakScale(1_000f), 0.0001f)
+        assertEquals(1.04f, AodWordMotion.hanWordPeakScale(1_200f), 0.0001f)
+        assertEquals(1.07f, AodWordMotion.hanWordPeakScale(1_500f), 0.0001f)
+        assertEquals(1.14f, AodWordMotion.hanWordPeakScale(2_000f), 0.0001f)
+        assertEquals(1.14f, AodWordMotion.hanWordPeakScale(4_000f), 0.0001f)
+    }
+
+    @Test
+    fun `chinese idiom aggregation merges per-char words across gaps up to 300ms and prevents premature scale`() {
+        // 1) 逐字输入的四字成语 "海阔天空"（词长1500ms，无长停顿）-> 聚合成单个 MotionWord，保留各自真实起唱时间。
+        val idiom = "海阔天空"
+        val perChar = plan(
+            idiom,
+            words(
+                Triple(0, 300, "海"),
+                Triple(300, 600, "阔"),
+                Triple(600, 900, "天"),
+                Triple(900, 1_500, "空"),
+            ),
+            listOf(0 until idiom.length),
+            width = { 40f },
+        )!!
+        assertEquals(1, perChar.allWords.size)
+        val merged = perChar.allWords.single()
+        assertTrue(merged.emphasized && merged.isHanWordEmphasis)
+        assertEquals(1, merged.glowRuns.size)
+        assertEquals(1.07f, merged.peakScale, 0.0001f)
+        assertEquals(listOf(0f, 300f, 600f, 900f), merged.clusters.map { it.liftStartMs })
+        assertEquals(listOf(0f, 300f, 600f, 900f), merged.clusters.map { it.riseStartMs })
+        // 关键防偷跑：在 600ms 时前两字已放大，"天"(600) 和 "空"(900) 必须严格为 1.0。
+        val s0 = 1f + (merged.peakScale - 1f) * AodWordMotion.emphasisAt(merged.clusters[0].riseStartMs, merged.clusters[0].fallStartMs, merged.clusters[0].phaseDurationMs, 600.0)
+        val s1 = 1f + (merged.peakScale - 1f) * AodWordMotion.emphasisAt(merged.clusters[1].riseStartMs, merged.clusters[1].fallStartMs, merged.clusters[1].phaseDurationMs, 600.0)
+        val s2 = 1f + (merged.peakScale - 1f) * AodWordMotion.emphasisAt(merged.clusters[2].riseStartMs, merged.clusters[2].fallStartMs, merged.clusters[2].phaseDurationMs, 600.0)
+        val s3 = 1f + (merged.peakScale - 1f) * AodWordMotion.emphasisAt(merged.clusters[3].riseStartMs, merged.clusters[3].fallStartMs, merged.clusters[3].phaseDurationMs, 600.0)
+        assertTrue("Expected first two chars scaled at 600ms: s0=$s0 s1=$s1", s0 > 1.05f && s1 > 1.02f)
+        assertEquals(1f, s2, 0.0001f)
+        assertEquals(1f, s3, 0.0001f)
+
+        // 2) 中间停顿 200ms (> 160ms) 必须拆断，不再聚合成四字成语。
+        val gapped = plan(
+            idiom,
+            words(
+                Triple(0, 300, "海"),
+                Triple(300, 600, "阔"),
+                Triple(800, 1_100, "天"),
+                Triple(1_100, 1_700, "空"),
+            ),
+            listOf(0 until idiom.length),
+            width = { 40f },
+        )!!
+        assertTrue("Pause > 160ms must split idiom", gapped.allWords.size >= 2)
+        assertTrue("Split pieces under Scheme A threshold must not emphasize", gapped.allWords.none { it.emphasized })
+
+        // 2b) 五字成语 "一去不复返"（1500ms）整词高光与缩放。
+        val idiom5 = "一去不复返"
+        val idiom5Plan = plan(
+            idiom5,
+            words(
+                Triple(0, 300, "一"),
+                Triple(300, 600, "去"),
+                Triple(600, 900, "不"),
+                Triple(900, 1_200, "复"),
+                Triple(1_200, 1_500, "返"),
+            ),
+            listOf(0 until idiom5.length),
+            width = { 40f },
+        )!!
+        assertEquals(1, idiom5Plan.allWords.size)
+        val w5 = idiom5Plan.allWords.single()
+        assertTrue(w5.emphasized && w5.isHanWordEmphasis)
+        assertEquals(1.07f, w5.peakScale, 0.001f)
+
+        // 2c) 粘连标点 "海阔天空，勇敢前行"：逗号剥离为普通原子，不截断前方四字成语。
+        val punctLine = "海阔天空，勇敢前行"
+        val punctPlan = plan(
+            punctLine,
+            words(
+                Triple(0, 400, "海"),
+                Triple(400, 800, "阔"),
+                Triple(800, 1_200, "天"),
+                Triple(1_200, 2_000, "空，"),
+                Triple(2_000, 2_400, "勇"),
+                Triple(2_400, 2_800, "敢"),
+                Triple(2_800, 3_200, "前"),
+                Triple(3_200, 3_600, "行"),
+            ),
+            listOf(0 until punctLine.length),
+            width = { 40f },
+        )!!
+        val punctTexts = punctPlan.allWords.map { punctLine.substring(it.charStart, it.charEnd) }
+        assertTrue("Punctuation must not truncate idiom: $punctTexts", punctTexts.first() == "海阔天空")
+        assertTrue("Comma must be standalone non-glow atom: $punctTexts", punctTexts.contains("，"))
+        val commaWord = punctPlan.allWords.first { punctLine.substring(it.charStart, it.charEnd) == "，" }
+        assertFalse(commaWord.emphasized)
+        assertEquals(1f, commaWord.peakScale, 0.0001f)
+        assertFalse(commaWord.clusters[0].glowEnabled)
+        assertTrue(punctPlan.allWords.first().emphasized)
+
+        // 2d) softBreakAfter 软断句：句内停顿 120ms（<=160ms 硬断，>80ms 软断）打断非成语词 "开心"。
+        val softWord = "开心"
+        val softPlan = plan(
+            softWord,
+            words(
+                Triple(0, 400, "开"),
+                Triple(520, 920, "心"),
+            ),
+            listOf(0 until softWord.length),
+            width = { 40f },
+        )!!
+        val softTexts = softPlan.allWords.map { softWord.substring(it.charStart, it.charEnd) }
+        assertEquals("Soft break (>80ms gap) should split '开心'", listOf("开", "心"), softTexts)
+
+        // 2e) 韩文连续音节 사+랑+해 聚合为整词高光与缩放。
+        val koLine = "사랑해"
+        val koPlan = plan(
+            koLine,
+            words(
+                Triple(0, 450, "사"),
+                Triple(450, 900, "랑"),
+                Triple(900, 1_400, "해"),
+            ),
+            listOf(0 until koLine.length),
+            width = { 40f },
+        )!!
+        assertEquals(1, koPlan.allWords.size)
+        val koWord = koPlan.allWords.single()
+        assertTrue("Korean eojeol '사랑해' (1400ms >= 1350ms) should emphasize", koWord.emphasized && koWord.isHanWordEmphasis)
+        assertTrue(koWord.peakScale >= 1.04f)
+        assertEquals(1, koWord.glowRuns.size)
+
+        // 2f) 日文粘连标点 "サヨナラ！"（总时长 2000ms，按字均分后 "サヨナラ" = 1600ms >= 1400ms）
+        val jaPunct = "サヨナラ！"
+        val jaPlan = plan(
+            jaPunct,
+            words(Triple(0, 2_000, "サヨナラ！")),
+            listOf(0 until jaPunct.length),
+            width = { 40f },
+        )!!
+        assertEquals(listOf("サヨナラ", "！"), jaPlan.allWords.map { jaPunct.substring(it.charStart, it.charEnd) })
+        assertTrue(jaPlan.allWords[0].emphasized)
+        assertFalse(jaPlan.allWords[1].emphasized)
+        assertFalse(jaPlan.allWords[1].clusters[0].glowEnabled)
+
+        // 3) 多字合并 LyricWord "风花雪月" (1100ms, 均分 275ms) 未达 1500 且无单字 >=800 -> 不触发。
+        val fastIdiom = plan("风花雪月", words(Triple(0, 1_100, "风花雪月")), listOf(0 until 4), width = { 40f })!!
+        assertFalse(fastIdiom.allWords.single().emphasized)
+
+        // 4) 拖尾字 800ms 的四字成语 "风花雪月" (100+100+100+800=1100ms) -> 命中方案 A。
+        val heldIdiom = plan(
+            "风花雪月",
+            words(
+                Triple(0, 100, "风"),
+                Triple(100, 200, "花"),
+                Triple(200, 300, "雪"),
+                Triple(300, 1_100, "月"),
+            ),
+            listOf(0 until 4),
+            width = { 40f },
+        )!!
+        assertEquals(1, heldIdiom.allWords.size)
+        assertTrue(heldIdiom.allWords.single().emphasized)
+        assertEquals(1.04f, heldIdiom.allWords.single().peakScale, 0.0001f)
+
+        // 5) 长句 "灯火阑珊处蓦然回首"：切分为["灯火阑珊", "处", "蓦然回首"]。
+        val poem = "灯火阑珊处蓦然回首"
+        val poemPlan = plan(
+            poem,
+            words(
+                Triple(0, 400, "灯"),
+                Triple(400, 800, "火"),
+                Triple(800, 1_200, "阑"),
+                Triple(1_200, 1_600, "珊"),
+                Triple(1_600, 2_000, "处"),
+                Triple(2_000, 2_400, "蓦"),
+                Triple(2_400, 2_800, "然"),
+                Triple(2_800, 3_200, "回"),
+                Triple(3_200, 4_200, "首"),
+            ),
+            listOf(0 until poem.length),
+            width = { 40f },
+        )!!
+        assertEquals(3, poemPlan.allWords.size)
+        assertEquals(listOf("灯火阑珊", "处", "蓦然回首"), poemPlan.allWords.map { poem.substring(it.charStart, it.charEnd) })
+        assertEquals(listOf(true, false, true), poemPlan.allWords.map { it.emphasized })
+        assertEquals(1.084f, poemPlan.allWords[0].peakScale, 0.001f) // 1600ms
+        assertEquals(1.14f, poemPlan.allWords[2].peakScale, 0.001f)  // 2200ms capped
+
+        // 6) 快唱句 "一起走到最后"（每字 200ms）-> 全部不触发强化。
+        val fastLine = "一起走到最后"
+        val fastPlan = plan(
+            fastLine,
+            words(
+                Triple(0, 200, "一"),
+                Triple(200, 400, "起"),
+                Triple(400, 600, "走"),
+                Triple(600, 800, "到"),
+                Triple(800, 1_000, "最"),
+                Triple(1_000, 1_200, "后"),
+            ),
+            listOf(0 until fastLine.length),
+            width = { 40f },
+        )!!
+        assertTrue(fastPlan.allWords.none { it.emphasized })
+        assertTrue(fastPlan.allWords.all { it.peakScale == 1f && it.glowRuns.isEmpty() })
+
+        // 7) tight leaveMs 截断：在 leave-16ms 前缩放和柔光同步归零，无跳变。
+        val geo = geometry(idiom, listOf(0 until 4)) { 40f }
+        val tightPlan = AodWordMotion.plan(
+            text = idiom,
+            words = words(
+                Triple(0, 300, "海"),
+                Triple(300, 600, "阔"),
+                Triple(600, 900, "天"),
+                Triple(900, 1_500, "空"),
+            ),
+            lineOf = geo.lineOf,
+            lineCount = 1,
+            charLeft = geo.charLeft,
+            charRight = geo.charRight,
+            lineLeft = geo.lineLeft,
+            lineRight = geo.lineRight,
+            leaveMs = 1_500f,
+        )!!
+        val tw = tightPlan.allWords.single()
+        for (c in tw.clusters) {
+            assertEquals(0f, AodWordMotion.emphasisAt(c.riseStartMs, c.fallStartMs, c.phaseDurationMs, 1_484.0), 0.0001f)
+        }
+        val run = tw.glowRuns.single()
+        assertEquals(0f, AodWordMotion.highlightSpatialFactor(run.beginMs, run.endMs, 1f, 1_484.0, false, run.fadeStartMs, run.fadeEndMs), 0.0001f)
+
+        // 打印典型连续帧数值核对表。
+        println("=== ZH SCHEME A TRACE (灯火阑珊处蓦然回首) ===")
+        val leftExp = FloatArray(poemPlan.allWords.size)
+        val rightExp = FloatArray(poemPlan.allWords.size)
+        val shifts = FloatArray(poemPlan.allWords.size)
+        val damping = FloatArray(poemPlan.allWords.size)
+        for (t in listOf(0, 300, 800, 1_500, 1_800, 2_200, 3_300, 4_200, 4_500, 4_800)) {
+            val scalesText = poemPlan.allWords.mapIndexed { wi, w ->
+                var scaledW = 0f
+                val cs = w.clusters.map { c ->
+                    val emp = AodWordMotion.emphasisAt(c.riseStartMs, c.fallStartMs, c.phaseDurationMs, t.toDouble())
+                    val sc = 1f + (w.peakScale - 1f) * emp
+                    scaledW += c.width * sc
+                    "%.3f".format(sc)
+                }
+                val exp = ((scaledW - w.width) * 0.5f).coerceAtLeast(0f)
+                leftExp[wi] = exp
+                rightExp[wi] = exp
+                cs.joinToString(",")
+            }
+            AodWordMotion.computeLineWordHorizontalShifts(
+                words = poemPlan.allWords,
+                leftExpansions = leftExp,
+                rightExpansions = rightExp,
+                lineLeft = 0f,
+                lineRight = 360f,
+                availableLeft = -80f,
+                availableRight = 440f,
+                alignment = 0,
+                outShifts = shifts,
+                outScaleFactors = damping,
+            )
+            val glows = poemPlan.allWords.map { w ->
+                w.glowRuns.firstOrNull()?.let { r ->
+                    "%.2f".format(AodWordMotion.highlightSpatialFactor(r.beginMs, r.endMs, 0.5f, t.toDouble(), false, r.fadeStartMs, r.fadeEndMs))
+                } ?: "0.00"
+            }
+            println("t=${t}ms scales=$scalesText glows=$glows shifts=${shifts.map { "%.2f".format(it) }}")
+        }
+    }
+
+    @Test
+    fun `horizontal shifts prevent overlap and clipping across center left right tight and rtl lines`() {
+        val text = "前风花雪月后"
+        val p = plan(
+            text,
+            words(
+                Triple(0, 300, "前"),
+                Triple(300, 2_300, "风花雪月"),
+                Triple(2_300, 2_600, "后"),
+            ),
+            listOf(0 until text.length),
+            width = { 40f },
+        )!!
+        assertEquals(3, p.allWords.size)
+        val leftExp = floatArrayOf(0f, 10f, 0f)
+        val rightExp = floatArrayOf(0f, 10f, 0f)
+        val shifts = FloatArray(3)
+        val damp = FloatArray(3)
+
+        // 1) 居中行对称展开："风花雪月"原地放大，前后各推开 10px，绝不重叠。
+        AodWordMotion.computeLineWordHorizontalShifts(
+            p.allWords, leftExp, rightExp, 0f, 240f, -100f, 340f, alignment = 0, shifts, damp,
+        )
+        assertEquals(-10f, shifts[0], 0.01f)
+        assertEquals(0f, shifts[1], 0.01f)
+        assertEquals(10f, shifts[2], 0.01f)
+        assertEquals(1f, damp[1], 0.001f)
+
+        // 2) 左对齐行：左边界锁住 >= availableLeft(0f)，整体向右顺推。
+        AodWordMotion.computeLineWordHorizontalShifts(
+            p.allWords, leftExp, rightExp, 0f, 240f, 0f, 340f, alignment = -1, shifts, damp,
+        )
+        assertEquals(0f, shifts[0], 0.01f)
+        assertEquals(10f, shifts[1], 0.01f)
+        assertEquals(20f, shifts[2], 0.01f)
+
+        // 3) 右对齐行：右边界锁住 <= availableRight(240f)，整体向左顺推。
+        AodWordMotion.computeLineWordHorizontalShifts(
+            p.allWords, leftExp, rightExp, 0f, 240f, -100f, 240f, alignment = 1, shifts, damp,
+        )
+        assertEquals(-20f, shifts[0], 0.01f)
+        assertEquals(-10f, shifts[1], 0.01f)
+        assertEquals(0f, shifts[2], 0.01f)
+
+        // 4) 紧张行宽：总剩余空间仅 10px < 总需求 20px -> 比例收敛至 0.5x，不压字不越界。
+        AodWordMotion.computeLineWordHorizontalShifts(
+            p.allWords, leftExp, rightExp, 0f, 240f, 0f, 250f, alignment = 0, shifts, damp,
+        )
+        assertEquals(0.5f, damp[1], 0.001f)
+        assertTrue(p.allWords[0].left - leftExp[0] * damp[0] + shifts[0] >= -0.01f)
+        assertTrue(p.allWords[2].right + rightExp[2] * damp[2] + shifts[2] <= 250.01f)
+
+        // 5) 零扩张同步归零。
+        AodWordMotion.computeLineWordHorizontalShifts(
+            p.allWords, FloatArray(3), FloatArray(3), 0f, 240f, 0f, 340f, alignment = 0, shifts, damp,
+        )
+        assertEquals(0f, shifts[0], 0.0001f)
+        assertEquals(0f, shifts[1], 0.0001f)
+        assertEquals(0f, shifts[2], 0.0001f)
+        assertEquals(1f, damp[1], 0.0001f)
+
+        // 6) 带足够空格的英文词：相邻词完全不受影响。
+        val enLine = "Hi love you"
+        val enPlan = plan(
+            enLine,
+            words(Triple(0, 400, "Hi "), Triple(400, 2_400, "love "), Triple(2_400, 2_800, "you")),
+            listOf(0 until enLine.length),
+            width = { 20f },
+        )!!
+        AodWordMotion.computeLineWordHorizontalShifts(
+            enPlan.allWords, floatArrayOf(0f, 6f, 0f), floatArrayOf(0f, 6f, 0f), 0f, 220f, 0f, 220f, 0, shifts, damp,
+        )
+        assertEquals(0f, shifts[0], 0.001f)
+        assertEquals(0f, shifts[1], 0.001f)
+        assertEquals(0f, shifts[2], 0.001f)
     }
 
     @Test

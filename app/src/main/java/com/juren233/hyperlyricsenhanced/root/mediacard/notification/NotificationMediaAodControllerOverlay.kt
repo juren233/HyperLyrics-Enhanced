@@ -408,7 +408,7 @@ private fun NotificationMediaAodLyricHooker.resolveActiveAodMediaDurationMs(
     val lyricPackage = LyriconDataBridge.currentLyricPackageName?.takeIf { it.isNotBlank() }
     controllerEntries.firstOrNull { shouldPollPosition(it.value) }?.let { (controller, state) ->
         val api = resolveApi(controller.javaClass.classLoader)
-        val mediaPackage = api?.packageName(state.mediaData ?: api.getMediaData(controller))
+        val mediaPackage = api?.let { it.packageName(resolveLiveMediaData(it, controller, state)) }
             ?.takeIf { it.isNotBlank() }
         val packageName = lyricPackage ?: mediaPackage ?: LyriconDataBridge.activePackageName
         val context = (state.holder as? View)?.context

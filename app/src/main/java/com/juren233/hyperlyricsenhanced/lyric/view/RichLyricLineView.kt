@@ -23,7 +23,10 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.lyric.model.RichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.IRichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.view.line.LyricLineView
+import com.juren233.hyperlyricsenhanced.lyric.view.line.MarqueeSyncGroup
+import com.juren233.hyperlyricsenhanced.lyric.view.line.MetadataMarqueeConfig
 import com.juren233.hyperlyricsenhanced.lyric.view.line.SpaceGatePromotionSnapshot
+import com.juren233.hyperlyricsenhanced.lyric.view.line.marqueeDpPerSecToPxPerMs
 import com.juren233.hyperlyricsenhanced.lyric.view.yoyo.YoYoAnimation
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 
@@ -38,6 +41,11 @@ class RichLyricLineView(
 
     val main = LyricLineView(context)
     val secondary = LyricLineView(context).apply { visibleIfChanged = false }
+
+    internal val internalMetadataSyncGroup = MarqueeSyncGroup()
+    private var externalMetadataSyncGroup: MarqueeSyncGroup? = null
+    private var metadataMarqueeSyncActive = false
+    private var lastMetadataMarqueeParams: MetadataMarqueeConfig? = null
 
     var alwaysShowSecondary = false
 
@@ -385,6 +393,7 @@ class RichLyricLineView(
     fun reset() {
         cancelLayoutRoleTransition?.invoke()
         cancelNextLinePromotion()
+        clearMetadataMarqueeSync()
         line = null
         renderScale = 1.0f
         animationTransition = false
@@ -517,6 +526,11 @@ class RichLyricLineView(
         speed: Float, initialDelay: Int, loopDelay: Int,
         repeatCount: Int, stopAtEnd: Boolean
     ) {
+        val params = MetadataMarqueeConfig(speed, initialDelay, loopDelay, repeatCount, stopAtEnd)
+        val wasActive = metadataMarqueeSyncActive
+        val paramsChanged = lastMetadataMarqueeParams != params
+        metadataMarqueeSyncActive = true
+        lastMetadataMarqueeParams = params
         listOf(main, secondary).forEach {
             it.setMarqueeSpeed(speed)
             it.setMarqueeInitialDelay(initialDelay)
@@ -524,6 +538,73 @@ class RichLyricLineView(
             it.setMarqueeRepeatCount(repeatCount)
             it.setMarqueeStopAtEnd(stopAtEnd)
         }
+        val external = externalMetadataSyncGroup
+        val effectiveGroup = external ?: internalMetadataSyncGroup
+        if (external == null) {
+            effectiveGroup.configure(
+                baseSpeedPxPerMs = main.marqueeSpeedPxPerMs,
+                initialDelayMs = initialDelay,
+                loopDelayMs = loopDelay,
+                repeatCount = repeatCount,
+                stopAtEnd = stopAtEnd,
+            )
+        }
+        main.setMarqueeSyncGroup(effectiveGroup)
+        secondary.setMarqueeSyncGroup(effectiveGroup)
+        if (external == null && (!wasActive || paramsChanged || effectiveGroup.phase == MarqueeSyncGroup.Phase.IDLE)) {
+            effectiveGroup.restart()
+            restartSyncedMarqueeChildren()
+        }
+    }
+
+    internal fun setExternalMetadataMarqueeSyncGroup(group: MarqueeSyncGroup?) {
+        if (externalMetadataSyncGroup === group) return
+        val wasExternal = externalMetadataSyncGroup != null
+        externalMetadataSyncGroup = group
+        if (!metadataMarqueeSyncActive) {
+            if (group == null) {
+                main.setMarqueeSyncGroup(null)
+                secondary.setMarqueeSyncGroup(null)
+            }
+            return
+        }
+        if (group != null) {
+            main.setMarqueeSyncGroup(group)
+            secondary.setMarqueeSyncGroup(group)
+        } else if (wasExternal) {
+            lastMetadataMarqueeParams?.let { params ->
+                internalMetadataSyncGroup.configure(
+                    baseSpeedPxPerMs = marqueeDpPerSecToPxPerMs(params.speedDpPerSec),
+                    initialDelayMs = params.initialDelay,
+                    loopDelayMs = params.loopDelay,
+                    repeatCount = params.repeatCount,
+                    stopAtEnd = params.stopAtEnd,
+                )
+            }
+            main.setMarqueeSyncGroup(internalMetadataSyncGroup)
+            secondary.setMarqueeSyncGroup(internalMetadataSyncGroup)
+            internalMetadataSyncGroup.restart()
+            restartSyncedMarqueeChildren()
+        }
+    }
+
+    internal fun restartMetadataMarqueeForSync() {
+        restartSyncedMarqueeChildren()
+        requestStartMarquee()
+    }
+
+    private fun restartSyncedMarqueeChildren() {
+        main.restartSyncedMarquee()
+        if (!secondaryIsNextLinePreview) secondary.restartSyncedMarquee()
+    }
+
+    internal fun clearMetadataMarqueeSync() {
+        metadataMarqueeSyncActive = false
+        externalMetadataSyncGroup = null
+        lastMetadataMarqueeParams = null
+        main.setMarqueeSyncGroup(null)
+        secondary.setMarqueeSyncGroup(null)
+        internalMetadataSyncGroup.reset()
     }
 
     fun setStyle(style: LyricViewStyle) {
@@ -766,6 +847,7 @@ class RichLyricLineView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         layoutTransitionWidthRelease.clear()
+        clearMetadataMarqueeSync()
         reset()
     }
 
@@ -804,6 +886,13 @@ class RichLyricLineView(
         secondary.isStaticPreview = secResult.isNextLinePreview
         secondary.setLyric(secResult.line)
         secondary.isScrollOnly = if (secResult.isNextLinePreview) false else secResult.isScrollOnly
+
+        if (metadataMarqueeSyncActive && externalMetadataSyncGroup == null &&
+            (previousLine?.text != line?.text || previousLine?.secondary != line?.secondary)
+        ) {
+            internalMetadataSyncGroup.restart()
+            restartSyncedMarqueeChildren()
+        }
 
         if (requestMarquee) requestStartMarquee()
     }

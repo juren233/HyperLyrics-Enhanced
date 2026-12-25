@@ -1,4 +1,9 @@
--keep class com.juren233.hyperlyricsenhanced.root.** { *; }
+# Xposed 模块入口（META-INF/xposed/java_init.list）及 Manifest Application
+-keep class com.juren233.hyperlyricsenhanced.root.HookEntry { *; }
+-keep class com.juren233.hyperlyricsenhanced.root.RootApplication { *; }
+-keep class com.juren233.hyperlyricsenhanced.root.bridge.AppBridge { *; }
+# 跨代热重载在 IslandViewHelper.hideInjectedView 按类名识别旧代 wrapper
+-keep class com.juren233.hyperlyricsenhanced.root.island.MaxWidthFrameLayout
 -keep class com.juren233.hyperlyricsenhanced.common.RootConstants { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.ServiceConstants { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.UIConstants { *; }
@@ -7,17 +12,15 @@
 -keep class io.github.libxposed.api.** { *; }
 -keep interface io.github.libxposed.api.** { *; }
 
-# 保护 Kotlin 元数据
--keep class kotlin.Metadata { *; }
-
-# --- Compose 相关规则 (防止误删) ---
--keepattributes *Annotation*, Signature, InnerClasses
+# --- Compose / 序列化注解与堆栈回溯 ---
+# 核心与所有官方 Pack 均不引入 kotlin-reflect，不再保留 kotlin.Metadata，允许 R8 裁剪元注解与 d1 字符串池
+-keepattributes *Annotation*, Signature, InnerClasses, SourceFile, LineNumberTable
+-renamesourcefileattribute SourceFile
 -dontwarn androidx.compose.**
 
-# --- Serialization 和在线网络模型防止混淆 ---
+# --- Serialization 模型防止混淆 ---
 -keep @kotlinx.serialization.Serializable class * { *; }
 -keepclassmembers @kotlinx.serialization.Serializable class * { *; }
--keep class com.juren233.hyperlyricsenhanced.online.** { *; }
 
 # --- 歌词数据模型（Parcelable + Serializable）---
 -keep class com.juren233.hyperlyricsenhanced.lyric.model.** { *; }
@@ -61,12 +64,14 @@
 -keep class com.juren233.hyperlyricsenhanced.provider.OfficialProviderMethodAnnotationConstraint { *; }
 -keep class com.juren233.hyperlyricsenhanced.provider.OfficialProviderDexMethodQueryBuilder { *; }
 -keep class com.juren233.hyperlyricsenhanced.provider.OfficialProviderNextTrackFrame { *; }
+-keep class com.juren233.hyperlyricsenhanced.provider.OfficialProviderAnimatedArtworkFrame { *; }
 -keep class com.juren233.hyperlyricsenhanced.provider.OfficialProviderControlProtocol { *; }
 
 # Official Provider Packs compile against kotlin-stdlib as compileOnly and run inside an
 # InMemoryDexClassLoader whose parent is the core module. Kotlin Runtime is therefore part of
 # the external Pack ABI: Release R8 must not remove or rename classes that Pack bytecode calls.
--keep class kotlin.** { *; }
+# Exclude kotlin.Metadata since neither core nor any Pack ships kotlin-reflect.
+-keep class !kotlin.Metadata, kotlin.** { *; }
 
 # Provider Packs also compile against the Lyricon Provider SDK as compileOnly. Preserve the
 # provider runtime and lyric models that Pack bytecode resolves through the core class loader.
@@ -107,6 +112,13 @@
 # runtime NoSuchMethodError for already published Packs.
 -keep class com.juren233.hyperlyricsenhanced.contract.** { *; }
 -keep class com.juren233.hyperlyricsenhanced.lyric.model.** { *; }
+-keep class com.juren233.hyperlyricsenhanced.lyric.LrcLine { *; }
+-keep class com.juren233.hyperlyricsenhanced.lyric.LyricSearchParams { *; }
+-keep interface com.juren233.hyperlyricsenhanced.lyric.ILyricProvider { *; }
+-keep class com.juren233.hyperlyricsenhanced.root.reload.ModuleGeneration { *; }
+-keep class com.juren233.hyperlyricsenhanced.online.OnlineTranslationSourcePreferences { *; }
+-keep class com.juren233.hyperlyricsenhanced.online.model.Source { *; }
+-keep class com.juren233.hyperlyricsenhanced.online.model.Source$* { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.AppleOriginalMetadataPolicy { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.RomanizationPolicy { *; }
 # QQ 音乐插件（Pack）与核心共用的按歌名查曲库文本规则，插件字节码经核心类加载器解析。

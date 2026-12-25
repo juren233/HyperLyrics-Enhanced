@@ -83,6 +83,23 @@ open class LyricLineView(context: Context, attrs: AttributeSet? = null) :
     fun setMarqueeLoopDelay(ms: Int) { scrollRenderer.loopDelayMs = ms }
     fun setMarqueeRepeatCount(count: Int) { scrollRenderer.repeatCount = count }
     fun setMarqueeStopAtEnd(stop: Boolean) { scrollRenderer.stopAtEnd = stop }
+    internal val marqueeSpeedPxPerMs: Float get() = scrollRenderer.scrollSpeed
+    internal fun setMarqueeSyncGroup(group: MarqueeSyncGroup?) {
+        scrollRenderer.refreshSyncGeometry(_model.width, scrollWidth)
+        scrollRenderer.syncGroup = group
+    }
+    internal fun restartSyncedMarquee() {
+        if (isStaticPreview || !isPlainText) return
+        if (scrollRenderer.syncGroup == null) return
+        scrollRenderer.refreshSyncGeometry(_model.width, scrollWidth)
+        lineState.reset()
+        scrollStarted = false
+        if (playbackActive && scrollUnlocked && isOverflow) {
+            startScrolling()
+        } else {
+            invalidate()
+        }
+    }
     val isPlainText: Boolean get() = _model.isPlainText
     val isInterludeIndicator: Boolean get() = interludeDotsRenderer.isIndicator(_model)
     val isWordSync: Boolean get() = !isPlainText
@@ -501,6 +518,7 @@ open class LyricLineView(context: Context, attrs: AttributeSet? = null) :
             model.updateOwnedSizes(paint, base, narrow, preparedWidth,
                 reason, geometryReuse, allowResizeReuse)
         }
+        scrollRenderer.refreshSyncGeometry(model.width, scrollWidth)
     }
 
     fun relayout() {
@@ -546,6 +564,7 @@ open class LyricLineView(context: Context, attrs: AttributeSet? = null) :
             updateColorsIfReady()
         }
         if (w != oldw && w > 0) {
+            scrollRenderer.refreshSyncGeometry(_model.width, scrollWidth)
             MarqueeDiag.d(this, "width_changed") {
                 "w=$w oldw=$oldw overflow=$isOverflow lineWidth=$lineWidth"
             }
@@ -973,7 +992,7 @@ open class LyricLineView(context: Context, attrs: AttributeSet? = null) :
             lastFrameNanos = frameTimeNanos
 
             val renderer = activeRenderer
-            val changed = renderer.step(deltaNanos, _model, lineState, scrollWidth)
+            val changed = renderer.step(deltaNanos, _model, lineState, scrollWidth, frameTimeNanos)
             if (changed) postInvalidateOnAnimation()
 
             val finishedNow = renderer.isFinished

@@ -2,7 +2,9 @@ import groovy.json.JsonSlurper
 
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
+import javax.imageio.IIOImage
 import javax.imageio.ImageIO
+import javax.imageio.ImageWriteParam
 
 // Contributor avatars render at 40dp (ContributorsPage), i.e. 120px on xxhdpi. GitHub does not
 // always honor the size query for redirected avatar URLs, so the same size also bounds the
@@ -91,7 +93,8 @@ tasks.register("generateContributors") {
             def avatarUrl = user["avatar_url"] as String
             def safeLogin = login.toLowerCase(Locale.ROOT).replace("-", "_")
             def drawableName = "contributor_${safeLogin}"
-            def drawableFile = new File(projectDir, "src/main/res/drawable/${drawableName}.png")
+            def pngFile = new File(projectDir, "src/main/res/drawable/${drawableName}.png")
+            def jpgFile = new File(projectDir, "src/main/res/drawable/${drawableName}.jpg")
             def avatarResource = "android.R.drawable.sym_def_app_icon"
 
             if (avatarUrl) {
@@ -105,14 +108,16 @@ tasks.register("generateContributors") {
                     if (image == null) {
                         throw new GradleException("Unsupported avatar format for ${login}")
                     }
+                    def hasAlpha = image.colorModel.hasAlpha()
                     // Some avatars arrive as 16-bit PNGs at the right size; normalize those to 8-bit too.
                     def needsRedraw = image.width > avatarPixelSize || image.height > avatarPixelSize ||
-                        image.colorModel.componentSize.any { it > 8 }
+                        image.colorModel.componentSize.any { it > 8 } ||
+                        (!hasAlpha && image.type != BufferedImage.TYPE_INT_RGB)
                     if (needsRedraw) {
                         def scaled = new BufferedImage(
                             Math.min(image.width, avatarPixelSize),
                             Math.min(image.height, avatarPixelSize),
-                            image.colorModel.hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB
+                            hasAlpha ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB
                         )
                         def graphics = scaled.createGraphics()
                         graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
@@ -121,9 +126,30 @@ tasks.register("generateContributors") {
                         graphics.dispose()
                         image = scaled
                     }
-                    drawableFile.parentFile.mkdirs()
-                    if (!ImageIO.write(image, "png", drawableFile)) {
-                        throw new GradleException("PNG writer unavailable for ${login}")
+                    pngFile.parentFile.mkdirs()
+                    if (!hasAlpha) {
+                        if (pngFile.exists()) pngFile.delete()
+                        def writers = ImageIO.getImageWritersByFormatName("jpg")
+                        if (!writers.hasNext()) {
+                            throw new GradleException("JPEG writer unavailable for ${login}")
+                        }
+                        def writer = writers.next()
+                        try {
+                            def param = writer.defaultWriteParam
+                            param.compressionMode = ImageWriteParam.MODE_EXPLICIT
+                            param.compressionQuality = 0.88f
+                            ImageIO.createImageOutputStream(jpgFile).withCloseable { ios ->
+                                writer.output = ios
+                                writer.write(null, new IIOImage(image, null, null), param)
+                            }
+                        } finally {
+                            writer.dispose()
+                        }
+                    } else {
+                        if (jpgFile.exists()) jpgFile.delete()
+                        if (!ImageIO.write(image, "png", pngFile)) {
+                            throw new GradleException("PNG writer unavailable for ${login}")
+                        }
                     }
                     avatarResource = "com.juren233.hyperlyricsenhanced.R.drawable.${drawableName}"
                 } catch (Exception exception) {

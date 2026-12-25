@@ -40,6 +40,10 @@ internal object AodWordProgress {
     /** 帧统计与不一致日志只在 debug 构建采集；效果本身由「动态效果」开关控制。 */
     private val diagnosticsEnabled: Boolean get() = BuildConfig.DEBUG
 
+    /** 零分配判断逐字列表是否包含有效逐字时间段（供 Standby HDR 窗口保温判定，不触发规范化深拷贝）。 */
+    fun hasRealWords(words: List<LyricWord>?): Boolean =
+        words != null && words.any { effectiveEnd(it) > it.begin }
+
     fun wordsOf(words: List<LyricWord>?): List<LyricWord>? =
         words?.takeIf { list -> list.any { effectiveEnd(it) > it.begin } }?.let(::normalized)
 

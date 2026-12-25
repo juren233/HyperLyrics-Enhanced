@@ -24,6 +24,7 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RenderEffect
+import android.graphics.RenderNode
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.AdaptiveIconDrawable
@@ -86,9 +87,12 @@ import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtwork
 import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache
 import com.juren233.hyperlyricsenhanced.lyric.model.interfaces.IRichLyricLine
 import com.juren233.hyperlyricsenhanced.lyric.view.SongPreprocessor
+import com.juren233.hyperlyricsenhanced.lyric.view.line.InterludeDotsAnchor
 import com.juren233.hyperlyricsenhanced.lyric.view.line.InterludeDotsFrame
 import com.juren233.hyperlyricsenhanced.lyric.view.line.drawInterludeDots
 import com.juren233.hyperlyricsenhanced.lyric.view.line.interludeDotsWidth
+import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsAnchor
+import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsAnchorX
 import com.juren233.hyperlyricsenhanced.lyric.view.line.resolveInterludeDotsStartX
 import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
@@ -157,10 +161,43 @@ internal class StandbyOverlay(
 ) {
     private val density = root.resources.displayMetrics.density
     private val blurController = StandbyBlurController()
-    internal var hdrWindowController = StandbyHdrWindowController()
+    private val hdrHeadroomChangedCallback: () -> Unit = {
+        if (!released && !isExiting && hdrDisplayStateAllowed && lifetime.allowsUpdates) {
+            refreshHighlightHdrState()
+        }
+    }
+    internal var hdrWindowController = StandbyHdrWindowController().also {
+        it.onHeadroomChanged = hdrHeadroomChangedCallback
+    }
+        set(value) {
+            if (field === value) return
+            field.onHeadroomChanged = null
+            field.release()
+            field = value
+            value.onHeadroomChanged = hdrHeadroomChangedCallback
+        }
     private var hdrDisplayStateAllowed: Boolean = false
     private var hdrOverlayDirty: Boolean = false
     private var lastWordSyncPlaying: Boolean = false
+    private var appliedTimelineHasWordSync: Boolean = false
+    private var appliedTimelineWordSyncVersion: Int = -1
+    private var appliedTimelineWordSyncSongVersion: Int = -1
+    private var hdrReleaseGraceDeadlineUptimeMs: Long = 0L
+    private var hdrReleaseGraceScheduled: Boolean = false
+    private var hdrHeadroomRecheckStep: Int = 0
+    private var hdrHeadroomRecheckScheduled: Boolean = false
+    private val hdrReleaseGraceRunnable = Runnable {
+        hdrReleaseGraceScheduled = false
+        if (!released && !isExiting && lifetime.allowsUpdates) {
+            refreshHighlightHdrState()
+        }
+    }
+    private val hdrHeadroomRecheckRunnable = Runnable {
+        hdrHeadroomRecheckScheduled = false
+        if (!released && !isExiting && hdrDisplayStateAllowed && lifetime.allowsUpdates) {
+            refreshHighlightHdrState()
+        }
+    }
     private val animatedCoverPlayer: StandbyAnimatedCoverPlayer? = coverTextureView?.let { textureView ->
         StandbyAnimatedCoverPlayer(
             context = root.context.applicationContext ?: root.context,
@@ -353,7 +390,17 @@ internal class StandbyOverlay(
     private val artworkRequestSeq = AtomicInteger(0)
     @Volatile
     private var artworkInFlightToken: String? = null
+    @Volatile
+    private var artworkInFlightMediaArtFingerprint: StandbyMediaArtFingerprint? = null
     private var currentTokenLoadedMaxSide: Int = 0
+    @Volatile
+    private var currentTokenLoadedSource: StandbyCoverCandidateSource? = null
+    @Volatile
+    private var currentTokenLoadedMediaArtFingerprint: StandbyMediaArtFingerprint? = null
+    private var lastTrackIconIdentity: Int = 0
+    private var lastTrackFallbackIdentity: Int = 0
+    private var previousTrackIconIdentity: Int = 0
+    private var previousTrackFallbackIdentity: Int = 0
     private var artworkEmptyRetryCount: Int = 0
     private var waitingForNewTrackCover: Boolean = false
     private var showingStaticWhileAwaitingVideo: Boolean = false
@@ -828,17 +875,28 @@ internal class StandbyOverlay(
                 refreshBlurWindow(animate = false)
             }
         }
-        coverCard.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            if (v.width > 0 && v.height > 0) {
+        coverCard.addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val width = right - left
+            val height = bottom - top
+            if (width > 0 && height > 0) {
                 val fadeLayout = v as? StandbyCoverFadeFrameLayout
                 v.pivotX = fadeLayout?.let {
-                    it.resolvedCoreLeftPx(v.width) + it.resolvedCoreWidthPx(v.width) / 2f
-                } ?: (v.width / 2f)
+                    it.resolvedCoreLeftPx(width) + it.resolvedCoreWidthPx(width) / 2f
+                } ?: (width / 2f)
                 v.pivotY = fadeLayout?.let {
-                    it.resolvedCoreHeightPx(v.height) / 2f
-                } ?: (v.height / 2f)
-                if (!released && (enterAnimator != null || exitAnimator != null || transitionProgress < 0.999f)) {
-                    applyMorphFrame(transitionProgress, entering = !isExiting)
+                    it.resolvedCoreHeightPx(height) / 2f
+                } ?: (height / 2f)
+                if (!released) {
+                    if (enterAnimator != null || exitAnimator != null || transitionProgress < 0.999f) {
+                        applyMorphFrame(transitionProgress, entering = !isExiting)
+                    } else if (!isExiting &&
+                        orientationAnimator == null &&
+                        portraitGeometryAnimator == null &&
+                        fullHeightStyleAnimator == null &&
+                        (width != oldRight - oldLeft || height != oldBottom - oldTop)
+                    ) {
+                        applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = false)
+                    }
                 }
             }
         }
@@ -1453,9 +1511,15 @@ internal class StandbyOverlay(
         lastBindTrackKey = nextTrackKey
         lastBindAnimatedCoverMode = StandbyAodPolicy.sanitizeAnimatedCoverMode(style.standbyAnimatedCoverMode)
         ensureAnimatedArtworkListenerRegistered()
-        if (isTrackIdentityChanged && hasVisibleRealCover()) {
-            waitingForNewTrackCover = true
-            showingStaticWhileAwaitingVideo = false
+        if (isTrackIdentityChanged) {
+            previousTrackIconIdentity = lastTrackIconIdentity
+            previousTrackFallbackIdentity = lastTrackFallbackIdentity
+            lastTrackIconIdentity = 0
+            lastTrackFallbackIdentity = 0
+            if (hasVisibleRealCover()) {
+                waitingForNewTrackCover = true
+                showingStaticWhileAwaitingVideo = false
+            }
         }
         val nextAnimatedArtwork = resolveCurrentAnimatedArtwork(
             mode = lastBindAnimatedCoverMode,
@@ -1530,6 +1594,19 @@ internal class StandbyOverlay(
             animate = hasAppliedMinimalMode && root.isShown,
             trackChanged = trackChanged,
         )
+
+        if (appliedTimelineWordSyncVersion != timeline.version ||
+            appliedTimelineWordSyncSongVersion != timeline.songVersion
+        ) {
+            appliedTimelineHasWordSync = !timeline.isTextMode && timeline.lines.any { line ->
+                AodWordProgress.hasRealWords(line.words) || AodWordProgress.hasRealWords(line.secondaryWords)
+            }
+            appliedTimelineWordSyncVersion = timeline.version
+            appliedTimelineWordSyncSongVersion = timeline.songVersion
+        }
+        if (minimalMode) {
+            clearHighlightHdrImmediately()
+        }
 
         val updateLines = effectiveLines ?: return
         val newSignature = updateLines.map(::identityOf)
@@ -2850,8 +2927,9 @@ internal class StandbyOverlay(
         runCatching(requestFrameRefresh)
         val remaining = (1f - fromProgress).coerceIn(0f, 1f)
         if (remaining <= 0.001f) {
-            animatedCoverPlayer?.setRevealAllowed(true)
             applyMorphFrame(1f, entering = true)
+            applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = false)
+            animatedCoverPlayer?.setRevealAllowed(true)
             releaseHandoffCardFreeze()
             setMorphHardwareLayers(false)
             return
@@ -2906,6 +2984,7 @@ internal class StandbyOverlay(
                 }
                 if (!canceled && !released) {
                     applyMorphFrame(1f, entering = true)
+                    applyFullHeightVisualState(fullHeightCoverFraction, requestRelayout = false)
                     releaseHandoffCardFreeze()
                     setMorphHardwareLayers(false)
                     animatedCoverPlayer?.setRevealAllowed(true)
@@ -2960,7 +3039,10 @@ internal class StandbyOverlay(
             val hadState = hdrDisplayStateAllowed ||
                 hdrOverlayDirty ||
                 hdrWindowController.isWindowHdrRequested ||
-                hdrWindowController.isHdrWindowActive
+                hdrWindowController.isHdrWindowActive ||
+                hdrReleaseGraceDeadlineUptimeMs > 0L ||
+                hdrReleaseGraceScheduled ||
+                hdrHeadroomRecheckScheduled
             hdrDisplayStateAllowed = false
             if (hadState) {
                 clearHighlightHdrImmediately()
@@ -2974,7 +3056,40 @@ internal class StandbyOverlay(
         }
     }
 
+    private fun cancelPendingHdrReleaseGrace() {
+        if (hdrReleaseGraceScheduled) {
+            mainHandler.removeCallbacks(hdrReleaseGraceRunnable)
+            hdrReleaseGraceScheduled = false
+        }
+        hdrReleaseGraceDeadlineUptimeMs = 0L
+    }
+
+    private fun schedulePendingHdrReleaseGrace(delayMs: Long) {
+        if (hdrReleaseGraceScheduled) return
+        hdrReleaseGraceScheduled = true
+        mainHandler.postDelayed(hdrReleaseGraceRunnable, delayMs.coerceAtLeast(1L))
+    }
+
+    private fun cancelHdrHeadroomRecheck() {
+        if (hdrHeadroomRecheckScheduled) {
+            mainHandler.removeCallbacks(hdrHeadroomRecheckRunnable)
+            hdrHeadroomRecheckScheduled = false
+        }
+        hdrHeadroomRecheckStep = 0
+    }
+
+    private fun scheduleHdrHeadroomRecheckIfNeeded() {
+        if (hdrHeadroomRecheckScheduled) return
+        val step = hdrHeadroomRecheckStep
+        if (step >= HDR_HEADROOM_RECHECK_DELAYS_MS.size) return
+        hdrHeadroomRecheckStep = step + 1
+        hdrHeadroomRecheckScheduled = true
+        mainHandler.postDelayed(hdrHeadroomRecheckRunnable, HDR_HEADROOM_RECHECK_DELAYS_MS[step])
+    }
+
     private fun clearHighlightHdrImmediately() {
+        cancelPendingHdrReleaseGrace()
+        cancelHdrHeadroomRecheck()
         hdrWindowController.release()
         itemViews.forEach { it.setStandbyWordHighlightHdr(false, 1f) }
         hdrOverlayDirty = false
@@ -2997,19 +3112,55 @@ internal class StandbyOverlay(
         val standbyMotion = style.standbyWordSyncEffect
         val mainHasRealWords = standbyMotion && AodWordProgress.mainWords() != null
         val overlappingHasRealWords = standbyMotion && AodWordProgress.overlappingMainWords() != null
+        val currentLineHasRealWords = mainHasRealWords || overlappingHasRealWords
+        val songHasWordSync = standbyMotion && (appliedTimelineHasWordSync || currentLineHasRealWords)
         val liveDisplayOn = root.display?.state == Display.STATE_ON
-        val hdrWanted = hdrDisplayStateAllowed &&
+        val baseWindowAllowed = hdrDisplayStateAllowed &&
             liveDisplayOn &&
             standbyMotion &&
             style.standbyWordHighlightHdr &&
-            playing &&
             !released &&
             !isExiting &&
             !minimalModeActive &&
-            !appliedUntimedLyrics &&
-            (mainHasRealWords || overlappingHasRealWords)
-        val hdrRatio = hdrWindowController.update(root, shouldRequestHdr = hdrWanted)
-        val hdrEnabledForViews = hdrWanted && hdrWindowController.isHdrWindowActive && hdrRatio > 1.01f
+            !appliedUntimedLyrics
+
+        val nowUptimeMs = SystemClock.uptimeMillis()
+        val windowHdrSteadyWanted = baseWindowAllowed && playing && songHasWordSync
+        val windowHdrWanted = if (windowHdrSteadyWanted) {
+            cancelPendingHdrReleaseGrace()
+            true
+        } else if (
+            baseWindowAllowed &&
+            (hdrWindowController.isWindowHdrRequested || hdrWindowController.isWindowHdrApplied) &&
+            (!playing || !songHasWordSync)
+        ) {
+            // 切歌瞬间缓冲（BUFFERING）或新歌逐字时间轴到达前的极短空窗，保温窗口 COLOR_MODE_HDR
+            // 以免反复拆装 BufferQueue 并重跑系统 HBM 亮度爬坡；超宽限未恢复则立即释放。
+            val deadline = hdrReleaseGraceDeadlineUptimeMs.takeIf { it > 0L }
+                ?: (nowUptimeMs + HDR_TRANSITION_RELEASE_GRACE_MS).also {
+                    hdrReleaseGraceDeadlineUptimeMs = it
+                }
+            val remaining = deadline - nowUptimeMs
+            if (remaining > 0L) {
+                schedulePendingHdrReleaseGrace(remaining)
+                true
+            } else {
+                cancelPendingHdrReleaseGrace()
+                false
+            }
+        } else {
+            cancelPendingHdrReleaseGrace()
+            false
+        }
+
+        val rowHdrWanted = baseWindowAllowed && playing && currentLineHasRealWords
+        val hdrRatio = hdrWindowController.update(root, shouldRequestHdr = windowHdrWanted)
+        val hdrEnabledForViews = rowHdrWanted && hdrWindowController.isHdrWindowActive && hdrRatio > 1.01f
+        if (windowHdrWanted && hdrWindowController.isWindowHdrApplied && !hdrWindowController.hasMeasuredHdrHeadroom) {
+            scheduleHdrHeadroomRecheckIfNeeded()
+        } else {
+            cancelHdrHeadroomRecheck()
+        }
         var anyEnabled = false
         itemViews.forEachIndexed { index, itemView ->
             val rowEnabled = hdrEnabledForViews && index == activeIndex
@@ -3509,7 +3660,11 @@ internal class StandbyOverlay(
             albumAspectRatio = albumAspectRatio,
             coreHeightPx = resolvedCoreH,
         )
+        if (portraitGeometryAnimator?.isRunning != true && fullHeightStyleAnimator?.isRunning != true) {
+            currentDisplayedLayoutMetrics = metrics
+        }
         portraitCoverLayout = metrics.isPortraitLayout
+        animatedCoverPlayer?.setPortraitFitMode(metrics.isPortraitLayout)
         lastStaticCoverVisibleWidthPx = visibleCoreW
         lastStaticCoverVisibleHeightPx = visibleCoreH
         lastStaticCoverCoreExpandFraction = frame.coverCoreExpandFraction
@@ -4367,6 +4522,7 @@ internal class StandbyOverlay(
     fun release() {
         if (released) return
         hdrDisplayStateAllowed = false
+        hdrWindowController.onHeadroomChanged = null
         clearHighlightHdrImmediately()
         onChargingPlaybackCompleted = null
         onChargingCancelledByUnplug = null
@@ -4465,6 +4621,13 @@ internal class StandbyOverlay(
         waitingForNewTrackCover = false
         showingStaticWhileAwaitingVideo = false
         pendingTrackAnimatedArtwork = null
+        lastTrackIconIdentity = 0
+        lastTrackFallbackIdentity = 0
+        previousTrackIconIdentity = 0
+        previousTrackFallbackIdentity = 0
+        currentTokenLoadedSource = null
+        currentTokenLoadedMediaArtFingerprint = null
+        artworkInFlightMediaArtFingerprint = null
         blurController.clearAll(itemViews)
         itemViews.forEach { item ->
             item.cancelVisualAnimation()
@@ -5471,27 +5634,61 @@ internal class StandbyOverlay(
         fallbackAlbumDrawable: Drawable?,
         playing: Boolean,
     ): Boolean {
-        val iconIdentity = artworkIcon?.let(System::identityHashCode) ?: 0
-        val fallbackIdentity = fallbackAlbumDrawable?.let(System::identityHashCode) ?: 0
+        val rawIconIdentity = artworkIcon?.let(System::identityHashCode) ?: 0
+        val rawFallbackIdentity = fallbackAlbumDrawable?.let(System::identityHashCode) ?: 0
+        val staleIconFromPrevTrack = rawIconIdentity != 0 && rawIconIdentity == previousTrackIconIdentity
+        val staleFallbackFromPrevTrack = rawFallbackIdentity != 0 && rawFallbackIdentity == previousTrackFallbackIdentity
+        val effectiveArtworkIcon = if (staleIconFromPrevTrack) null else artworkIcon
+        val effectiveFallbackDrawable = if (staleFallbackFromPrevTrack) null else fallbackAlbumDrawable
+        if (rawIconIdentity != 0 && !staleIconFromPrevTrack) {
+            lastTrackIconIdentity = rawIconIdentity
+        }
+        if (rawFallbackIdentity != 0 && !staleFallbackFromPrevTrack) {
+            lastTrackFallbackIdentity = rawFallbackIdentity
+        }
+        val iconIdentity = effectiveArtworkIcon?.let(System::identityHashCode) ?: 0
+        val fallbackIdentity = effectiveFallbackDrawable?.let(System::identityHashCode) ?: 0
         val token = "${packageName.orEmpty()}:$title:$artist:$iconIdentity:$fallbackIdentity"
         val context = root.context.applicationContext ?: root.context
+        val liveMediaArtEntry = findMatchingMediaArtwork(context, packageName, title)
+        val liveMediaArtFp = liveMediaArtEntry?.second
+        val liveMediaArtMaxSide = liveMediaArtEntry?.first?.let { maxOf(it.width, it.height) } ?: 0
+        val shouldReloadForMediaMetadata = liveMediaArtFp != null && (
+            currentTokenLoadedSource != StandbyCoverCandidateSource.MEDIA_METADATA ||
+                currentTokenLoadedMediaArtFingerprint != liveMediaArtFp
+            )
 
         val requestId: Int
         if (token == lastArtworkToken) {
             val cachedHit = StandbyArtworkCache.obtain(token)
-            if (cachedHit != null && maxOf(cachedHit.cover.width, cachedHit.cover.height) > currentTokenLoadedMaxSide) {
+            val cacheHasFreshMediaArt = cachedHit != null &&
+                liveMediaArtFp != null &&
+                cachedHit.source == StandbyCoverCandidateSource.MEDIA_METADATA &&
+                cachedHit.mediaArtFingerprint == liveMediaArtFp
+            val cacheIsHigherRes = cachedHit != null &&
+                maxOf(cachedHit.cover.width, cachedHit.cover.height) > currentTokenLoadedMaxSide
+            if (cachedHit != null && (cacheHasFreshMediaArt || (!shouldReloadForMediaMetadata && cacheIsHigherRes))) {
                 artworkRequestSeq.incrementAndGet()
                 artworkInFlightToken = null
-                commitArtwork(cachedHit.cover, cachedHit.flow, crossfade = true)
+                artworkInFlightMediaArtFingerprint = null
+                commitArtworkWithSource(
+                    loaded = cachedHit.cover,
+                    flowArtwork = cachedHit.flow,
+                    crossfade = true,
+                    source = cachedHit.source,
+                    mediaArtFingerprint = cachedHit.mediaArtFingerprint,
+                )
                 return true
             }
+            val sameInFlight = artworkInFlightToken == token &&
+                (!shouldReloadForMediaMetadata || artworkInFlightMediaArtFingerprint == liveMediaArtFp)
             val canUpgrade = currentTokenLoadedMaxSide in 1 until LOW_RES_UPGRADE_THRESHOLD_PX &&
-                hasHigherResMediaArtwork(context, packageName, title, currentTokenLoadedMaxSide)
+                liveMediaArtMaxSide > currentTokenLoadedMaxSide
             val canRetryEmpty = currentTokenLoadedMaxSide == 0 &&
                 artworkInFlightToken != token &&
-                (artworkEmptyRetryCount < MAX_EMPTY_ARTWORK_RETRIES ||
-                    hasHigherResMediaArtwork(context, packageName, title, 0))
-            if (!canUpgrade && !canRetryEmpty) {
+                (artworkEmptyRetryCount < MAX_EMPTY_ARTWORK_RETRIES || liveMediaArtMaxSide > 0)
+            val forceMediaReload = shouldReloadForMediaMetadata && !sameInFlight
+            if (!forceMediaReload && !canUpgrade && !canRetryEmpty) {
                 flowBackground.update(tone = MediaFlowTone.DARK, playing = playing)
                 return false
             }
@@ -5503,18 +5700,31 @@ internal class StandbyOverlay(
             lastArtworkToken = token
             handoffFlowArtworkToken = null
             currentTokenLoadedMaxSide = 0
+            currentTokenLoadedSource = null
+            currentTokenLoadedMediaArtFingerprint = null
             artworkEmptyRetryCount = 0
             artworkInFlightToken = null
+            artworkInFlightMediaArtFingerprint = null
             // token 变更立即递增序列号，包括命中缓存的场景也立即令上一曲在途请求失效。
             requestId = artworkRequestSeq.incrementAndGet()
             // 1 槽位最近曲目缓存命中：同步提交封面与流光，进场首帧不再黑闪；
-            // 若命中为低分图且 MediaMetadataHelper 已有更高清版本，仍放行一次热升级加载。
+            // 若命中为低分图或 MediaMetadataHelper 已有更新/匹配的新封面，仍放行一次热升级加载。
             val hit = StandbyArtworkCache.obtain(token)
             if (hit != null) {
-                commitArtwork(hit.cover, hit.flow, crossfade = true)
+                commitArtworkWithSource(
+                    loaded = hit.cover,
+                    flowArtwork = hit.flow,
+                    crossfade = true,
+                    source = hit.source,
+                    mediaArtFingerprint = hit.mediaArtFingerprint,
+                )
                 val hitMaxSide = maxOf(hit.cover.width, hit.cover.height)
-                if (hitMaxSide >= LOW_RES_UPGRADE_THRESHOLD_PX ||
-                    !hasHigherResMediaArtwork(context, packageName, title, hitMaxSide)
+                val hitNeedsFreshMedia = liveMediaArtFp != null && (
+                    hit.source != StandbyCoverCandidateSource.MEDIA_METADATA ||
+                        hit.mediaArtFingerprint != liveMediaArtFp
+                    )
+                if (!hitNeedsFreshMedia &&
+                    (hitMaxSide >= LOW_RES_UPGRADE_THRESHOLD_PX || liveMediaArtMaxSide <= hitMaxSide)
                 ) {
                     return true
                 }
@@ -5523,21 +5733,28 @@ internal class StandbyOverlay(
 
         // 主线程仅做零成本快速校验（非位图占位 + 已缓存指纹），未确认的占位不可首帧直出，重活全部挪到后台。
         val instantFallbackBitmap = if (ownedCoverBitmap == null &&
-            fallbackAlbumDrawable != null &&
-            StandbyPlaceholderFingerprintCache.isConfirmedSafeForInstantDisplay(context, packageName, fallbackAlbumDrawable)
+            effectiveFallbackDrawable != null &&
+            StandbyPlaceholderFingerprintCache.isConfirmedSafeForInstantDisplay(context, packageName, effectiveFallbackDrawable)
         ) {
-            drawableToScaledBitmap(fallbackAlbumDrawable)
+            drawableToScaledBitmap(effectiveFallbackDrawable)
         } else {
             null
         }
         if (ownedCoverBitmap == null && instantFallbackBitmap != null && !instantFallbackBitmap.isRecycled) {
             val instant = runCatching { instantFallbackBitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
             if (instant != null) {
-                commitArtwork(instant, MediaFlowArtwork.prepare(instant, blur = false), crossfade = false)
+                commitArtworkWithSource(
+                    loaded = instant,
+                    flowArtwork = MediaFlowArtwork.prepare(instant, blur = false),
+                    crossfade = false,
+                    source = StandbyCoverCandidateSource.FALLBACK_SNAPSHOT,
+                    mediaArtFingerprint = null,
+                )
             }
         }
 
         artworkInFlightToken = token
+        artworkInFlightMediaArtFingerprint = liveMediaArtFp
         StandbyArtworkLoader.execute {
             if (released || !lifetime.allowsUpdates || artworkRequestSeq.get() != requestId || lastArtworkToken != token) {
                 if (instantFallbackBitmap != null && !instantFallbackBitmap.isRecycled) instantFallbackBitmap.recycle()
@@ -5545,10 +5762,10 @@ internal class StandbyOverlay(
             }
             val verifiedFallbackSnapshot = when {
                 instantFallbackBitmap != null && !instantFallbackBitmap.isRecycled -> instantFallbackBitmap
-                fallbackAlbumDrawable != null &&
-                    !isStandbyFallbackPlaceholderDrawable(context, packageName, fallbackAlbumDrawable, snapshotBitmap = null)
-                -> drawableToScaledBitmap(fallbackAlbumDrawable)?.takeUnless { bmp ->
-                    val rejected = isStandbyFallbackPlaceholderDrawable(context, packageName, fallbackAlbumDrawable, snapshotBitmap = bmp)
+                effectiveFallbackDrawable != null &&
+                    !isStandbyFallbackPlaceholderDrawable(context, packageName, effectiveFallbackDrawable, snapshotBitmap = null)
+                -> drawableToScaledBitmap(effectiveFallbackDrawable)?.takeUnless { bmp ->
+                    val rejected = isStandbyFallbackPlaceholderDrawable(context, packageName, effectiveFallbackDrawable, snapshotBitmap = bmp)
                     if (rejected && !bmp.isRecycled) bmp.recycle()
                     rejected
                 }
@@ -5557,7 +5774,7 @@ internal class StandbyOverlay(
             val loadedCover = loadCoverBitmap(
                 context = context,
                 title = title,
-                artworkIcon = artworkIcon,
+                artworkIcon = effectiveArtworkIcon,
                 packageName = packageName,
                 fallbackSnapshot = verifiedFallbackSnapshot,
             )
@@ -5567,6 +5784,7 @@ internal class StandbyOverlay(
                 mainHandler.post {
                     if (artworkInFlightToken == token && artworkRequestSeq.get() == requestId) {
                         artworkInFlightToken = null
+                        artworkInFlightMediaArtFingerprint = null
                     }
                 }
                 return@execute
@@ -5574,38 +5792,52 @@ internal class StandbyOverlay(
             val flowArtwork = loaded?.let { MediaFlowArtwork.prepare(it, blur = false) }
             if (loaded != null && flowArtwork != null) {
                 runCatching { loaded.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
-                    ?.let { copy -> StandbyArtworkCache.put(token, copy, flowArtwork) }
+                    ?.let { copy ->
+                        StandbyArtworkCache.put(
+                            token = token,
+                            cover = copy,
+                            flow = flowArtwork,
+                            source = loadedCover.candidateSource,
+                            mediaArtFingerprint = loadedCover.mediaArtFingerprint,
+                        )
+                    }
             }
             mainHandler.post {
                 if (artworkInFlightToken == token && artworkRequestSeq.get() == requestId) {
                     artworkInFlightToken = null
+                    artworkInFlightMediaArtFingerprint = null
                 }
                 if (released || !lifetime.allowsUpdates || artworkRequestSeq.get() != requestId || lastArtworkToken != token) {
                     if (loaded != null && !loaded.isRecycled) loaded.recycle()
                     return@post
                 }
-                commitArtwork(loaded, flowArtwork, crossfade = true)
+                commitArtworkWithSource(
+                    loaded = loaded,
+                    flowArtwork = flowArtwork,
+                    crossfade = true,
+                    source = loadedCover?.candidateSource,
+                    mediaArtFingerprint = loadedCover?.mediaArtFingerprint,
+                )
             }
         }
         return true
     }
 
-    private fun hasHigherResMediaArtwork(
+    private fun findMatchingMediaArtwork(
         context: Context,
         packageName: String?,
         title: String,
-        currentMaxSide: Int,
-    ): Boolean {
-        if (packageName.isNullOrBlank()) return false
+    ): Pair<Bitmap, StandbyMediaArtFingerprint>? {
+        if (packageName.isNullOrBlank()) return null
         val mediaInfo = runCatching {
             MediaMetadataHelper.getMediaInfo(context, packageName, HookLogger)
-        }.getOrNull() ?: return false
-        val art = mediaInfo.albumArt ?: return false
-        if (art.isRecycled || art.width <= 0 || art.height <= 0) return false
+        }.getOrNull() ?: return null
+        val art = mediaInfo.albumArt ?: return null
+        if (art.isRecycled || art.width <= 0 || art.height <= 0) return null
         val titleMatches = title.isBlank() || mediaInfo.title.isBlank() ||
             MediaMetadataHelper.artworkTitlesMatch(mediaInfo.title, title)
-        if (!titleMatches) return false
-        return maxOf(art.width, art.height) > currentMaxSide
+        if (!titleMatches) return null
+        return art to StandbyMediaArtFingerprint.of(art)
     }
 
     /**
@@ -5615,12 +5847,24 @@ internal class StandbyOverlay(
      * - 仅冷启动无真实旧封面时保持透明由流体背景承接。
      */
     private fun commitArtwork(loaded: Bitmap?, flowArtwork: MediaFlowArtwork?, crossfade: Boolean) {
+        commitArtworkWithSource(loaded, flowArtwork, crossfade, source = null, mediaArtFingerprint = null)
+    }
+
+    private fun commitArtworkWithSource(
+        loaded: Bitmap?,
+        flowArtwork: MediaFlowArtwork?,
+        crossfade: Boolean,
+        source: StandbyCoverCandidateSource?,
+        mediaArtFingerprint: StandbyMediaArtFingerprint?,
+    ) {
         if (released) return
         if (loaded != null) {
             artworkEmptyRetryCount = 0
             val loadedMax = maxOf(loaded.width, loaded.height)
             currentCoverMaxSide = loadedMax
             currentTokenLoadedMaxSide = loadedMax
+            currentTokenLoadedSource = source
+            currentTokenLoadedMediaArtFingerprint = mediaArtFingerprint
             val wasWaitingForNewTrack = waitingForNewTrackCover
             val wasShowingDynamicFrame = animatedCoverPlayer?.hasDisplayedVideoFrame() == true
             val nextStaticRatio = if (!loaded.isRecycled && loaded.width > 0 && loaded.height > 0) {
@@ -5720,6 +5964,8 @@ internal class StandbyOverlay(
             }
             currentCoverMaxSide = 0
             currentTokenLoadedMaxSide = 0
+            currentTokenLoadedSource = null
+            currentTokenLoadedMediaArtFingerprint = null
             val staticRatioChanged = abs(currentStaticCoverAspectRatio - 1f) > 0.001f
             currentStaticCoverAspectRatio = 1f
             if (staticRatioChanged && currentIsAnimatedCoverSource != true) {
@@ -6094,12 +6340,20 @@ internal class StandbyOverlay(
         val layoutWidth = mainView.layout?.width?.toFloat()
             ?: (mainView.width - mainView.compoundPaddingLeft - mainView.compoundPaddingRight)
                 .coerceAtLeast(0).toFloat()
+        val totalWidth = interludeDotsWidth(textSize)
+        val centerIfPossible = horizontalGravity == Gravity.CENTER_HORIZONTAL
+        val alignRight = horizontalGravity == Gravity.RIGHT || horizontalGravity == Gravity.END
+        val anchor = resolveInterludeDotsAnchor(
+            isAlignedRight = false,
+            centerIfPossible = centerIfPossible,
+            alignRight = alignRight,
+        )
         val startXInLayout = resolveInterludeDotsStartX(
-            totalWidth = interludeDotsWidth(textSize),
+            totalWidth = totalWidth,
             viewWidth = layoutWidth,
             isAlignedRight = false,
-            centerIfPossible = horizontalGravity == Gravity.CENTER_HORIZONTAL,
-            alignRight = horizontalGravity == Gravity.RIGHT || horizontalGravity == Gravity.END,
+            centerIfPossible = centerIfPossible,
+            alignRight = alignRight,
         )
         val startX = (mainView.left + mainView.compoundPaddingLeft + startXInLayout)
             .coerceAtLeast(0f)
@@ -6113,11 +6367,12 @@ internal class StandbyOverlay(
             dotColor = dotColor,
             dotsStartX = startX,
             dotsCenterY = centerY,
+            anchor = anchor,
         ).apply {
             alpha = startAlpha
             scaleX = startScale
             scaleY = startScale
-            pivotX = startX + interludeDotsWidth(textSize) / 2f
+            pivotX = resolveInterludeDotsAnchorX(startX, totalWidth, anchor)
             pivotY = centerY
             translationX = left.toFloat()
             translationY = visualTop
@@ -7380,6 +7635,8 @@ internal class StandbyOverlay(
         internal const val LYRICS_FLING_OVER_SCROLL_DP = 48f
         private const val MIN_REVERSAL_DURATION_MS = 120L
         private const val ENTER_PREDRAW_FALLBACK_MS = 120L
+        internal const val HDR_TRANSITION_RELEASE_GRACE_MS = 1_200L
+        private val HDR_HEADROOM_RECHECK_DELAYS_MS = longArrayOf(50L, 120L, 250L, 500L, 1_000L)
         private const val LOW_RES_UPGRADE_THRESHOLD_PX = 512
         private const val HEADER_TOP_ALIGNED_TAG = "standby_title_top_aligned"
         private const val TITLE_CAP_SAMPLE = "H国"
@@ -7395,28 +7652,53 @@ internal class StandbyOverlay(
 
 /** 1 槽位最近曲目缓存：缓存当前曲目的缩放封面副本与已准备好的流光纹理，`releaseAll()` 时清理。 */
 internal object StandbyArtworkCache {
-    internal class Hit(val cover: Bitmap, val flow: MediaFlowArtwork)
+    internal class Hit(
+        val cover: Bitmap,
+        val flow: MediaFlowArtwork,
+        val source: StandbyCoverCandidateSource? = null,
+        val mediaArtFingerprint: StandbyMediaArtFingerprint? = null,
+    )
 
-    private class Entry(val token: String, val cover: Bitmap, val flow: MediaFlowArtwork)
+    private class Entry(
+        val token: String,
+        val cover: Bitmap,
+        val flow: MediaFlowArtwork,
+        val source: StandbyCoverCandidateSource?,
+        val mediaArtFingerprint: StandbyMediaArtFingerprint?,
+    )
 
     private var entry: Entry? = null
 
     @Synchronized
-    fun put(token: String, cover: Bitmap, flow: MediaFlowArtwork): Boolean {
+    fun put(
+        token: String,
+        cover: Bitmap,
+        flow: MediaFlowArtwork,
+        source: StandbyCoverCandidateSource? = null,
+        mediaArtFingerprint: StandbyMediaArtFingerprint? = null,
+    ): Boolean {
         if (cover.isRecycled || cover.width <= 0 || cover.height <= 0) return false
         val existing = entry
         if (existing != null && existing.token == token && !existing.cover.isRecycled) {
-            val existingMin = minOf(existing.cover.width, existing.cover.height)
-            val existingArea = existing.cover.width.toLong() * existing.cover.height.toLong()
-            val newMin = minOf(cover.width, cover.height)
-            val newArea = cover.width.toLong() * cover.height.toLong()
-            if (newMin < existingMin || (newMin == existingMin && newArea <= existingArea)) {
-                if (cover !== existing.cover) cover.recycle()
-                return false
+            val isMediaOverridingFallback = source == StandbyCoverCandidateSource.MEDIA_METADATA &&
+                existing.source != StandbyCoverCandidateSource.MEDIA_METADATA
+            val isMediaFingerprintUpdated = source == StandbyCoverCandidateSource.MEDIA_METADATA &&
+                existing.source == StandbyCoverCandidateSource.MEDIA_METADATA &&
+                mediaArtFingerprint != null &&
+                mediaArtFingerprint != existing.mediaArtFingerprint
+            if (!isMediaOverridingFallback && !isMediaFingerprintUpdated) {
+                val existingMin = minOf(existing.cover.width, existing.cover.height)
+                val existingArea = existing.cover.width.toLong() * existing.cover.height.toLong()
+                val newMin = minOf(cover.width, cover.height)
+                val newArea = cover.width.toLong() * cover.height.toLong()
+                if (newMin < existingMin || (newMin == existingMin && newArea <= existingArea)) {
+                    if (cover !== existing.cover) cover.recycle()
+                    return false
+                }
             }
         }
         existing?.cover?.let { if (it !== cover && !it.isRecycled) it.recycle() }
-        entry = Entry(token, cover, flow)
+        entry = Entry(token, cover, flow, source, mediaArtFingerprint)
         return true
     }
 
@@ -7427,7 +7709,7 @@ internal object StandbyArtworkCache {
         if (current.token != token || current.cover.isRecycled) return null
         val copy = runCatching { current.cover.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
             ?: return null
-        return Hit(copy, current.flow)
+        return Hit(copy, current.flow, current.source, current.mediaArtFingerprint)
     }
 
     @Synchronized
@@ -8868,6 +9150,7 @@ internal class StandbyExitingInterludeView(
     private val dotColor: Int,
     private val dotsStartX: Float,
     private val dotsCenterY: Float,
+    private val anchor: InterludeDotsAnchor = InterludeDotsAnchor.CENTER,
 ) : View(context) {
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -8875,7 +9158,7 @@ internal class StandbyExitingInterludeView(
         if (frame.groupAlpha <= 0 || frame.groupScale <= 0.001f) return
         dotPaint.color = dotColor
         dotPaint.shader = null
-        drawInterludeDots(canvas, dotPaint, frame, dotTextSize, dotsStartX, dotsCenterY)
+        drawInterludeDots(canvas, dotPaint, frame, dotTextSize, dotsStartX, dotsCenterY, anchor = anchor)
     }
 }
 
@@ -9742,7 +10025,6 @@ private class StandbyLyricItemView(
 
     val main = AodWordSyncTextView(context).apply {
         includeFontPadding = false
-        smoothInterludeCollapse = true
         standbyWordMotion = true
         standbyBackgroundRow = false
     }
@@ -9754,7 +10036,7 @@ private class StandbyLyricItemView(
     private var overlappingBacking: AodWordSyncTextView? = null
     private var overlappingBackingTranslation: TextView? = null
 
-    /** 缩放锚点所在的对齐边：LEFT → pivotX=0，RIGHT → width，CENTER → width/2；间奏行取三点视觉中心。 */
+    /** 缩放锚点所在的对齐边：LEFT → pivotX=0，RIGHT → width，CENTER → width/2；间奏行按对齐方式锚定对应边界或中心。 */
     var scaleAnchorAlignment: AodLyricAlignment = AodLyricAlignment.LEFT
         private set
 
@@ -9949,7 +10231,7 @@ private class StandbyLyricItemView(
 
     private fun updateScalePivot() {
         pivotX = if (isInterludeRow) {
-            (main.left + main.resolveInterludeDotsCenterX()).coerceIn(0f, width.toFloat().coerceAtLeast(0f))
+            (main.left + main.resolveInterludeDotsAnchorX()).coerceIn(0f, width.toFloat().coerceAtLeast(0f))
         } else {
             StandbyAodPolicy.scalePivotX(scaleAnchorAlignment, width)
         }
@@ -10149,6 +10431,23 @@ private object StandbyArtworkLoader {
 }
 
 internal const val MAX_COVER_BITMAP_SIDE = 1024
+internal const val TRUSTED_MEDIA_METADATA_MIN_SIDE_PX = 256
+
+internal data class StandbyMediaArtFingerprint(
+    val identityHash: Int,
+    val generationId: Int,
+    val width: Int,
+    val height: Int,
+) {
+    companion object {
+        fun of(bitmap: Bitmap): StandbyMediaArtFingerprint = StandbyMediaArtFingerprint(
+            identityHash = System.identityHashCode(bitmap),
+            generationId = bitmap.generationId,
+            width = bitmap.width,
+            height = bitmap.height,
+        )
+    }
+}
 
 internal enum class StandbyCoverCandidateSource(val priority: Int, val label: String) {
     MEDIA_METADATA(3, "mediaMetadata"),
@@ -10164,21 +10463,37 @@ internal data class StandbyCoverCandidate(
 internal data class StandbyLoadedCover(
     val bitmap: Bitmap,
     val source: String,
+    val candidateSource: StandbyCoverCandidateSource? = null,
+    val mediaArtFingerprint: StandbyMediaArtFingerprint? = null,
 )
 
 internal fun selectBestStandbyCoverCandidate(
     candidates: List<StandbyCoverCandidate>,
 ): StandbyCoverCandidate? {
-    return candidates
+    val valid = candidates
         .asSequence()
         .filter { !it.bitmap.isRecycled && it.bitmap.width > 0 && it.bitmap.height > 0 }
+        .toList()
+    if (valid.isEmpty()) return null
+    val trustedMedia = valid
+        .filter {
+            it.source == StandbyCoverCandidateSource.MEDIA_METADATA &&
+                minOf(it.bitmap.width, it.bitmap.height) >= TRUSTED_MEDIA_METADATA_MIN_SIDE_PX
+        }
         .maxWithOrNull(
             compareBy<StandbyCoverCandidate>(
                 { minOf(it.bitmap.width, it.bitmap.height) },
                 { it.bitmap.width.toLong() * it.bitmap.height.toLong() },
-                { it.source.priority },
             ),
         )
+    if (trustedMedia != null) return trustedMedia
+    return valid.maxWithOrNull(
+        compareBy<StandbyCoverCandidate>(
+            { minOf(it.bitmap.width, it.bitmap.height) },
+            { it.bitmap.width.toLong() * it.bitmap.height.toLong() },
+            { it.source.priority },
+        ),
+    )
 }
 
 internal fun selectStandbyCoverBitmap(
@@ -10186,6 +10501,8 @@ internal fun selectStandbyCoverBitmap(
     iconBitmap: Bitmap?,
     fallbackSnapshot: Bitmap?,
 ): StandbyLoadedCover? {
+    val mediaArtFingerprint = mediaArt?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        ?.let(StandbyMediaArtFingerprint::of)
     val candidates = ArrayList<StandbyCoverCandidate>(3)
     if (mediaArt != null && !mediaArt.isRecycled && mediaArt.width > 0 && mediaArt.height > 0) {
         candidates += StandbyCoverCandidate(StandbyCoverCandidateSource.MEDIA_METADATA, mediaArt)
@@ -10207,7 +10524,16 @@ internal fun selectStandbyCoverBitmap(
             StandbyCoverCandidateSource.FALLBACK_SNAPSHOT -> chosen.bitmap
         }
         if (ownedBitmap != null && !ownedBitmap.isRecycled) {
-            result = StandbyLoadedCover(ownedBitmap, chosen.source.label)
+            result = StandbyLoadedCover(
+                bitmap = ownedBitmap,
+                source = chosen.source.label,
+                candidateSource = chosen.source,
+                mediaArtFingerprint = if (chosen.source == StandbyCoverCandidateSource.MEDIA_METADATA) {
+                    mediaArtFingerprint
+                } else {
+                    null
+                },
+            )
             break
         }
     }
@@ -11393,7 +11719,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                         fadeFraction = fade,
                         totalHeightPx = h.toFloat(),
                         coreHeightPx = childCoreH.toFloat(),
-                        hasStaticOutwardBleed = h.toFloat() > childCoreH.toFloat() + 0.5f || isStaticCover,
+                        hasStaticOutwardBleed = isStaticCover,
                     )
                 } else {
                     StandbyAodPolicy.resolveHorizontalFadeEffectiveAlphas(
@@ -11487,6 +11813,11 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
     private var targetMorphCornerRadiusPx: Float? = null
     private var progressiveRenderEffectAttached: Boolean = false
     private var notificationBlurAttached: Boolean = false
+    private var progressiveCacheNode: RenderNode? = null
+    private var progressiveCacheWidth: Int = -1
+    private var progressiveCacheHeight: Int = -1
+    private var progressiveCacheDirty: Boolean = true
+    private var expandingDescendantInvalidate: Boolean = false
 
     var horizontalFadeFraction: Float = 0f
         private set
@@ -11499,6 +11830,12 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         get() = effectHost
     internal var ownRenderEffectAttachedForTest: Boolean = false
         private set
+    internal val isProgressiveCacheDirtyForTest: Boolean
+        get() = progressiveCacheDirty
+    internal val hasProgressiveCacheNodeForTest: Boolean
+        get() = progressiveCacheNode != null
+    internal var progressiveDescendantInvalidateCountForTest: Int = 0
+        private set
 
     override fun setRenderEffect(renderEffect: RenderEffect?) {
         super.setRenderEffect(renderEffect)
@@ -11506,11 +11843,100 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
     }
 
     init {
+        setWillNotDraw(false)
         super.addView(
             effectHost,
             -1,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
         )
+    }
+
+    override fun onDescendantInvalidated(child: View, target: View) {
+        super.onDescendantInvalidated(child, target)
+        if (progressiveRenderEffectAttached && !expandingDescendantInvalidate) {
+            progressiveCacheDirty = true
+            progressiveDescendantInvalidateCountForTest++
+            expandingDescendantInvalidate = true
+            try {
+                invalidate()
+            } finally {
+                expandingDescendantInvalidate = false
+            }
+        }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val w = width
+        val h = height
+        if (!progressiveRenderEffectAttached ||
+            !canvas.isHardwareAccelerated ||
+            w <= 0 ||
+            h <= 0 ||
+            w > MAX_PROGRESSIVE_CACHE_SIDE_PX ||
+            h > MAX_PROGRESSIVE_CACHE_SIDE_PX
+        ) {
+            releaseProgressiveCacheNode()
+            super.dispatchDraw(canvas)
+            return
+        }
+        val node = ensureProgressiveCacheNode(w, h)
+        if (node == null) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        if (progressiveCacheDirty || !node.hasDisplayList()) {
+            val recording = runCatching { node.beginRecording(w, h) }.getOrNull()
+            if (recording == null) {
+                releaseProgressiveCacheNode()
+                super.dispatchDraw(canvas)
+                return
+            }
+            try {
+                super.dispatchDraw(recording)
+            } finally {
+                node.endRecording()
+            }
+            progressiveCacheDirty = false
+        }
+        canvas.drawRenderNode(node)
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        releaseProgressiveCacheNode()
+    }
+
+    private fun ensureProgressiveCacheNode(w: Int, h: Int): RenderNode? {
+        val existing = progressiveCacheNode
+        if (existing != null && progressiveCacheWidth == w && progressiveCacheHeight == h) {
+            return existing
+        }
+        val node = existing ?: runCatching { RenderNode("StandbyCoverProgressiveCache") }.getOrNull()
+            ?: return null
+        node.setPosition(0, 0, w, h)
+        node.clipToBounds = true
+        node.setUseCompositingLayer(true, null)
+        progressiveCacheNode = node
+        progressiveCacheWidth = w
+        progressiveCacheHeight = h
+        progressiveCacheDirty = true
+        return node
+    }
+
+    private fun releaseProgressiveCacheNode() {
+        val node = progressiveCacheNode ?: return
+        runCatching {
+            node.setUseCompositingLayer(false, null)
+            node.discardDisplayList()
+        }
+        progressiveCacheNode = null
+        progressiveCacheWidth = -1
+        progressiveCacheHeight = -1
+        progressiveCacheDirty = true
+    }
+
+    companion object {
+        private const val MAX_PROGRESSIVE_CACHE_SIDE_PX = 4096
     }
 
     override fun addView(child: View?, index: Int, params: ViewGroup.LayoutParams?) {
@@ -11576,6 +12002,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         this.isStaticCover = isStaticCover
         if (coreLeftChanged || coreChanged || coreHeightChanged || verticalChanged || staticChanged) {
             cachedWidth = -1
+            progressiveCacheDirty = true
             if (requestRelayout) {
                 effectHost.requestLayout()
                 requestLayout()
@@ -11651,12 +12078,14 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         val totalW = (right - left).coerceAtLeast(1)
         val totalH = (bottom - top).coerceAtLeast(1)
         effectHost.layout(0, 0, totalW, totalH)
+        progressiveCacheDirty = true
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w != oldw || h != oldh) {
             cachedWidth = -1
+            progressiveCacheDirty = true
             updateRenderEffectChain()
         }
     }
@@ -11681,6 +12110,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
                 runCatching { effectHost.setRenderEffect(null) }
                 progressiveRenderEffectAttached = false
                 notificationBlurAttached = false
+                releaseProgressiveCacheNode()
                 cachedEffectWidth = -1
                 cachedEffectHeight = -1
                 cachedEffectCoreLeft = -1
@@ -11774,6 +12204,12 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         }
         progressiveRenderEffectAttached = attached && progressiveEffect != null
         notificationBlurAttached = attached && notifBlurEffect != null
+        if (progressiveRenderEffectAttached) {
+            progressiveCacheDirty = true
+            invalidate()
+        } else {
+            releaseProgressiveCacheNode()
+        }
         cachedEffectWidth = w
         cachedEffectHeight = h
         cachedEffectCoreLeft = childCoreLeft

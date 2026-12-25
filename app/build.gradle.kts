@@ -48,7 +48,7 @@ android {
         applicationId = "com.juren233.hyperlyricsenhanced"
         minSdk = 33
         targetSdk = 37
-        versionCode = 250307
+        versionCode = 250318
         versionName = ciVersionName ?: "8.5.0-canary"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -62,9 +62,9 @@ android {
         // The app ships Chinese (default) and English strings only; library string tables for
         // the other ~80 locales are dead weight in the uncompressed resources.arsc.
         localeFilters += setOf("zh", "en")
-        // The Apple Music baseline Pack is already a deflated zip (APK deflate saves ~0.3%),
-        // so store it to avoid inflating ~1 MB on every Apple Music cold start.
-        noCompress += "hlp"
+        // The Apple Music baseline Pack and offline .xz dictionaries are already compressed,
+        // so store them directly to avoid secondary DEFLATE inflation and load-time overhead.
+        noCompress += listOf("hlp", "xz")
     }
 
     packaging {
@@ -80,13 +80,21 @@ android {
             useLegacyPackaging = true
         }
         resources {
-            // bcprov's Picnic implementation ships three precomputed LowMC tables totaling
-            // about 1.2 MB. HLE only uses the Ed25519 lightweight signer, so these resources
-            // are unreachable and can be excluded without changing signature verification.
+            // Exclude unreachable metadata, license texts, unused bcprov/okhttp/kotlin files
+            // (preserving META-INF/xposed/**, META-INF/services/**, and commonmark entities).
             excludes += setOf(
                 "org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties",
                 "org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties",
                 "org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties",
+                "org/bouncycastle/x509/CertPathReviewerMessages*.properties",
+                "okhttp3/internal/publicsuffix/publicsuffixes.gz",
+                "okhttp3/internal/publicsuffix/NOTICE",
+                "kotlin/**/*.kotlin_builtins",
+                "DebugProbesKt.bin",
+                "META-INF/**/*.txt",
+                "META-INF/*.version",
+                "META-INF/*.kotlin_module",
+                "META-INF/org/jetbrains/kotlinx/**/verification.properties",
             )
         }
     }
@@ -168,8 +176,6 @@ android {
 dependencies {
     // --- 基本依赖 ---
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.appcompat)
-    implementation(libs.material)
     implementation(libs.androidx.activity)
     implementation(libs.androidx.palette.ktx)
     implementation(libs.androidx.work.runtime.ktx)
@@ -203,8 +209,8 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:${libs.versions.kotlinxCoroutines.get()}")
     testImplementation("org.json:json:20180813")
 
-    // --- 布局兼容 ---
-    implementation(libs.androidx.constraintlayout)
+    // 仅供 IslandExpandedMediaBackgroundSlotHostTest 构造真实 ConstraintLayout 验证 SystemUI 反射布局，不打进 APK。
+    testImplementation(libs.androidx.constraintlayout)
 
     // --- Compose 核心 ---
     val composeBom = platform(libs.androidx.compose.bom)
@@ -212,7 +218,6 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
-    implementation(libs.androidx.compose.material3)
     implementation(libs.markwon.core)
 
     // Activity Compose

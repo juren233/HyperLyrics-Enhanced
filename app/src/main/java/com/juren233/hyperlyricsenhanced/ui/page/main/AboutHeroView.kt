@@ -22,7 +22,6 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.widget.TextViewCompat
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.R
@@ -333,7 +332,7 @@ internal fun aboutNameContainerWidthPx(screenWidthPx: Int, sideMarginPx: Int): I
     (screenWidthPx - sideMarginPx.coerceAtLeast(0) * 2).coerceAtLeast(0)
 
 /** 使用 TextView 的最终 TextPaint 生成 MIUI blender 所需的文字背景蒙版。 */
-private class AboutNameMaskView(context: Context) : AppCompatTextView(context) {
+private class AboutNameMaskView(context: Context) : TextView(context) {
     private val maskDrawable = AppNameMaskDrawable(this)
 
     init {

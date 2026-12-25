@@ -86,6 +86,7 @@ import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.common.media.NextTrackMetadataCache
 import com.juren233.hyperlyricsenhanced.common.media.StandbyAnimatedArtworkCache
 import com.juren233.hyperlyricsenhanced.common.media.MediaMetadataHelper
+import com.juren233.hyperlyricsenhanced.common.lyric.ChineseLyricWordSegmenter
 import com.juren233.hyperlyricsenhanced.online.utils.ChineseUtils
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderPreferencePolicy
@@ -316,6 +317,7 @@ class HookEntry : XposedModule() {
         HookLogger.module = this
         runCatching {
             ChineseUtils.setModuleApkPath(moduleApplicationInfo.sourceDir)
+            ChineseLyricWordSegmenter.setModuleApkPath(moduleApplicationInfo.sourceDir)
         }.onFailure {
             HookLogger.e("HookEntry", "繁简转换字典路径初始化失败", it)
         }
@@ -631,6 +633,8 @@ class HookEntry : XposedModule() {
             )
             runtimeApp = app
             ChineseUtils.setRuntimeContext(app)
+            ChineseLyricWordSegmenter.setRuntimeContext(app)
+            warmUpChineseLyricWordSegmenter(app)
             startupStage = "preferences"
             optionalRuntime("bridge_traffic", { LyriconBridgeTrafficObserver.stop() }) {
                 LyriconBridgeTrafficObserver.startOnce(app)
@@ -666,6 +670,18 @@ class HookEntry : XposedModule() {
                 if (packageName == LyriconDataBridge.currentLyricPackageName) {
                     BaseIslandRenderer.refreshActiveIsland()
                 }
+                if (NotificationMediaAodLyricHooker.shouldRefreshForMediaInfoChange(packageName)) {
+                    NotificationMediaAodLyricHooker.refresh()
+                }
+            }
+            val standbySessionChangedListener: (String?) -> Unit = { packageName ->
+                NotificationMediaAodLyricHooker.onMediaSessionChanged(packageName)
+            }
+            optionalRuntime(
+                "standby_session_changed_listener",
+                { MediaMetadataHelper.removeSessionChangedListener(standbySessionChangedListener) },
+            ) {
+                MediaMetadataHelper.addSessionChangedListener(standbySessionChangedListener)
             }
             registerPreferenceBroadcastReceiver(app)
             optionalRuntime("online_lyric_cache_receiver") { registerOnlineLyricCacheReceiver(app) }
@@ -1368,6 +1384,7 @@ class HookEntry : XposedModule() {
         // query MediaMetadataHelper and would register its session listener again.
         cleanup.attempt("artwork") { MediaMetadataHelper.clearArtworkResolution() }
         ChineseUtils.setRuntimeContext(null)
+        ChineseLyricWordSegmenter.setRuntimeContext(null)
         runtimeApp = null
         cleanup.throwIfFailed()
     }
@@ -1539,6 +1556,13 @@ class HookEntry : XposedModule() {
         ModuleDispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext) {
             runCatching { ChineseUtils.warmUp(app) }
                 .onFailure { HookLogger.e("HookEntry", "预热繁简转换词典失败", it) }
+        }
+    }
+
+    private fun warmUpChineseLyricWordSegmenter(app: Application) {
+        ModuleDispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext) {
+            runCatching { ChineseLyricWordSegmenter.warmUp(app) }
+                .onFailure { HookLogger.e("HookEntry", "预热中文歌词分词词典失败", it) }
         }
     }
 

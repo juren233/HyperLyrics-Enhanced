@@ -6,7 +6,6 @@
 
 package com.juren233.hyperlyricsenhanced.lyric.view.line
 
-import android.content.res.Resources
 import android.graphics.Canvas
 import android.graphics.Typeface
 import android.text.TextPaint
@@ -15,7 +14,7 @@ import androidx.core.graphics.withTranslation
 import com.juren233.hyperlyricsenhanced.lyric.view.dp
 import com.juren233.hyperlyricsenhanced.lyric.view.line.model.LyricModel
 
-internal class ScrollTextRenderer : LineRenderer {
+internal class ScrollTextRenderer : LineRenderer, MarqueeSyncMember {
 
     companion object {
         private const val DEFAULT_SPEED_DP = 40f
@@ -24,15 +23,54 @@ internal class ScrollTextRenderer : LineRenderer {
     private val interpolator = LinearInterpolator()
 
     var ghostSpacing: Float = 40f.dp
-    var scrollSpeed: Float = pxPerMs(DEFAULT_SPEED_DP)
-        set(value) { field = pxPerMs(value) }
+    var scrollSpeed: Float = marqueeDpPerSecToPxPerMs(DEFAULT_SPEED_DP)
+        set(value) { field = marqueeDpPerSecToPxPerMs(value) }
     var initialDelayMs: Int = 400
     var loopDelayMs: Int = 800
     var repeatCount: Int = -1
     var stopAtEnd: Boolean = false
 
-    override val isPlaying get() = isRunning || isPendingDelay
-    override val isFinished get() = finished
+    var syncGroup: MarqueeSyncGroup? = null
+        set(value) {
+            if (field === value) return
+            field?.unregister(this)
+            field = value
+            value?.register(this)
+        }
+
+    override val isSyncOverflowing: Boolean
+        get() = lastViewWidth > 0 && lastLyricWidth > lastViewWidth.toFloat()
+
+    override val syncBaseSpeedPxPerMs: Float get() = scrollSpeed
+    override val syncInitialDelayMs: Int get() = initialDelayMs
+    override val syncLoopDelayMs: Int get() = loopDelayMs
+    override val syncRepeatCount: Int get() = repeatCount
+    override val syncStopAtEnd: Boolean get() = stopAtEnd
+
+    override fun currentTravelPx(isFinalStopPass: Boolean): Float {
+        if (!isSyncOverflowing) return 0f
+        return if (isFinalStopPass) {
+            (lastLyricWidth - lastViewWidth.toFloat()).coerceAtLeast(0f)
+        } else {
+            lastLyricWidth + ghostSpacing
+        }
+    }
+
+    internal fun refreshSyncGeometry(modelWidth: Float, viewWidth: Int) {
+        lastLyricWidth = modelWidth
+        lastViewWidth = viewWidth
+    }
+
+    override val isPlaying: Boolean
+        get() = syncGroup?.let { group ->
+            if (isSyncOverflowing) group.isPlaying else false
+        } ?: (isRunning || isPendingDelay)
+
+    override val isFinished: Boolean
+        get() = syncGroup?.let { group ->
+            if (isSyncOverflowing) group.isFinished else true
+        } ?: finished
+
     override val isStarted get() = true
     override var centerIfPossible = false
     override var alignRight = false
@@ -57,9 +95,39 @@ internal class ScrollTextRenderer : LineRenderer {
         model: LyricModel,
         state: LineState,
         viewWidth: Int
+    ): Boolean = step(deltaNanos, model, state, viewWidth, frameTimeNanos = 0L)
+
+    override fun step(
+        deltaNanos: Long,
+        model: LyricModel,
+        state: LineState,
+        viewWidth: Int,
+        frameTimeNanos: Long
     ): Boolean {
         lastViewWidth = viewWidth
         lastLyricWidth = model.width
+
+        val group = syncGroup
+        if (group != null) {
+            if (!isSyncOverflowing) {
+                val offsetChanged = state.scrollOffset != 0f
+                currentUnitOffset = 0f
+                state.scrollOffset = 0f
+                state.isScrollFinished = true
+                return offsetChanged
+            }
+            val snapshot = group.advance(this, deltaNanos, frameTimeNanos)
+            val travel = currentTravelPx(snapshot.isFinalStopPass)
+            val offset = MarqueeSyncGroup.resolveOffsetPx(snapshot.progress, travel)
+            val prevOffset = state.scrollOffset
+            currentUnitOffset = offset
+            state.scrollOffset = -offset
+            state.isScrollFinished = snapshot.phase == MarqueeSyncGroup.Phase.FINISHED
+            return snapshot.didAdvanceScrolling ||
+                snapshot.didResetToZero ||
+                snapshot.didFinish ||
+                state.scrollOffset != prevOffset
+        }
 
         if (finished) return false
 
@@ -184,7 +252,7 @@ internal class ScrollTextRenderer : LineRenderer {
     ) {
         lastViewWidth = viewWidth
         lastLyricWidth = model.width
-        startFromBeginning(model, state)
+        startOrJoinSyncGroup(state)
     }
 
     override fun update(
@@ -196,10 +264,33 @@ internal class ScrollTextRenderer : LineRenderer {
     ) {
         lastViewWidth = viewWidth
         lastLyricWidth = model.width
-        startFromBeginning(model, state)
+        startOrJoinSyncGroup(state)
     }
 
-    private fun startFromBeginning(model: LyricModel, state: LineState) {
+    private fun startOrJoinSyncGroup(state: LineState) {
+        val group = syncGroup
+        if (group != null) {
+            state.reset()
+            group.ensureStarted()
+            if (!isSyncOverflowing) {
+                currentUnitOffset = 0f
+                state.scrollOffset = 0f
+                state.isScrollFinished = true
+            } else {
+                val offset = MarqueeSyncGroup.resolveOffsetPx(
+                    group.progress,
+                    currentTravelPx(group.isFinalStopPass),
+                )
+                currentUnitOffset = offset
+                state.scrollOffset = -offset
+                state.isScrollFinished = group.isFinished
+            }
+            return
+        }
+        startFromBeginning(state)
+    }
+
+    private fun startFromBeginning(state: LineState) {
         resetInternal()
         state.reset()
 
@@ -212,6 +303,7 @@ internal class ScrollTextRenderer : LineRenderer {
 
     override fun reset(state: LineState) {
         resetInternal()
+        lastLyricWidth = 0f
         state.reset()
     }
 
@@ -240,9 +332,5 @@ internal class ScrollTextRenderer : LineRenderer {
         isPendingDelay = false
         finished = true
         state.isScrollFinished = true
-    }
-
-    private fun pxPerMs(dpPerSec: Float): Float {
-        return (dpPerSec * Resources.getSystem().displayMetrics.density) / 1000f
     }
 }

@@ -19,6 +19,13 @@ internal interface LineRenderer {
     var alignRight: Boolean
 
     fun step(deltaNanos: Long, model: LyricModel, state: LineState, viewWidth: Int): Boolean
+    fun step(
+        deltaNanos: Long,
+        model: LyricModel,
+        state: LineState,
+        viewWidth: Int,
+        frameTimeNanos: Long,
+    ): Boolean = step(deltaNanos, model, state, viewWidth)
     fun draw(canvas: Canvas, model: LyricModel, paint: TextPaint, state: LineState, viewWidth: Int, viewHeight: Int)
     fun seek(model: LyricModel, state: LineState, posMs: Long, viewWidth: Int, viewHeight: Int)
     fun update(model: LyricModel, state: LineState, posMs: Long, viewWidth: Int, viewHeight: Int)
