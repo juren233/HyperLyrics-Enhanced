@@ -205,6 +205,25 @@ class LogAnalyzerFeedbackRulesTest {
         assertEquals(LogFindingSeverity.WARNING, finding.severity)
     }
 
+    @Test
+    fun unrecognized_originalMethodFailureWarnLog_countedAsWarningOnly() {
+        val originalFailureWarning = appleMusic(
+            "09:53:22.000",
+            'W',
+            "OfficialProviderHookHost",
+            "官方 Provider 拦截的原方法抛出异常，已原样抛出: target=public final lzh i3c.a(aah) error=ikk: stream was reset: CANCEL",
+        )
+        val report = LogAnalyzer.report(scan(listOf(sysUiLoad, appleMusicLoad, originalFailureWarning)), env())
+        val finding = report[LogCheck.LOGS].findings.single<LogFinding.UnrecognizedProblems>()
+        assertEquals(0, finding.errorCount)
+        assertEquals(1, finding.warningCount)
+        assertEquals(LogFindingSeverity.WARNING, finding.severity)
+        assertEquals(LogCheckStatus.WARNING, report[LogCheck.LOGS].status)
+        assertEquals(LogAnalysisHealth.WARNINGS_ONLY, report.health)
+        assertEquals(0, report.errorCount)
+        assertEquals(1, report.warningCount)
+    }
+
     /**
      * 复现：日志里只有一条没认出的报错时，「日志」检查项和外层卡片之前都是黄色的警告。
      * 现在检查项、头卡统计和外层卡片都按报错标红。

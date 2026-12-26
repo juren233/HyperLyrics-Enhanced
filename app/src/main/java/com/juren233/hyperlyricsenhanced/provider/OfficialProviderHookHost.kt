@@ -192,7 +192,17 @@ internal class OfficialProviderHookHost(
                                 Log.ERROR,
                                 tag,
                                 "官方 Provider 拦截回调异常，已回退原调用结果: " +
-                                    "target=$descriptor error=${error.message}",
+                                    "target=$descriptor error=${describeOfficialProviderFailure(error)}",
+                            )
+                        }
+                    },
+                    onOriginalFailure = { error ->
+                        if (BuildConfig.DEBUG) {
+                            module.persistentLog(
+                                Log.WARN,
+                                tag,
+                                "官方 Provider 拦截的原方法抛出异常，已原样抛出: " +
+                                    "target=$descriptor error=${describeOfficialProviderFailure(error)}",
                             )
                         }
                     },

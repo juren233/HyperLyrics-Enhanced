@@ -10,6 +10,12 @@ import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Executable
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal fun describeOfficialProviderFailure(error: Throwable): String {
+    val type = error::class.java.simpleName.ifBlank { error::class.java.name }
+    val message = error.message?.takeIf(String::isNotBlank)
+    return if (message != null) "$type: $message" else type
+}
+
 /**
  * 可复用的 [OfficialProviderCall] 包装：每个 Hook 的每个线程持有一个实例。
  *
@@ -34,6 +40,7 @@ internal class ReusableOfficialProviderCall : OfficialProviderCall {
         chain: XposedInterface.Chain,
         invoke: (OfficialProviderCall) -> Any?,
         onFallback: (Throwable) -> Unit = {},
+        onOriginalFailure: (Throwable) -> Unit = {},
     ): Any? {
         val previousChain = this.chain
         val previousProceedCalled = proceedCalled
@@ -46,10 +53,16 @@ internal class ReusableOfficialProviderCall : OfficialProviderCall {
         return try {
             invoke(this)
         } catch (error: Throwable) {
+            val originalFailure = lastFailure
+            if (proceedCalled && originalFailure != null && error === originalFailure) {
+                // 目标原方法自身抛出的异常（如网络取消、超时或业务异常），并非插件回调故障；原样上抛。
+                onOriginalFailure(originalFailure)
+                throw originalFailure
+            }
             onFallback(error)
             if (proceedCalled) {
-                // proceed 本身抛错时原样上抛，避免再次执行原方法。
-                lastFailure?.let { throw it }
+                // proceed 本身曾抛错时原样上抛，避免再次执行原方法。
+                originalFailure?.let { throw it }
                 lastResult
             } else {
                 proceed()
@@ -93,10 +106,12 @@ internal class OfficialProviderInterceptHooker(
     private val interceptor: OfficialProviderInterceptor,
     private val onFirstCallback: () -> Unit = {},
     private val onFallback: (Throwable) -> Unit = {},
+    private val onOriginalFailure: (Throwable) -> Unit = {},
 ) : XposedInterface.Hooker {
     private val calls = ThreadLocal.withInitial { ReusableOfficialProviderCall() }
     private val firstCallbackRecorded = AtomicBoolean(false)
     private val fallbackRecorded = AtomicBoolean(false)
+    private val originalFailureRecorded = AtomicBoolean(false)
 
     override fun intercept(chain: XposedInterface.Chain): Any? {
         if (firstCallbackRecorded.compareAndSet(false, true)) onFirstCallback()
@@ -105,6 +120,11 @@ internal class OfficialProviderInterceptHooker(
             invoke = interceptor::intercept,
             onFallback = { error ->
                 if (fallbackRecorded.compareAndSet(false, true)) onFallback(error)
+            },
+            onOriginalFailure = { error ->
+                if (originalFailureRecorded.compareAndSet(false, true)) {
+                    onOriginalFailure(error)
+                }
             },
         )
     }
