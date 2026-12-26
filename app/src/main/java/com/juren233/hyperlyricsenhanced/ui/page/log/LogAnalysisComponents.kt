@@ -46,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -546,9 +547,10 @@ internal fun describe(finding: LogFinding): FindingText {
                     totalCount,
                 )
             } else {
+                val resources = LocalResources.current
                 val separator = stringResource(R.string.log_analysis_list_separator)
                 val summary = finding.groups.joinToString(separator) { group ->
-                    context.getString(
+                    resources.getString(
                         R.string.log_analysis_crash_group_format,
                         formatProcessLabel(context, group.processName),
                         group.count,
