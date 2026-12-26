@@ -1195,54 +1195,62 @@ class StandbyNoLyricRuntimeTest {
     fun `resolveVideoSourceAsync delivers cache hit off caller thread and suppresses cancelled callback`() {
         val context = RuntimeEnvironment.getApplication()
         val url = "https://cdn.example.com/cached_async_robolectric.m3u8"
-        val seeded = StandbyAnimatedCoverRepository.seedCachedFileForTest(
-            context = context,
-            videoUrl = url,
-            targetSidePx = 1080,
-            payload = ByteArray(128) { 9 },
-        )
-        assertTrue("Expected seeded cache file", seeded != null && seeded.isFile)
-        val callerThread = Thread.currentThread()
-        val callbackThread = java.util.concurrent.atomic.AtomicReference<Thread>()
-        val resultRef = java.util.concurrent.atomic.AtomicReference<StandbyAnimatedCoverRepository.VideoSource?>()
-        val latch = java.util.concurrent.CountDownLatch(1)
+        StandbyAnimatedCoverRepository.awaitIdleForTest()
+        StandbyAnimatedCoverRepository.resetDiskCacheForTest()
+        try {
+            val seeded = StandbyAnimatedCoverRepository.seedCachedFileForTest(
+                context = context,
+                videoUrl = url,
+                targetSidePx = 1080,
+                payload = ByteArray(128) { 9 },
+            )
+            assertTrue("Expected seeded cache file", seeded != null && seeded.isFile)
+            val callerThread = Thread.currentThread()
+            val callbackThread = java.util.concurrent.atomic.AtomicReference<Thread>()
+            val resultRef = java.util.concurrent.atomic.AtomicReference<StandbyAnimatedCoverRepository.VideoSource?>()
+            val latch = java.util.concurrent.CountDownLatch(1)
 
-        StandbyAnimatedCoverRepository.resolveVideoSourceAsync(
-            context = context,
-            videoUrl = url,
-            targetSidePx = 1080,
-            cancelled = java.util.concurrent.atomic.AtomicBoolean(false),
-            activeCalls = ArrayList(),
-        ) { source ->
-            callbackThread.set(Thread.currentThread())
-            resultRef.set(source)
-            latch.countDown()
+            StandbyAnimatedCoverRepository.resolveVideoSourceAsync(
+                context = context,
+                videoUrl = url,
+                targetSidePx = 1080,
+                cancelled = java.util.concurrent.atomic.AtomicBoolean(false),
+                activeCalls = ArrayList(),
+            ) { source ->
+                callbackThread.set(Thread.currentThread())
+                resultRef.set(source)
+                latch.countDown()
+            }
+
+            assertTrue("Timed out waiting for async cache hit", latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue("Cache hit callback must run off caller thread", callbackThread.get() !== callerThread)
+            assertTrue(
+                "Expected LocalFile cache hit, got ${resultRef.get()}",
+                resultRef.get() is StandbyAnimatedCoverRepository.VideoSource.LocalFile,
+            )
+
+            // 取消态回调返回 null 且同样在后台完成
+            val cancelLatch = java.util.concurrent.CountDownLatch(1)
+            val cancelResult = java.util.concurrent.atomic.AtomicReference<StandbyAnimatedCoverRepository.VideoSource?>(
+                StandbyAnimatedCoverRepository.VideoSource.RemoteUrl("sentinel"),
+            )
+            StandbyAnimatedCoverRepository.resolveVideoSourceAsync(
+                context = context,
+                videoUrl = url,
+                targetSidePx = 1080,
+                cancelled = java.util.concurrent.atomic.AtomicBoolean(true),
+                activeCalls = ArrayList(),
+            ) { source ->
+                cancelResult.set(source)
+                cancelLatch.countDown()
+            }
+            assertTrue("Timed out waiting for cancelled callback", cancelLatch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(null, cancelResult.get())
+        } finally {
+            StandbyAnimatedCoverRepository.invalidateCachedFile(context, url, 1080)
+            StandbyAnimatedCoverRepository.awaitIdleForTest()
+            StandbyAnimatedCoverRepository.resetDiskCacheForTest()
         }
-
-        assertTrue("Timed out waiting for async cache hit", latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
-        assertTrue("Cache hit callback must run off caller thread", callbackThread.get() !== callerThread)
-        assertTrue(
-            "Expected LocalFile cache hit, got ${resultRef.get()}",
-            resultRef.get() is StandbyAnimatedCoverRepository.VideoSource.LocalFile,
-        )
-
-        // 取消态回调返回 null 且同样在后台完成
-        val cancelLatch = java.util.concurrent.CountDownLatch(1)
-        val cancelResult = java.util.concurrent.atomic.AtomicReference<StandbyAnimatedCoverRepository.VideoSource?>(
-            StandbyAnimatedCoverRepository.VideoSource.RemoteUrl("sentinel"),
-        )
-        StandbyAnimatedCoverRepository.resolveVideoSourceAsync(
-            context = context,
-            videoUrl = url,
-            targetSidePx = 1080,
-            cancelled = java.util.concurrent.atomic.AtomicBoolean(true),
-            activeCalls = ArrayList(),
-        ) { source ->
-            cancelResult.set(source)
-            cancelLatch.countDown()
-        }
-        assertTrue("Timed out waiting for cancelled callback", cancelLatch.await(5, java.util.concurrent.TimeUnit.SECONDS))
-        assertEquals(null, cancelResult.get())
     }
 
     @Test

@@ -115,6 +115,8 @@ class NotificationMediaAodStandbyTest {
         ShadowChoreographer.setPaused(true)
         ShadowChoreographer.setFrameDelay(Duration.ofMillis(16))
         SharedAmbientFlowClock.resetForTest()
+        StandbyAnimatedCoverRepository.awaitIdleForTest()
+        StandbyAnimatedCoverRepository.resetDiskCacheForTest()
         activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         shadowOf(activity.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
         prefs = activity.getSharedPreferences("standby_test_prefs", Context.MODE_PRIVATE)
@@ -142,6 +144,8 @@ class NotificationMediaAodStandbyTest {
     fun tearDown() {
         AppleLyricsFlowRenderer.onLifecycleForTest = null
         NotificationMediaAodLyricHooker.releaseAll()
+        StandbyAnimatedCoverRepository.awaitIdleForTest()
+        StandbyAnimatedCoverRepository.resetDiskCacheForTest()
         retainedWeakMapKeys.clear()
         LyriconDataBridge.clearState()
     }
@@ -6114,6 +6118,7 @@ class NotificationMediaAodStandbyTest {
                 aspectRatio = 1f,
             )
             player.update(art, playbackActive = true, targetSidePx = 720)
+            assertTrue("等待动态封面缓存解析完成", StandbyAnimatedCoverRepository.awaitIdleForTest())
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
 
             assertEquals("本地缓存应通过 FileChannelMediaDataSource 供数", 1, dataSourceBindings)
@@ -6208,6 +6213,7 @@ class NotificationMediaAodStandbyTest {
                 aspectRatio = 0.75f,
             )
             player.update(art, playbackActive = true, targetSidePx = 720)
+            assertTrue("等待动态封面缓存解析完成", StandbyAnimatedCoverRepository.awaitIdleForTest())
             shadowOf(Looper.getMainLooper()).idleFor(
                 Duration.ofMillis(StandbyAodPolicy.ANIMATED_COVER_CROSSFADE_DURATION_MS + 100L),
             )
@@ -6485,7 +6491,9 @@ class NotificationMediaAodStandbyTest {
             // 进场飞行期间：允许提前 prepareAsync，但严禁起播与淡出静态封面
             player.setRevealAllowed(false)
             player.update(art, playbackActive = true, targetSidePx = 720)
+            assertTrue("等待动态封面缓存解析完成", StandbyAnimatedCoverRepository.awaitIdleForTest())
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(350))
+            assertTrue("进场未落位期间应已完成缓存源加载并静默准备", player.hasActiveSourceForTest)
             assertEquals("进场未落位时不得调用 start()", 0, startCalls)
             assertEquals("进场未落位时静态封面必须保持 1.0f", 1f, staticContainer.alpha, 0.001f)
             assertFalse(player.isFirstFrameShownForTest)
@@ -6609,6 +6617,7 @@ class NotificationMediaAodStandbyTest {
             )
 
             player.update(art, playbackActive = true, targetSidePx = 720)
+            assertTrue("等待动态封面缓存解析完成", StandbyAnimatedCoverRepository.awaitIdleForTest())
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(80))
             assertTrue("首帧就绪后应处于淡出静态封面阶段", player.isFirstFrameShownForTest)
 

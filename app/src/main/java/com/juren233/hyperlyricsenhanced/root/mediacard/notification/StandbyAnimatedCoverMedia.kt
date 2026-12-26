@@ -42,6 +42,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -287,6 +288,18 @@ internal object StandbyAnimatedCoverRepository {
         return cache.commitTempFile(key, temp)
     }
 
+    internal fun awaitIdleForTest(timeoutMs: Long = 10_000L): Boolean {
+        val latch = CountDownLatch(1)
+        executor.execute { latch.countDown() }
+        return latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    internal fun resetDiskCacheForTest() {
+        synchronized(this) {
+            diskCache = null
+        }
+    }
+
     private fun resolveAndCache(
         cache: StandbyVideoDiskCache,
         cacheKey: String,
@@ -403,7 +416,10 @@ internal object StandbyAnimatedCoverRepository {
         if (cancelled.get()) return null
         val request = Request.Builder().url(url).get().build()
         val call = client.newCall(request)
-        synchronized(activeCalls) { activeCalls.add(call) }
+        synchronized(activeCalls) {
+            if (cancelled.get()) return null
+            activeCalls.add(call)
+        }
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) return null
@@ -429,7 +445,10 @@ internal object StandbyAnimatedCoverRepository {
             builder.header("Range", "bytes=${byteRange.offset}-$end")
         }
         val call = client.newCall(builder.build())
-        synchronized(activeCalls) { activeCalls.add(call) }
+        synchronized(activeCalls) {
+            if (cancelled.get()) return 0L
+            activeCalls.add(call)
+        }
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) {
