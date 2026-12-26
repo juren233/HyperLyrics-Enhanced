@@ -29,6 +29,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 
 /**
@@ -79,6 +80,11 @@ internal object StandbyNotificationHooker {
     private var lastIconState = ""
     private var renderListener: WeakReference<Any>? = null
     private val lockSessionTracker = StandbyLockscreenNewNotificationsTracker()
+    private val missingFieldSentinel = Any()
+    private val cachedFieldsByClass = WeakHashMap<Class<*>, ConcurrentHashMap<String, Any>>()
+    @Volatile
+    internal var cachedFieldReflectionLookupsForTest: Int = 0
+        private set
     private var notifyIconsScheduled = false
     private val notifyIconsRunnable = Runnable {
         notifyIconsScheduled = false
@@ -412,7 +418,7 @@ internal object StandbyNotificationHooker {
     internal fun readRenderedIcons(
         context: Context, listener: Any, allowed: Set<String>, limit: Int,
     ): LiveNotificationIconsSnapshot? {
-        fun Any.field(name: String) = findField(javaClass, name)?.get(this)
+        fun Any.field(name: String) = findFieldCached(javaClass, name)?.get(this)
         val coordinator = listener.field("\$tmp0") ?: return null
         val keys = coordinator.field("keyguardNotifController")?.field("mSortedKeys") as? List<*> ?: return null
         val wanted = keys.filterIsInstance<String>().filter { it in allowed }
@@ -609,6 +615,27 @@ internal object StandbyNotificationHooker {
             }
         }
     }.getOrNull()
+
+    internal fun findFieldCached(clazz: Class<*>, name: String): Field? {
+        val byName = synchronized(cachedFieldsByClass) {
+            cachedFieldsByClass.getOrPut(clazz) { ConcurrentHashMap() }
+        }
+        val cached = byName[name]
+        if (cached != null) {
+            return if (cached === missingFieldSentinel) null else cached as Field
+        }
+        cachedFieldReflectionLookupsForTest++
+        val resolved = findField(clazz, name)
+        byName[name] = resolved ?: missingFieldSentinel
+        return resolved
+    }
+
+    internal fun clearFieldCacheForTest() {
+        synchronized(cachedFieldsByClass) {
+            cachedFieldsByClass.clear()
+        }
+        cachedFieldReflectionLookupsForTest = 0
+    }
 
     private fun findField(clazz: Class<*>, name: String): Field? {
         var current: Class<*>? = clazz

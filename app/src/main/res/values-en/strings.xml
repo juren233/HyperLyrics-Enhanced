@@ -1155,6 +1155,9 @@
     <string name="format_export_music_app_install_source">Install Source: %1$s</string>
     <string name="export_settings_title">Module Settings</string>
     <string name="export_systemui_diagnostics_title">SystemUI Diagnostics</string>
+    <string name="export_crash_logs_title">Recent Crash Logs</string>
+    <string name="export_crash_logs_no_root">Root access unavailable; unable to read the system crash buffer</string>
+    <string name="format_export_crash_logs_failed">Failed to read the system crash buffer: %1$s</string>
     <string name="export_settings_note">Settings not listed use their default values</string>
     <string name="export_setting_secret_set">Set (hidden)</string>
     <string name="export_setting_secret_empty">Empty</string>
@@ -1480,9 +1483,9 @@
     <string name="log_analysis_evidence_plugin_disabled">Playing: %1$s; plugin %2$s installed but not enabled</string>
     <string name="log_analysis_evidence_no_post_notification">Post notifications permission missing</string>
     <string name="log_analysis_evidence_no_listener">Notification access missing</string>
-    <string name="log_analysis_check_runtime">System UI startup</string>
+    <string name="log_analysis_check_runtime">Runtime status</string>
     <string name="log_analysis_check_features">Feature settings</string>
-    <string name="log_analysis_pass_runtime">Every part of the module started in System UI</string>
+    <string name="log_analysis_pass_runtime">Running normally with no recent crashes</string>
     <string name="log_analysis_pass_features">No problems found with enabled features</string>
     <string name="log_analysis_startup_title">The module didn\'t fully start in System UI</string>
     <string name="log_analysis_startup_body_debug">%1$s failed to start and hasn\'t recovered, so related features don\'t work right now. Restart System UI first; if it happens again, export the full debug logs and open an issue in the GitHub repository.</string>
@@ -1572,4 +1575,13 @@
     <string name="log_analysis_unrecognized_title_warnings">%1$d more warnings need a report</string>
     <string name="log_analysis_unrecognized_body_debug">The cause and effect of these errors and warnings can\'t be told here. Reproduce the problem, export the full debug logs and open an issue in the GitHub repository.</string>
     <string name="log_analysis_unrecognized_body_release">The cause and effect of these errors and warnings can\'t be told here. You have the release build installed, and its logs lack the debug details needed: first switch to the debug build (your settings are kept), reproduce the problem, export the full debug logs, then open an issue in the GitHub repository.</string>
+    <string name="log_analysis_crash_title">Multiple processes crashed</string>
+    <string name="log_analysis_crash_title_single">%1$s crashed</string>
+    <string name="log_analysis_crash_body_single_debug">%1$d module-related crashes in the last 24 hours. Export all logs and report on GitHub.</string>
+    <string name="log_analysis_crash_body_single_release">%1$d module-related crashes in the last 24 hours. Switch to the debug build to reproduce and export logs.</string>
+    <string name="log_analysis_crash_body_debug">%1$d module-related crashes in the last 24 hours (%2$s). Export all logs and report on GitHub.</string>
+    <string name="log_analysis_crash_body_release">%1$d module-related crashes in the last 24 hours (%2$s). Switch to the debug build to reproduce and export logs.</string>
+    <string name="log_analysis_crash_group_format">%1$s ×%2$d</string>
+    <string name="log_analysis_other_crash_body_named">May be caused by the \"%1$s\" module or app (%2$d times in the last 24 hours).</string>
+    <string name="log_analysis_other_crash_body_unknown">May be caused by another module or app (%1$d times in the last 24 hours).</string>
 </resources>

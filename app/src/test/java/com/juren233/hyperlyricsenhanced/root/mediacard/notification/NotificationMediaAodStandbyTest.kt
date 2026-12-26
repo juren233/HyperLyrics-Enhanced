@@ -10539,6 +10539,82 @@ class NotificationMediaAodStandbyTest {
     }
 
     @Test
+    fun `dynamic cover bypasses progressiveCacheNode and static dynamic toggle releases and recreates it`() {
+        val fadeLayout = StandbyCoverFadeFrameLayout(activity)
+        val childCover = ImageView(activity).apply {
+            setImageDrawable(ColorDrawable(Color.CYAN))
+        }
+        fadeLayout.addView(childCover)
+        rootContainer.addView(fadeLayout)
+        try {
+            val hwNode = android.graphics.RenderNode("TestDynamicCoverHost").apply {
+                setPosition(0, 0, 1200, 1488)
+            }
+            fun drawHw() {
+                val c = hwNode.beginRecording(1200, 1488)
+                try {
+                    fadeLayout.draw(c)
+                } finally {
+                    hwNode.endRecording()
+                }
+            }
+
+            // 动态封面（isStaticCover = false）：渐进 RenderEffect 仍挂载，但绝不建离屏缓存 RenderNode，子视图刷新不标脏不计入重入。
+            fadeLayout.setCoreLayoutMetrics(
+                coreLeftOffsetPx = 0f,
+                coreWidthPx = 1200f,
+                leftBlurWidthPx = 0f,
+                coreHeightPx = 1200f,
+                verticalFade = true,
+                isStaticCover = false,
+            )
+            fadeLayout.measure(
+                View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1488, View.MeasureSpec.EXACTLY),
+            )
+            fadeLayout.layout(0, 0, 1200, 1488)
+            fadeLayout.setFullHeightAppearance(fullHeightFraction = 1f, fadeFraction = 1f)
+            assertTrue(fadeLayout.isProgressiveRenderEffectAttachedForTest)
+            drawHw()
+            assertFalse("动态封面不应创建 progressiveCacheNode", fadeLayout.hasProgressiveCacheNodeForTest)
+
+            val beforeCount = fadeLayout.progressiveDescendantInvalidateCountForTest
+            fadeLayout.onDescendantInvalidated(fadeLayout.effectHostForTest, childCover)
+            assertEquals("动态封面子视图刷新不应触发缓存脏标计数", beforeCount, fadeLayout.progressiveDescendantInvalidateCountForTest)
+
+            // 动 -> 静切换：应创建 progressiveCacheNode。
+            fadeLayout.setCoreLayoutMetrics(
+                coreLeftOffsetPx = 0f,
+                coreWidthPx = 1200f,
+                leftBlurWidthPx = 0f,
+                coreHeightPx = 1200f,
+                verticalFade = true,
+                isStaticCover = true,
+            )
+            drawHw()
+            assertTrue("切换回静态封面后应重建 progressiveCacheNode", fadeLayout.hasProgressiveCacheNodeForTest)
+            assertFalse(fadeLayout.isProgressiveCacheDirtyForTest)
+
+            // 静 -> 动切换：应立即释放 progressiveCacheNode，后续绘制不再重建。
+            fadeLayout.setCoreLayoutMetrics(
+                coreLeftOffsetPx = 0f,
+                coreWidthPx = 1200f,
+                leftBlurWidthPx = 0f,
+                coreHeightPx = 1200f,
+                verticalFade = true,
+                isStaticCover = false,
+            )
+            assertFalse("切换至动态封面应立即释放 progressiveCacheNode", fadeLayout.hasProgressiveCacheNodeForTest)
+            drawHw()
+            assertFalse("动态封面重绘后仍不应持有 progressiveCacheNode", fadeLayout.hasProgressiveCacheNodeForTest)
+        } finally {
+            if (fadeLayout.parent === rootContainer) {
+                rootContainer.removeView(fadeLayout)
+            }
+        }
+    }
+
+    @Test
     fun `auto orientation direct landscape reentry clears portraitFitMode so 3to4 video fills core width without transparent side gaps`() {
         val appleProvider = com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
             .OFFICIAL_PROVIDER_PACKAGE_PREFIX + "applemusic"

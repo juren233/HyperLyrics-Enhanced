@@ -12004,7 +12004,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
 
     override fun onDescendantInvalidated(child: View, target: View) {
         super.onDescendantInvalidated(child, target)
-        if (progressiveRenderEffectAttached && !expandingDescendantInvalidate) {
+        if (isStaticCover && progressiveRenderEffectAttached && !expandingDescendantInvalidate) {
             progressiveCacheDirty = true
             progressiveDescendantInvalidateCountForTest++
             expandingDescendantInvalidate = true
@@ -12019,7 +12019,8 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
     override fun dispatchDraw(canvas: Canvas) {
         val w = width
         val h = height
-        if (!progressiveRenderEffectAttached ||
+        if (!isStaticCover ||
+            !progressiveRenderEffectAttached ||
             !canvas.isHardwareAccelerated ||
             w <= 0 ||
             h <= 0 ||
@@ -12355,7 +12356,7 @@ internal class StandbyCoverFadeFrameLayout(context: Context) : FrameLayout(conte
         }
         progressiveRenderEffectAttached = attached && progressiveEffect != null
         notificationBlurAttached = attached && notifBlurEffect != null
-        if (progressiveRenderEffectAttached) {
+        if (isStaticCover && progressiveRenderEffectAttached) {
             progressiveCacheDirty = true
             invalidate()
         } else {

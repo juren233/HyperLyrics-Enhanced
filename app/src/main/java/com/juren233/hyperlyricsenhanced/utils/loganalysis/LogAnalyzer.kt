@@ -64,6 +64,12 @@ internal data class LogAnalysisEnvironment(
     val pluginsNeedingRepair: List<RepairablePlugin> = emptyList(),
     /** 当前装的是 debug 包（BuildConfig.DEBUG）。release 包的日志缺少适配需要的调试信息，反馈前要先换 debug 包。 */
     val debugBuild: Boolean = true,
+    /** 从 `logcat -b crash` 按白名单读取的近期崩溃；无 root 或读取失败时为空。 */
+    val recentCrashes: List<RecentCrashRecord> = emptyList(),
+    /** 当前版本安装/更新时间（PackageInfo.lastUpdateTime）；用于过滤升级前的旧崩溃。 */
+    val installedAtMillis: Long? = null,
+    /** 分析时刻（毫秒），便于单测固定时间窗口。 */
+    val nowMillis: Long = System.currentTimeMillis(),
 )
 
 internal data class AiTranslationSettings(val apiKeyBlank: Boolean, val targetLanguageBlank: Boolean)
@@ -256,6 +262,38 @@ internal sealed interface LogFinding {
         )
     }
 
+    /** 同进程近期崩溃的合并摘要。 */
+    data class CrashProcessGroup(
+        val processName: String,
+        val count: Int,
+        val latestTimestampMillis: Long?,
+        val latestTimestampText: String,
+        val latestSummary: String,
+    )
+
+    /** 最近 24 小时且不早于当前版本安装时间、已确认与本模块相关的崩溃。 */
+    data class RecentModuleCrash(
+        val groups: List<CrashProcessGroup>,
+        override val evidence: List<LogEvidence>,
+        val debugBuild: Boolean = true,
+    ) : LogFinding {
+        override val severity = LogFindingSeverity.ERROR
+        override val actions = listOf(LogFixAction.feedback(debugBuild))
+    }
+
+    /** 最近 24 小时且不早于当前版本安装时间、非本模块前缀触发的宿主/音乐 App 崩溃；不显示向本模块反馈的按钮。 */
+    data class RecentOtherCrash(
+        val processName: String,
+        val count: Int,
+        val latestTimestampMillis: Long?,
+        val latestTimestampText: String,
+        val suspectName: String?,
+        override val evidence: List<LogEvidence>,
+    ) : LogFinding {
+        override val severity = LogFindingSeverity.WARNING
+        override val actions = emptyList<LogFixAction>()
+    }
+
     /** 系统界面里模块的某个部分启动失败，之后在同一个进程里没再成功过。 */
     data class SystemUiStartupFailed(
         val components: List<StartupComponent>,
@@ -409,6 +447,8 @@ internal object LogAnalyzer {
     const val NARROW_LATIN_FONT_KEY = "key_hook_narrow_latin_font"
     const val SETTINGS = "com.android.settings"
     const val REAL_RHYTHM_MODE_KEY = "key_hook_island_music_wave_real_rhythm_mode"
+    const val RECENT_CRASH_WINDOW_MILLIS = 24L * 60L * 60L * 1000L
+    private const val MAX_CRASH_STACK_EVIDENCE_LINES = 6
 
     fun analyze(scan: ModuleLogScan, env: LogAnalysisEnvironment): List<LogFinding> = buildList {
         logsUnreadable(env)?.let(::add)
@@ -425,6 +465,8 @@ internal object LogAnalyzer {
             systemUiRestartRequired(scan, env)?.let(::add)
             systemUiStartupFailed(scan, env)?.let(::add)
         }
+        recentModuleCrash(env)?.let(::add)
+        addAll(recentOtherCrashes(env))
         pluginNeedsRepair(env)?.let(::add)
         playerWithoutPlugin(scan, env)?.let(::add)
         aiTranslationFailing(scan, env)?.let(::add)
@@ -495,7 +537,11 @@ internal object LogAnalyzer {
                     )
                     LogCheck.RUNTIME -> result(
                         check,
-                        findings.filterIsInstance<LogFinding.SystemUiStartupFailed>(),
+                        findings.filter {
+                            it is LogFinding.SystemUiStartupFailed ||
+                                it is LogFinding.RecentModuleCrash ||
+                                it is LogFinding.RecentOtherCrash
+                        },
                         when {
                             inactive -> LogCheckSkipReason.MODULE_INACTIVE
                             !logsOk -> LogCheckSkipReason.LOGS_UNREADABLE
@@ -734,6 +780,82 @@ internal object LogAnalyzer {
         }
         if (components.isEmpty()) return null
         return LogFinding.SystemUiStartupFailed(components, evidence, env.debugBuild)
+    }
+
+    /** 最近 24 小时内、当前安装版本之后发生的已归因崩溃，按进程合并并按最新时间倒序排列。 */
+    private fun recentModuleCrash(env: LogAnalysisEnvironment): LogFinding.RecentModuleCrash? {
+        if (env.recentCrashes.isEmpty()) return null
+        val minTime = maxOf(
+            env.nowMillis - RECENT_CRASH_WINDOW_MILLIS,
+            env.installedAtMillis ?: Long.MIN_VALUE,
+        )
+        val matched = env.recentCrashes.filter { crash ->
+            crash.attribution == CrashAttribution.MODULE &&
+                crash.timestampMillis != null &&
+                crash.timestampMillis >= minTime
+        }
+        if (matched.isEmpty()) return null
+        val grouped = matched.groupBy { it.processName }
+            .map { (processName, records) ->
+                val latest = records.maxBy { it.timestampMillis ?: Long.MIN_VALUE }
+                processName to (records.size to latest)
+            }
+            .sortedByDescending { (_, pair) -> pair.second.timestampMillis ?: Long.MIN_VALUE }
+        val groups = grouped.map { (processName, pair) ->
+            val (count, latest) = pair
+            LogFinding.CrashProcessGroup(
+                processName = processName,
+                count = count,
+                latestTimestampMillis = latest.timestampMillis,
+                latestTimestampText = latest.timestampText,
+                latestSummary = latest.summary,
+            )
+        }
+        val evidence = buildList {
+            grouped.forEach { (processName, pair) ->
+                val (count, latest) = pair
+                add(LogEvidence.Line("[${latest.timestampText}] $processName (×$count): ${latest.summary}"))
+                latest.stackLines.take(MAX_CRASH_STACK_EVIDENCE_LINES).forEach { line ->
+                    add(LogEvidence.Line("  $line"))
+                }
+            }
+        }
+        return LogFinding.RecentModuleCrash(groups, evidence, env.debugBuild)
+    }
+
+    /** 最近 24 小时内、当前安装版本之后发生的非本模块崩溃，按进程与可疑对象合并，不附带反馈按钮。 */
+    private fun recentOtherCrashes(env: LogAnalysisEnvironment): List<LogFinding.RecentOtherCrash> {
+        if (env.recentCrashes.isEmpty()) return emptyList()
+        val minTime = maxOf(
+            env.nowMillis - RECENT_CRASH_WINDOW_MILLIS,
+            env.installedAtMillis ?: Long.MIN_VALUE,
+        )
+        val matched = env.recentCrashes.filter { crash ->
+            crash.attribution == CrashAttribution.OTHER_MODULE_OR_APP &&
+                crash.timestampMillis != null &&
+                crash.timestampMillis >= minTime
+        }
+        if (matched.isEmpty()) return emptyList()
+        return matched.groupBy { it.processName to it.suspectDisplayName }
+            .map { (key, records) ->
+                val (processName, suspectName) = key
+                val latest = records.maxBy { it.timestampMillis ?: Long.MIN_VALUE }
+                val evidence = buildList {
+                    add(LogEvidence.Line("[${latest.timestampText}] $processName (×${records.size}): ${latest.summary}"))
+                    latest.stackLines.take(MAX_CRASH_STACK_EVIDENCE_LINES).forEach { line ->
+                        add(LogEvidence.Line("  $line"))
+                    }
+                }
+                LogFinding.RecentOtherCrash(
+                    processName = processName,
+                    count = records.size,
+                    latestTimestampMillis = latest.timestampMillis,
+                    latestTimestampText = latest.timestampText,
+                    suspectName = suspectName,
+                    evidence = evidence,
+                )
+            }
+            .sortedByDescending { it.latestTimestampMillis ?: Long.MIN_VALUE }
     }
 
     /** 规则 7：插件文件缺失或损坏。直接读插件安装状态，不靠日志（Release 包不写插件相关的应用日志）。 */

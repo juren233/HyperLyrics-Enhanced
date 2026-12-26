@@ -14,10 +14,12 @@ import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
 import androidx.core.graphics.createBitmap
+import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleThreads
 import com.juren233.hyperlyricsenhanced.root.mediacard.notification.StandbyAodPolicy
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.exp
 import kotlin.math.max
@@ -136,7 +138,7 @@ internal class AppleLyricsFlowRenderer(
 
     // 后台渲染调度状态：仅保留最新请求并按帧参数去重，绝不堆积过时帧或自激循环。
     private val requestLock = Any()
-    private var executor: ExecutorService? = null
+    private var usedSharedExecutor: Boolean = false
     private var latestRequest: RenderRequest? = null
     private var inFlightRequest: RenderRequest? = null
     private var workerRunning: Boolean = false
@@ -554,7 +556,6 @@ internal class AppleLyricsFlowRenderer(
 
     private fun enqueueAsyncRender(request: RenderRequest) {
         if (released) return
-        val activeExecutor: ExecutorService
         synchronized(requestLock) {
             if (released) return
             if (request.handoffGeneration != handoffGeneration) {
@@ -566,12 +567,10 @@ internal class AppleLyricsFlowRenderer(
             latestRequest = request
             if (workerRunning) return
             workerRunning = true
-            activeExecutor = executor ?: Executors.newSingleThreadExecutor { task ->
-                ModuleThreads.newThread("HyperLyrics-FlowBlur", task = task)
-            }.also { executor = it }
+            usedSharedExecutor = true
         }
         runCatching {
-            activeExecutor.execute { runWorkerLoop() }
+            sharedFlowBlurExecutor.execute { runWorkerStep() }
         }.onFailure {
             synchronized(requestLock) {
                 workerRunning = false
@@ -580,23 +579,26 @@ internal class AppleLyricsFlowRenderer(
         }
     }
 
-    private fun runWorkerLoop() {
+    private fun runWorkerStep() {
+        val request = synchronized(requestLock) {
+            val next = latestRequest
+            latestRequest = null
+            if (released || next == null) {
+                inFlightRequest = null
+                workerRunning = false
+                null
+            } else {
+                inFlightRequest = next
+                next
+            }
+        }
+        if (request == null) {
+            if (released) recycleWorkerResources()
+            return
+        }
+        var shouldReschedule = false
         try {
-            while (!released) {
-                val request = synchronized(requestLock) {
-                    val next = latestRequest
-                    latestRequest = null
-                    if (released || next == null) {
-                        inFlightRequest = null
-                        workerRunning = false
-                        null
-                    } else {
-                        inFlightRequest = next
-                        next
-                    }
-                } ?: break
-
-                if (released) break
+            if (!released) {
                 processWorkerRequest(request)
             }
         } catch (t: Throwable) {
@@ -604,10 +606,25 @@ internal class AppleLyricsFlowRenderer(
         } finally {
             synchronized(requestLock) {
                 inFlightRequest = null
-                workerRunning = false
+                if (!released && latestRequest != null) {
+                    workerRunning = true
+                    shouldReschedule = true
+                } else {
+                    workerRunning = false
+                }
             }
             if (released) {
                 recycleWorkerResources()
+            } else if (shouldReschedule) {
+                // 单帧完成后重新入队，让并存实例（如锁屏卡与 Standby 交接）公平轮转共享线程。
+                runCatching {
+                    sharedFlowBlurExecutor.execute { runWorkerStep() }
+                }.onFailure {
+                    synchronized(requestLock) {
+                        workerRunning = false
+                        latestRequest = null
+                    }
+                }
             }
         }
     }
@@ -820,16 +837,14 @@ internal class AppleLyricsFlowRenderer(
         onLifecycleForTest?.invoke(this, false)
         mainHandler.removeCallbacks(notifyFrameReadyRunnable)
         frameNotifyPending.set(false)
-        val activeExecutor: ExecutorService?
+        val needsWorkerRecycle: Boolean
         synchronized(requestLock) {
             latestRequest = null
-            activeExecutor = executor
-            executor = null
+            needsWorkerRecycle = usedSharedExecutor
         }
-        if (activeExecutor != null) {
+        if (needsWorkerRecycle) {
             runCatching {
-                activeExecutor.execute { recycleWorkerResources() }
-                activeExecutor.shutdown()
+                sharedFlowBlurExecutor.execute { recycleWorkerResources() }
             }
         } else {
             recycleWorkerResources()
@@ -862,6 +877,22 @@ internal class AppleLyricsFlowRenderer(
         // LIGHT: 0x4d000000 (178/255) + 0x1affffff (229/255, +26)
         internal const val DARK_TO_LIGHT_SCALE = (178f * 229f) / (127f * 242f)
         internal const val DARK_TO_LIGHT_OFFSET = 26f - 13f * DARK_TO_LIGHT_SCALE
+
+        internal val sharedFlowBlurExecutor: ThreadPoolExecutor by lazy {
+            // 直建单线程 ThreadPoolExecutor 并允许核心线程空闲 60s 退出：既避免 Executors.newSingleThreadExecutor
+            // 的 libcore Cleaner 常驻引用，也确保 SystemUI 热重载后退役代可被 GC 回收且不拒收在飞渲染。
+            ThreadPoolExecutor(
+                1,
+                1,
+                ModuleDispatchers.IDLE_THREAD_KEEP_ALIVE_SECONDS,
+                TimeUnit.SECONDS,
+                LinkedBlockingQueue(),
+            ) { task ->
+                ModuleThreads.newThread("HyperLyrics-FlowBlur", daemon = true, task = task)
+            }.apply {
+                allowCoreThreadTimeOut(true)
+            }
+        }
 
         @Volatile
         var onLifecycleForTest: ((AppleLyricsFlowRenderer, created: Boolean) -> Unit)? = null

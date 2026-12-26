@@ -174,7 +174,7 @@ internal fun checkSummary(result: LogCheckResult): String = when (result.status)
             LogCheckSkipReason.ANALYSIS_FAILED, null -> R.string.log_analysis_skip_failed
         },
     )
-    else -> result.findings.map { describe(it).title }.joinToString("\n")
+    else -> result.findings.map { describe(it).title }.distinct().joinToString("\n")
 }
 
 @Composable
@@ -525,6 +525,62 @@ internal fun describe(finding: LogFinding): FindingText {
                     .joinToString(stringResource(R.string.log_analysis_list_separator)),
             ),
         )
+        is LogFinding.RecentModuleCrash -> {
+            val totalCount = finding.groups.sumOf { it.count }
+            val singleGroup = finding.groups.singleOrNull()
+            val title = if (singleGroup != null) {
+                stringResource(
+                    R.string.log_analysis_crash_title_single,
+                    formatProcessLabel(context, singleGroup.processName),
+                )
+            } else {
+                stringResource(R.string.log_analysis_crash_title)
+            }
+            val body = if (singleGroup != null) {
+                stringResource(
+                    if (finding.debugBuild) {
+                        R.string.log_analysis_crash_body_single_debug
+                    } else {
+                        R.string.log_analysis_crash_body_single_release
+                    },
+                    totalCount,
+                )
+            } else {
+                val separator = stringResource(R.string.log_analysis_list_separator)
+                val summary = finding.groups.joinToString(separator) { group ->
+                    context.getString(
+                        R.string.log_analysis_crash_group_format,
+                        formatProcessLabel(context, group.processName),
+                        group.count,
+                    )
+                }
+                stringResource(
+                    if (finding.debugBuild) R.string.log_analysis_crash_body_debug else R.string.log_analysis_crash_body_release,
+                    totalCount,
+                    summary,
+                )
+            }
+            FindingText(title = title, body = body)
+        }
+        is LogFinding.RecentOtherCrash -> {
+            val processLabel = formatProcessLabel(context, finding.processName)
+            val suspect = finding.suspectName
+            FindingText(
+                title = stringResource(R.string.log_analysis_crash_title_single, processLabel),
+                body = if (suspect != null) {
+                    stringResource(
+                        R.string.log_analysis_other_crash_body_named,
+                        suspect,
+                        finding.count,
+                    )
+                } else {
+                    stringResource(
+                        R.string.log_analysis_other_crash_body_unknown,
+                        finding.count,
+                    )
+                },
+            )
+        }
         is LogFinding.AiTranslationFailing -> FindingText(
             title = stringResource(R.string.log_analysis_ai_title),
             body = when (finding.problem) {
@@ -806,6 +862,13 @@ internal fun restartConfirmSummary(
     return parts.reduce { acc, part ->
         context.getString(R.string.log_analysis_restart_confirm_sentence_join, acc, part)
     }
+}
+
+private fun formatProcessLabel(context: Context, processName: String): String {
+    val pkg = processName.substringBefore(':')
+    val suffix = processName.substringAfter(':', "")
+    val label = appLabel(context, pkg)
+    return if (suffix.isEmpty()) label else "$label:$suffix"
 }
 
 private fun appLabels(context: Context, packages: List<String>): String =

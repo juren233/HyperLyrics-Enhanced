@@ -204,7 +204,8 @@ internal object AodWordMotion {
         val hasAnimatable: Boolean get() = allWords.isNotEmpty()
         val lineCount: Int get() = wordsByLine.size
 
-        fun wordsForLine(line: Int): List<MotionWord> = wordsByLine[line]
+        fun wordsForLine(line: Int): List<MotionWord> =
+            if (line in wordsByLine.indices) wordsByLine[line] else emptyList()
         fun isLineRtl(line: Int): Boolean = if (line in lineIsRtl.indices) lineIsRtl[line] else false
     }
 

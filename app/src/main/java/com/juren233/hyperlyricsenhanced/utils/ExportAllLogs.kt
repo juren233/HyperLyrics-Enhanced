@@ -17,6 +17,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.juren233.hyperlyricsenhanced.R
 import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.utils.loganalysis.CrashLogReadResult
+import com.juren233.hyperlyricsenhanced.utils.loganalysis.CrashLogScanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,6 +49,9 @@ internal data class ExportAllLogsLabels(
     val exportSettingsNote: String,
     val settingLabels: LogExportSettingLabels,
     val systemUiDiagnosticsTitle: String,
+    val crashLogsTitle: String = "",
+    val crashLogsNoRoot: String = "",
+    val crashLogsFailedFormat: String = "%1\$s",
     val appLogsTitle: String,
     val moduleLogsTitle: String,
     val noLogsFoundMsg: String,
@@ -57,6 +62,7 @@ internal suspend fun exportAllLogsToWriter(
     writer: Writer,
     labels: ExportAllLogsLabels,
     pullSystemUiDiagnostics: suspend (Context, Writer) -> Boolean = LogManager::exportSystemUiDiagnostics,
+    pullCrashLogs: suspend (Context) -> CrashLogReadResult = LogManager::readRecentCrashLogs,
     exportAppLogs: suspend (Context, Writer) -> Int = { ctx, w ->
         LogManager.exportLogs(
             context = ctx,
@@ -157,6 +163,29 @@ internal suspend fun exportAllLogsToWriter(
         writer.appendLine()
     }
 
+    if (labels.crashLogsTitle.isNotEmpty()) {
+        writer.appendLine("========== ${labels.crashLogsTitle} ==========")
+        val crashResult = runCatching { pullCrashLogs(context) }
+            .getOrElse { error ->
+                CrashLogReadResult.Failed("${error.javaClass.simpleName}:${error.message.orEmpty()}")
+            }
+        when (crashResult) {
+            is CrashLogReadResult.Ok -> {
+                val formatted = CrashLogScanner.formatForExport(crashResult.records)
+                if (formatted.isEmpty()) {
+                    writer.appendLine(labels.exportNone)
+                } else {
+                    writer.appendLine(formatted)
+                }
+            }
+            CrashLogReadResult.NoRoot -> writer.appendLine(labels.crashLogsNoRoot)
+            is CrashLogReadResult.Failed -> writer.appendLine(
+                String.format(labels.crashLogsFailedFormat, crashResult.reason),
+            )
+        }
+        writer.appendLine()
+    }
+
     writer.appendLine("========== ${labels.appLogsTitle} ==========")
     val appEntries = exportAppLogs(context, writer)
     if (appEntries == 0) writer.appendLine(labels.noLogsFoundMsg)
@@ -202,6 +231,9 @@ fun rememberExportAllLogs(snackbarHostState: SnackbarHostState): () -> Unit {
     )
     val appLogsTitle = stringResource(R.string.title_app_logs)
     val systemUiDiagnosticsTitle = stringResource(R.string.export_systemui_diagnostics_title)
+    val crashLogsTitle = stringResource(R.string.export_crash_logs_title)
+    val crashLogsNoRoot = stringResource(R.string.export_crash_logs_no_root)
+    val crashLogsFailedFormat = stringResource(R.string.format_export_crash_logs_failed)
     val moduleLogsTitle = stringResource(R.string.title_module_logs)
     val noLogsFoundMsg = stringResource(R.string.no_logs_found)
     val exportSuccessMsg = stringResource(R.string.export_success)
@@ -226,6 +258,9 @@ fun rememberExportAllLogs(snackbarHostState: SnackbarHostState): () -> Unit {
         exportSettingsNote = exportSettingsNote,
         settingLabels = exportSettingLabels,
         systemUiDiagnosticsTitle = systemUiDiagnosticsTitle,
+        crashLogsTitle = crashLogsTitle,
+        crashLogsNoRoot = crashLogsNoRoot,
+        crashLogsFailedFormat = crashLogsFailedFormat,
         appLogsTitle = appLogsTitle,
         moduleLogsTitle = moduleLogsTitle,
         noLogsFoundMsg = noLogsFoundMsg,

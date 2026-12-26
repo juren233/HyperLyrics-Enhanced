@@ -9,7 +9,10 @@ import com.juren233.hyperlyricsenhanced.common.HyperLogger
 import com.juren233.hyperlyricsenhanced.common.LogLevelPolicy
 import com.juren233.hyperlyricsenhanced.common.LogLevelPreference
 import com.juren233.hyperlyricsenhanced.ui.page.log.LogEntry
+import com.juren233.hyperlyricsenhanced.root.RootApplication
 import com.juren233.hyperlyricsenhanced.root.utils.ShellUtils
+import com.juren233.hyperlyricsenhanced.utils.loganalysis.CrashLogReadResult
+import com.juren233.hyperlyricsenhanced.utils.loganalysis.CrashLogScanner
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.ModuleLogSourceStatus
 import com.juren233.hyperlyricsenhanced.common.UIConstants
 import kotlinx.coroutines.withContext
@@ -425,6 +428,17 @@ object LogManager : HyperLogger {
         val contentChars = (maxChars - TRUNCATION_MARKER.length).coerceAtLeast(0)
         return value.take(contentChars) + TRUNCATION_MARKER
     }
+
+    internal suspend fun readRecentCrashLogs(context: Context): CrashLogReadResult =
+        withContext(ModuleDispatchers.IO) {
+            if (!ShellUtils.hasRootAccess()) return@withContext CrashLogReadResult.NoRoot
+            val scope = RootApplication.xposedService?.let {
+                runCatching { it.scope.toSet() }.getOrNull()
+            }
+            CrashLogScanner.read(
+                allowedPackages = CrashLogScanner.buildAllowedPackages(scope),
+            )
+        }
 
     /**
      * 日志分析用：把 LSPosed 模块日志逐行交给 [onLine]，不在内存里攒条目（日志页只留 2000 条，

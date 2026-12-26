@@ -213,4 +213,71 @@ class MediaFlowTimelineSpeedTest {
             bmp.recycle()
         }
     }
+
+    @Test
+    @Config(sdk = [37])
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun `delayed frame scheduling uses target interval boosts during crossfade and keeps 250ms hidden probe`() {
+        org.robolectric.shadows.ShadowChoreographer.setPaused(true)
+        try {
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            val container = android.widget.FrameLayout(activity)
+            activity.setContentView(container)
+            val view30 = MediaFlowBackgroundView(activity, MediaFlowTimeline.sharedPhase(), appleMusicStyle = true, targetFps = 30)
+            val view60 = MediaFlowBackgroundView(activity, MediaFlowTimeline.sharedPhase(), appleMusicStyle = true, targetFps = 60)
+            val bmpA = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+            val bmpB = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+            val artA = requireNotNull(MediaFlowArtwork.prepare(bmpA))
+            val artB = requireNotNull(MediaFlowArtwork.prepare(bmpB))
+            try {
+                container.addView(view30, android.widget.FrameLayout.LayoutParams(120, 200))
+                container.addView(view60, android.widget.FrameLayout.LayoutParams(120, 200))
+                container.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(120, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY),
+                )
+                container.layout(0, 0, 120, 200)
+                // 先用同步 draw 建立 frontBuffer。
+                val surf = Bitmap.createBitmap(120, 200, Bitmap.Config.ARGB_8888)
+                view30.update(artA, MediaFlowTone.DARK, playing = true)
+                view60.update(artA, MediaFlowTone.DARK, playing = true)
+                assertEquals(0L, view30.lastScheduledDelayMsForTest)
+                view30.draw(Canvas(surf))
+                view60.draw(Canvas(surf))
+
+                // 1) 稳态 30fps（31ms 间隔 -> 27ms 延时）与 60fps（15ms 间隔 -> 11ms 延时）。
+                view30.doFrame(1_000_000_000L)
+                assertEquals(27L, view30.lastScheduledDelayMsForTest)
+                view60.doFrame(1_000_000_000L)
+                assertEquals(11L, view60.lastScheduledDelayMsForTest)
+
+                // 2) 切歌 crossfade 期间 30fps 视图临时提频至 60fps（11ms 延时），结束后回落 30fps（27ms 延时）。
+                view30.update(artB, MediaFlowTone.DARK, playing = true)
+                assertTrue(view30.isCrossfadeActiveForTest)
+                assertEquals(11L, view30.computeNextFrameDelayMs(view30.effectiveMinFrameIntervalNanos()))
+                view30.doFrame(1_050_000_000L)
+                assertEquals(11L, view30.lastScheduledDelayMsForTest)
+
+                // 推进足够时间结束 crossfade，验证回落 27ms。
+                ShadowSystemClock.advanceBy(Duration.ofSeconds(2L))
+                view30.draw(Canvas(surf))
+                assertFalse(view30.isCrossfadeActiveForTest)
+                view30.doFrame(3_100_000_000L)
+                assertEquals(27L, view30.lastScheduledDelayMsForTest)
+
+                // 3) 不可见状态保持 250ms 探测间隔不变。
+                view30.alpha = 0f
+                view30.doFrame(3_200_000_000L)
+                assertEquals(250L, view30.lastScheduledDelayMsForTest)
+                surf.recycle()
+            } finally {
+                view30.release()
+                view60.release()
+                bmpA.recycle()
+                bmpB.recycle()
+            }
+        } finally {
+            org.robolectric.shadows.ShadowChoreographer.setPaused(false)
+        }
+    }
 }

@@ -1145,6 +1145,9 @@
     <string name="format_export_music_app_install_source">安装来源: %1$s</string>
     <string name="export_settings_title">模块设置</string>
     <string name="export_systemui_diagnostics_title">SystemUI 诊断</string>
+    <string name="export_crash_logs_title">近期崩溃记录</string>
+    <string name="export_crash_logs_no_root">未获取 root 权限，无法读取系统崩溃缓冲</string>
+    <string name="format_export_crash_logs_failed">读取系统崩溃缓冲失败: %1$s</string>
     <string name="export_settings_note">未列出的设置项为默认值</string>
     <string name="export_setting_secret_set">已填写（已隐藏）</string>
     <string name="export_setting_secret_empty">未填写</string>
@@ -1466,9 +1469,9 @@
     <string name="log_analysis_evidence_plugin_disabled">正在播放：%1$s；插件 %2$s 已安装、未启用</string>
     <string name="log_analysis_evidence_no_post_notification">缺少「发送通知」权限</string>
     <string name="log_analysis_evidence_no_listener">缺少「通知使用权」</string>
-    <string name="log_analysis_check_runtime">系统界面启动</string>
+    <string name="log_analysis_check_runtime">运行状态</string>
     <string name="log_analysis_check_features">功能设置</string>
-    <string name="log_analysis_pass_runtime">模块各部分都已在系统界面里启动</string>
+    <string name="log_analysis_pass_runtime">运行正常，近期无崩溃</string>
     <string name="log_analysis_pass_features">已开的功能没发现问题</string>
     <string name="log_analysis_startup_title">模块在系统界面里没有完整启动</string>
     <string name="log_analysis_startup_body_debug">%1$s启动失败，之后没再成功，相关功能现在用不了。先重启一次系统界面；重启后还出现，导出完整调试日志后，在 GitHub 仓库发起 issue 进行反馈。</string>
@@ -1558,4 +1561,13 @@
     <string name="log_analysis_unrecognized_title_warnings">还有 %1$d 条警告需要反馈</string>
     <string name="log_analysis_unrecognized_body_debug">这些报错和警告没法在这里判断原因和影响。请复现问题后导出完整调试日志，在 GitHub 仓库发起 issue 反馈。</string>
     <string name="log_analysis_unrecognized_body_release">这些报错和警告没法在这里判断原因和影响。当前安装的是 release 包，日志里缺少排查需要的调试信息：请先切换至 Debug 包（设置会保留），重新复现问题后导出完整调试日志，再在 GitHub 仓库发起 issue 反馈。</string>
+    <string name="log_analysis_crash_title">多个进程发生崩溃</string>
+    <string name="log_analysis_crash_title_single">%1$s发生崩溃</string>
+    <string name="log_analysis_crash_body_single_debug">近 24 小时发生 %1$d 次与本模块相关的崩溃，请导出全部日志去 GitHub 反馈。</string>
+    <string name="log_analysis_crash_body_single_release">近 24 小时发生 %1$d 次与本模块相关的崩溃，请先切换至 Debug 包复现并导出日志反馈。</string>
+    <string name="log_analysis_crash_body_debug">近 24 小时发生 %1$d 次与本模块相关的崩溃（%2$s），请导出全部日志去 GitHub 反馈。</string>
+    <string name="log_analysis_crash_body_release">近 24 小时发生 %1$d 次与本模块相关的崩溃（%2$s），请先切换至 Debug 包复现并导出日志反馈。</string>
+    <string name="log_analysis_crash_group_format">%1$s %2$d 次</string>
+    <string name="log_analysis_other_crash_body_named">可能是「%1$s」模块或 App 造成的（近 24 小时 %2$d 次）。</string>
+    <string name="log_analysis_other_crash_body_unknown">可能是其他模块或 App 造成的（近 24 小时 %1$d 次）。</string>
 </resources>

@@ -35,6 +35,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -1860,6 +1861,305 @@ class StandbyWordHighlightHdrTest {
         } finally {
             ShadowChoreographer.setPaused(false)
             LyriconDataBridge.currentLyricLine = null
+            LyriconDataBridge.currentPosition = 0L
+        }
+    }
+
+    @Test
+    fun `pure unsung and background full lines skip saveLayer while sweep and active motion keep saveLayer`() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val host = FrameLayout(activity)
+        activity.setContentView(host)
+
+        class SaveLayerRecordingCanvas(backing: Bitmap) : Canvas(backing) {
+            var saveLayerCalls = 0
+            val drawTextColors = ArrayList<Int>()
+            override fun saveLayer(
+                left: Float,
+                top: Float,
+                right: Float,
+                bottom: Float,
+                paint: android.graphics.Paint?,
+            ): Int {
+                saveLayerCalls++
+                return super.saveLayer(left, top, right, bottom, paint)
+            }
+
+            override fun drawText(
+                text: CharSequence,
+                start: Int,
+                end: Int,
+                x: Float,
+                y: Float,
+                paint: android.graphics.Paint,
+            ) {
+                drawTextColors.add(paint.color)
+                super.drawText(text, start, end, x, y, paint)
+            }
+        }
+
+        val text = "Sing love"
+        val words = listOf(
+            LyricWord(begin = 1_000L, end = 1_400L, text = "Sing "),
+            LyricWord(begin = 1_400L, end = 3_400L, text = "love"),
+        )
+        val bmp = Bitmap.createBitmap(900, 180, Bitmap.Config.ARGB_8888)
+        try {
+            // 1) 前景整行未唱（!lit 且无动效）：跳过 saveLayer，直接以 unsungMaskColor（0x66FFFFFF）绘制。
+            val fgView = AodWordSyncTextView(activity).apply {
+                includeFontPadding = false
+                setTextColor(Color.WHITE)
+                textSize = 24f
+                standbyWordMotion = true
+                standbyBackgroundRow = false
+            }
+            host.addView(fgView, FrameLayout.LayoutParams(900, 180))
+            shadowOf(Looper.getMainLooper()).idle()
+            fgView.text = text
+            LyriconDataBridge.currentPosition = 0L
+            fgView.bindWordSync("standby_main", text, words, playing = false, wordMotionEligible = true) {}
+            fgView.measure(
+                View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(180, View.MeasureSpec.EXACTLY),
+            )
+            fgView.layout(0, 0, 900, 180)
+            val unsungCanvas = SaveLayerRecordingCanvas(bmp)
+            fgView.draw(unsungCanvas)
+            assertEquals("纯未唱前景行应跳过 saveLayer", 0, unsungCanvas.saveLayerCalls)
+            assertEquals(0, fgView.lastLineSaveLayerCountForTest)
+            assertEquals(
+                "纯未唱前景行直绘颜色须与 compositeAlphaColor(0.0) 一致",
+                listOf(AodWordSyncTextView.withDimAlpha(Color.WHITE)),
+                unsungCanvas.drawTextColors,
+            )
+
+            // 2) 前景扫过中（lit && !full）：必须保留 saveLayer。
+            LyriconDataBridge.currentPosition = 1_800L
+            val sweepCanvas = SaveLayerRecordingCanvas(bmp)
+            fgView.draw(sweepCanvas)
+            assertTrue("扫过中的前景行必须走 saveLayer", sweepCanvas.saveLayerCalls > 0)
+            assertTrue(fgView.lastLineSaveLayerCountForTest > 0)
+
+            // 3) 伴唱满行（plan.isBackground && full，动效结束）：跳过 saveLayer，直接以 fullMaskColor 对应颜色绘制。
+            val bgBright = Color.argb(191, 255, 255, 255)
+            val bgView = AodWordSyncTextView(activity).apply {
+                includeFontPadding = false
+                setTextColor(bgBright)
+                textSize = 20f
+                standbyWordMotion = true
+                standbyBackgroundRow = true
+            }
+            host.addView(bgView, FrameLayout.LayoutParams(900, 180))
+            shadowOf(Looper.getMainLooper()).idle()
+            bgView.text = text
+            LyriconDataBridge.currentPosition = 10_000L
+            bgView.bindWordSync("standby_bg", text, words, playing = false, wordMotionEligible = true) {}
+            bgView.measure(
+                View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(180, View.MeasureSpec.EXACTLY),
+            )
+            bgView.layout(0, 0, 900, 180)
+            val bgFullCanvas = SaveLayerRecordingCanvas(bmp)
+            bgView.draw(bgFullCanvas)
+            assertEquals("伴唱满行且无动效时应跳过 saveLayer", 0, bgFullCanvas.saveLayerCalls)
+            assertEquals(0, bgView.lastLineSaveLayerCountForTest)
+            val expectedBgMask = AodWordMotion.compositeAlphaColor(
+                bgBright,
+                AodWordSyncTextView.withDimAlpha(bgBright),
+                1.0,
+            )
+            val expectedBgColor = (expectedBgMask and 0xFF000000.toInt()) or (bgBright and 0x00FFFFFF)
+            assertEquals(
+                "伴唱满行直绘颜色须与 compositeAlphaColor(1.0) 一致",
+                listOf(expectedBgColor),
+                bgFullCanvas.drawTextColors,
+            )
+
+            // 4) 伴唱行处于扫过中（lit && !full）：必须保留 saveLayer。
+            LyriconDataBridge.currentPosition = 1_800L
+            val bgSweepCanvas = SaveLayerRecordingCanvas(bmp)
+            bgView.draw(bgSweepCanvas)
+            assertTrue("扫过中的伴唱行必须走 saveLayer", bgSweepCanvas.saveLayerCalls > 0)
+            assertTrue(bgView.lastLineSaveLayerCountForTest > 0)
+        } finally {
+            bmp.recycle()
+            LyriconDataBridge.currentPosition = 0L
+        }
+    }
+
+    @Test
+    fun `hdr ratio quantization filters jitter and ratio changes reuse glyph and glow bitmaps`() {
+        // 1) 量化边界验证
+        assertEquals(1f, StandbyHdrWindowController.resolveTargetHdrRatioValue(1.005f), 0.0001f)
+        assertEquals(1f, StandbyHdrWindowController.resolveTargetHdrRatioValue(1.01f), 0.0001f)
+        assertEquals(1.8f, StandbyHdrWindowController.resolveTargetHdrRatioValue(1.81f), 0.0001f)
+        assertEquals(1.8f, StandbyHdrWindowController.resolveTargetHdrRatioValue(1.82f), 0.0001f)
+        assertEquals(1.85f, StandbyHdrWindowController.resolveTargetHdrRatioValue(1.83f), 0.0001f)
+        assertEquals(2.5f, StandbyHdrWindowController.resolveTargetHdrRatioValue(2.5f), 0.0001f)
+        assertEquals(2.5f, StandbyHdrWindowController.resolveTargetHdrRatioValue(8f), 0.0001f)
+
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val view = AodWordSyncTextView(activity).apply {
+            textSize = 24f
+            standbyWordMotion = true
+            standbyWordHighlightHdr = true
+            standbyWordHighlightHdrRatio = 1.81f
+        }
+        assertEquals(1.8f, view.standbyWordHighlightHdrRatio, 0.0001f)
+
+        val versionField = AodWordSyncTextView::class.java.getDeclaredField("glyphCacheVersion").apply { isAccessible = true }
+        val cacheField = AodWordSyncTextView::class.java.getDeclaredField("glyphCache").apply { isAccessible = true }
+        val getOrRasterize = AodWordSyncTextView::class.java.getDeclaredMethod(
+            "getOrRasterizeGlyph",
+            CharSequence::class.java,
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+        ).apply { isAccessible = true }
+
+        @Suppress("UNCHECKED_CAST")
+        val cache = cacheField.get(view) as MutableMap<Any, Any>
+        val seed = getOrRasterize.invoke(view, "A", 0, 1, 0f, 0f, 1.8f)!!
+        val key = cache.entries.first { it.value === seed }.key
+        val cachedClass = seed.javaClass
+        val ctor = cachedClass.getDeclaredConstructor(
+            Bitmap::class.java,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Bitmap::class.java,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Bitmap::class.java,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+        ).apply { isAccessible = true }
+        val glyphBmpField = cachedClass.getDeclaredField("glyphBitmap").apply { isAccessible = true }
+        val glowBmpField = cachedClass.getDeclaredField("glowBitmap").apply { isAccessible = true }
+        val hdrBmpField = cachedClass.getDeclaredField("hdrGlyphBitmap").apply { isAccessible = true }
+
+        val sdrGlyph = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val sdrGlow = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val oldHdr = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val seededEntry = ctor.newInstance(
+            sdrGlyph, 0f, 0f, 16f, 16f, sdrGlow, -4f, -4f, 24f, 24f, oldHdr, 1.8f, 1.8f,
+        )
+        cache[key] = seededEntry
+
+        // 2) 同档微小抖动（1.81f -> 1.82f）：不递增 glyphCacheVersion，不重建缓存。
+        val versionBeforeJitter = versionField.getInt(view)
+        view.standbyWordHighlightHdrRatio = 1.82f
+        assertEquals(versionBeforeJitter, versionField.getInt(view))
+        assertSame(seededEntry, cache[key])
+        assertFalse(oldHdr.isRecycled)
+
+        // 3) 跨档变化（1.8f -> 2.15f）：保留原 SDR glyphBitmap 与 glowBitmap 实例，仅替换缓存中的 hdrGlyphBitmap 且不对在飞位图同步 recycle。
+        view.standbyWordHighlightHdrRatio = 2.15f
+        assertEquals(2.15f, view.standbyWordHighlightHdrRatio, 0.0001f)
+        assertTrue(versionField.getInt(view) > versionBeforeJitter)
+        assertSame("跨档变化不得清空 glyphCache", seededEntry, cache[key])
+        val rebuilt = getOrRasterize.invoke(view, "A", 0, 1, 0f, 0f, 2.15f)!!
+        assertSame("必须复用原 glyphBitmap", sdrGlyph, glyphBmpField.get(rebuilt))
+        assertSame("必须复用原 glowBitmap", sdrGlow, glowBmpField.get(rebuilt))
+        assertNotSame("跨档变化应替换旧 hdrGlyphBitmap 引用", oldHdr, hdrBmpField.get(rebuilt))
+        assertFalse(sdrGlyph.isRecycled)
+        assertFalse(sdrGlow.isRecycled)
+        assertFalse("不得对可能仍在 HWUI DisplayList 中的旧 hdrGlyphBitmap 同步 recycle", oldHdr.isRecycled)
+
+        // 4) 回落 SDR（<= 1.01f）：清理 hdrGlyphBitmap 引用但继续保留 SDR glyphBitmap 与 glowBitmap，且不主动 recycle。
+        val newHdr = hdrBmpField.get(rebuilt) as? Bitmap
+        view.standbyWordHighlightHdrRatio = 1f
+        val afterFallback = cache[key]!!
+        assertSame(sdrGlyph, glyphBmpField.get(afterFallback))
+        assertSame(sdrGlow, glowBmpField.get(afterFallback))
+        assertNull(hdrBmpField.get(afterFallback))
+        assertFalse(sdrGlyph.isRecycled)
+        assertFalse(sdrGlow.isRecycled)
+        if (newHdr != null && newHdr !== sdrGlyph) {
+            assertFalse("回落 SDR 不得同步 recycle 仍在显示列表中的 hdrGlyphBitmap", newHdr.isRecycled)
+        }
+        oldHdr.recycle()
+        sdrGlyph.recycle()
+        sdrGlow.recycle()
+    }
+
+    @Test
+    fun `settling motion rebuilds plan safely when rotation reflows line count from 1 to multi line and back`() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val host = FrameLayout(activity)
+        activity.setContentView(host)
+
+        val text = "Every single moment shining bright tonight"
+        val words = listOf(
+            LyricWord(begin = 1_000L, end = 1_500L, text = "Every "),
+            LyricWord(begin = 1_500L, end = 2_000L, text = "single "),
+            LyricWord(begin = 2_000L, end = 3_200L, text = "moment "),
+            LyricWord(begin = 3_200L, end = 4_400L, text = "shining "),
+            LyricWord(begin = 4_400L, end = 5_000L, text = "bright "),
+            LyricWord(begin = 5_000L, end = 5_600L, text = "tonight"),
+        )
+        val view = AodWordSyncTextView(activity).apply {
+            includeFontPadding = false
+            setTextColor(Color.WHITE)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 24f)
+            standbyWordMotion = true
+            standbyBackgroundRow = false
+        }
+        val motionPlanField = AodWordSyncTextView::class.java.getDeclaredField("motionPlan").apply { isAccessible = true }
+        val singleLineWidth = (kotlin.math.ceil(view.paint.measureText(text).toDouble()).toInt() + 160).coerceAtLeast(800)
+        val narrowWidth = (singleLineWidth / 3).coerceAtLeast(140)
+        val wideBmp = Bitmap.createBitmap(singleLineWidth, 300, Bitmap.Config.ARGB_8888)
+        val narrowBmp = Bitmap.createBitmap(narrowWidth, 400, Bitmap.Config.ARGB_8888)
+        try {
+            host.addView(view, FrameLayout.LayoutParams(singleLineWidth, 300))
+            shadowOf(Looper.getMainLooper()).idle()
+            view.text = text
+            LyriconDataBridge.currentPosition = 3_600L
+            view.bindWordSync("standby_main", text, words, playing = true, wordMotionEligible = true) {}
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(singleLineWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.AT_MOST),
+            )
+            view.layout(0, 0, singleLineWidth, view.measuredHeight.coerceAtLeast(100))
+            assertEquals("宽屏基线应排版为 1 行", 1, view.layout.lineCount)
+            view.draw(Canvas(wideBmp))
+            val initialPlan = motionPlanField.get(view) as AodWordMotion.AodWordMotionPlan
+            assertEquals(1, initialPlan.lineCount)
+
+            // 切行进入 settling 回落动效期（syncWords=null，allowSettleBack=true）。
+            view.bindWordSync("standby_main", text, null, playing = false, wordMotionEligible = true, allowSettleBack = true) {}
+            assertTrue("切行后应进入 settling 回落动效", view.isSettlingMotion)
+
+            // 回落期间旋转至窄屏：layout 折成多行（>=2），再次 onDraw 必须按新 layout 重建 plan 而不得越界崩溃。
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(narrowWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.AT_MOST),
+            )
+            view.layout(0, 0, narrowWidth, view.measuredHeight.coerceAtLeast(160))
+            assertTrue("窄屏重排后应折成多行", view.layout.lineCount >= 2)
+            view.draw(Canvas(narrowBmp))
+            assertTrue("旋转重排后仍应平滑保持 settling 状态", view.isSettlingMotion)
+            val reflowedPlan = motionPlanField.get(view) as AodWordMotion.AodWordMotionPlan
+            assertEquals("settling 期间应按新 layout 行数重建 motionPlan", view.layout.lineCount, reflowedPlan.lineCount)
+
+            // 再旋回宽屏（多行 -> 1 行）：同样应平滑重建为 1 行且不崩溃。
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(singleLineWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.AT_MOST),
+            )
+            view.layout(0, 0, singleLineWidth, view.measuredHeight.coerceAtLeast(100))
+            assertEquals(1, view.layout.lineCount)
+            view.draw(Canvas(wideBmp))
+            val backWidePlan = motionPlanField.get(view) as AodWordMotion.AodWordMotionPlan
+            assertEquals(1, backWidePlan.lineCount)
+        } finally {
+            wideBmp.recycle()
+            narrowBmp.recycle()
             LyriconDataBridge.currentPosition = 0L
         }
     }

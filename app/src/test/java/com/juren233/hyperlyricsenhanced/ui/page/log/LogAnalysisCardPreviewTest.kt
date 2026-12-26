@@ -35,7 +35,9 @@ import com.juren233.hyperlyricsenhanced.ui.navigation.LocalNavigator
 import com.juren233.hyperlyricsenhanced.ui.navigation.Navigator
 import com.juren233.hyperlyricsenhanced.ui.utils.ThemeUtils
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.AiTranslationSettings
+import com.juren233.hyperlyricsenhanced.utils.loganalysis.CrashAttribution
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.FeatureSwitches
+import com.juren233.hyperlyricsenhanced.utils.loganalysis.RecentCrashRecord
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.RepairablePlugin
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalysisEnvironment
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.LogAnalyzer
@@ -277,5 +279,90 @@ class LogAnalysisCardPreviewTest {
         val state = LogAnalysisUiState(newRulesReport())
         renderContent(1, "detail-newrules-light", fullWindow = true) { LogAnalysisPageContent(state, onAnalyze = {}) }
         renderContent(5, "detail-newrules-dark", fullWindow = true) { LogAnalysisPageContent(state, onAnalyze = {}, expandedEvidenceIndex = 0) }
+    }
+
+    /** 崩溃分析新增卡片预览：本模块 Release hle.* 崩溃（红卡带反馈按钮）vs 其他模块/未知模块崩溃（黄卡无反馈按钮）。 */
+    @Test
+    @Config(qualifiers = "zh-rCN-w393dp-h1480dp-xxhdpi")
+    fun previewCrashFindingsDetailPage() {
+        val now = 1_766_723_400_000L
+        val installedAt = now - 2L * 60 * 60 * 1000
+        val moduleCrash = RecentCrashRecord(
+            kind = RecentCrashRecord.Kind.JAVA,
+            processName = "com.android.systemui",
+            pid = 25963,
+            timestampMillis = now - 5 * 60_000L,
+            timestampText = "2026-12-26 11:47:52.067",
+            summary = "java.lang.ArrayIndexOutOfBoundsException: length=1; index=1",
+            stackLines = listOf(
+                "at hle.dk.m(SourceFile:530)",
+                "at hle.dk.onDraw(SourceFile:294)",
+                "at android.view.View.draw(View.java:27626)",
+                "at hle.zv4.dispatchDraw(SourceFile:140)",
+            ),
+            rawBlock = "",
+            attribution = CrashAttribution.MODULE,
+        )
+        val otherNamedCrash = RecentCrashRecord(
+            kind = RecentCrashRecord.Kind.JAVA,
+            processName = "com.android.systemui",
+            pid = 28102,
+            timestampMillis = now - 8 * 60_000L,
+            timestampText = "2026-12-26 12:18:10.120",
+            summary = "java.lang.NullPointerException: Attempt to invoke virtual method on null object",
+            stackLines = listOf(
+                "at com.sevtinge.hyperceiler.module.hook.systemui.StatusBarHook.beforeHook(StatusBarHook.kt:88)",
+                "at android.view.ViewGroup.dispatchDraw(ViewGroup.java:4507)",
+            ),
+            rawBlock = "",
+            attribution = CrashAttribution.OTHER_MODULE_OR_APP,
+            suspectPackage = "com.sevtinge.hyperceiler",
+            suspectLabel = "HyperCeiler",
+        )
+        val otherUnknownCrash = RecentCrashRecord(
+            kind = RecentCrashRecord.Kind.JAVA,
+            processName = "com.android.systemui",
+            pid = 28410,
+            timestampMillis = now - 12 * 60_000L,
+            timestampText = "2026-12-26 12:14:03.412",
+            summary = "java.lang.IllegalStateException: unexpected state",
+            stackLines = listOf(
+                "at xyz.a.b(SourceFile:42)",
+                "at android.view.View.draw(View.java:27626)",
+            ),
+            rawBlock = "",
+            attribution = CrashAttribution.OTHER_MODULE_OR_APP,
+            suspectPackage = null,
+            suspectLabel = null,
+        )
+        val baseEnv = env(
+            listener = true,
+            scope = setOf("com.android.systemui", "com.apple.android.music", "com.netease.cloudmusic"),
+            pids = mapOf("com.android.systemui" to setOf(24949), "com.apple.android.music" to setOf(25914)),
+        )
+        val scan = ModuleLogScan().apply { afterRestart.forEach(::acceptLine) }
+
+        val moduleReport = LogAnalyzer.report(
+            scan,
+            baseEnv.copy(debugBuild = false, recentCrashes = listOf(moduleCrash), installedAtMillis = installedAt, nowMillis = now),
+        )
+        val otherReport = LogAnalyzer.report(
+            scan,
+            baseEnv.copy(debugBuild = false, recentCrashes = listOf(otherNamedCrash, otherUnknownCrash), installedAtMillis = installedAt, nowMillis = now),
+        )
+        val bothReport = LogAnalyzer.report(
+            scan,
+            baseEnv.copy(debugBuild = false, recentCrashes = listOf(moduleCrash, otherNamedCrash), installedAtMillis = installedAt, nowMillis = now),
+        )
+
+        renderContent(1, "crash-module-release-light", fullWindow = true) {
+            LogAnalysisPageContent(LogAnalysisUiState(moduleReport), onAnalyze = {}, expandedEvidenceIndex = 0, debugBuild = false)
+        }
+        renderContent(1, "crash-other-light", fullWindow = true) {
+            LogAnalysisPageContent(LogAnalysisUiState(otherReport), onAnalyze = {}, expandedEvidenceIndex = 0, debugBuild = false)
+        }
+        renderContent(5, "crash-both-dark", fullWindow = true) {
+            LogAnalysisPageContent(LogAnalysisUiState(bothReport), onAnalyze = {}, expandedEvidenceIndex = 1, debugBuild = false)
+        }
     }
 }

@@ -631,6 +631,8 @@ internal class MediaFlowBackgroundView(
         private set
     internal var onFrameReadyInvalidatesForTest: Int = 0
         private set
+    internal var lastScheduledDelayMsForTest: Long = -1L
+        private set
 
     private val appleRenderer: AppleLyricsFlowRenderer? =
         if (appleMusicStyle) {
@@ -875,15 +877,17 @@ internal class MediaFlowBackgroundView(
         if (!visible) {
             crossfade.suspendDrawing()
             lastFrameNanos = 0L
+            lastScheduledDelayMsForTest = HIDDEN_PROBE_INTERVAL_MS
             Choreographer.getInstance().postFrameCallbackDelayed(this, HIDDEN_PROBE_INTERVAL_MS)
             frameScheduled = true
             return
         }
+        val effectiveIntervalNanos = effectiveMinFrameIntervalNanos()
         if (lastFrameNanos != 0L && frameTimeNanos >= lastFrameNanos &&
-            frameTimeNanos - lastFrameNanos < minFrameIntervalNanos
+            frameTimeNanos - lastFrameNanos < effectiveIntervalNanos
         ) {
-            Choreographer.getInstance().postFrameCallback(this)
-            frameScheduled = true
+            val remainingNanos = effectiveIntervalNanos - (frameTimeNanos - lastFrameNanos)
+            postNextFrameDelayed(remainingNanos)
             return
         }
         lastFrameNanos = frameTimeNanos
@@ -902,8 +906,7 @@ internal class MediaFlowBackgroundView(
             invalidate()
         }
         if (shouldScheduleFrames()) {
-            Choreographer.getInstance().postFrameCallback(this)
-            frameScheduled = true
+            postNextFrameDelayed()
         }
     }
 
@@ -1019,8 +1022,22 @@ internal class MediaFlowBackgroundView(
         return true
     }
 
+    internal fun effectiveMinFrameIntervalNanos(): Long =
+        if (crossfade.active) minOf(minFrameIntervalNanos, FRAME_INTERVAL_60FPS_NANOS) else minFrameIntervalNanos
+
+    internal fun computeNextFrameDelayMs(intervalNanos: Long): Long =
+        ((intervalNanos / 1_000_000L) - FRAME_SCHEDULE_LEAD_MS).coerceAtLeast(0L)
+
+    private fun postNextFrameDelayed(intervalNanos: Long = effectiveMinFrameIntervalNanos()) {
+        val delayMs = computeNextFrameDelayMs(intervalNanos)
+        lastScheduledDelayMsForTest = delayMs
+        Choreographer.getInstance().postFrameCallbackDelayed(this, delayMs)
+        frameScheduled = true
+    }
+
     private fun scheduleFrame() {
         if (!shouldScheduleFrames() || frameScheduled) return
+        lastScheduledDelayMsForTest = 0L
         Choreographer.getInstance().postFrameCallback(this)
         frameScheduled = true
     }
@@ -1044,6 +1061,7 @@ internal class MediaFlowBackgroundView(
         private const val DEFAULT_TARGET_FPS = 30
         private const val FRAME_INTERVAL_60FPS_NANOS = 15_000_000L
         private const val FRAME_INTERVAL_30FPS_NANOS = 31_000_000L
+        private const val FRAME_SCHEDULE_LEAD_MS = 4L
         private const val HIDDEN_PROBE_INTERVAL_MS = 250L
         private const val FLOW_SATURATION = 2.5f
         private val DEFAULT_ARTWORK = createDefaultArtwork()

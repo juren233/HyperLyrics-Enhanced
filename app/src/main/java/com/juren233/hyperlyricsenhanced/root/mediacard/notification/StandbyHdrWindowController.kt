@@ -499,6 +499,12 @@ internal class StandbyHdrWindowController(
         /** 克制的歌词局部 HDR 峰值增益上限，避免暗光环境下 8x 白字刺眼。 */
         const val MAX_WORD_HDR_RATIO = 2.5f
 
+        /** HDR/SDR 比例量化步长：过滤自动亮度引发的微小 headroom 抖动，避免反复重建 Gainmap。 */
+        const val HDR_RATIO_QUANTIZE_STEP = 0.05f
+
+        /** 量化分母（1 / HDR_RATIO_QUANTIZE_STEP），用整数除得精确十进制浮点值。 */
+        private const val HDR_RATIO_QUANTIZE_INV = 20f
+
         /** 纯决策辅助函数，便于覆盖所有边界分支。 */
         fun decideAction(
             sdkInt: Int,
@@ -525,8 +531,10 @@ internal class StandbyHdrWindowController(
             alreadyOwned && currentColorMode == lastAppliedMode
 
         fun resolveTargetHdrRatioValue(rawRatio: Float): Float {
-            if (!rawRatio.isFinite() || rawRatio <= 1f) return 1f
-            return minOf(rawRatio, MAX_WORD_HDR_RATIO)
+            if (!rawRatio.isFinite() || rawRatio <= HEADROOM_EPSILON) return 1f
+            val clamped = minOf(rawRatio, MAX_WORD_HDR_RATIO)
+            val quantized = Math.round(clamped * HDR_RATIO_QUANTIZE_INV) / HDR_RATIO_QUANTIZE_INV
+            return quantized.coerceIn(1f, MAX_WORD_HDR_RATIO)
         }
     }
 

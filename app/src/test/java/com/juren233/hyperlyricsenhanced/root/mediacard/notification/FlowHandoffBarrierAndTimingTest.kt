@@ -812,4 +812,48 @@ class FlowHandoffBarrierAndTimingTest {
             cardBmp.recycle()
         }
     }
+
+    @Test
+    fun `shared flow blur executor serves multiple renderers and survives releasing one instance`() {
+        val rendererA = AppleLyricsFlowRenderer(activity, artwork)
+        val rendererB = AppleLyricsFlowRenderer(activity, altArtwork)
+        val surfaceA = Bitmap.createBitmap(80, 120, Bitmap.Config.ARGB_8888)
+        val surfaceB = Bitmap.createBitmap(80, 120, Bitmap.Config.ARGB_8888)
+        try {
+            // 同步首帧准备 frontBuffer，使后续 requestAsyncFrame 走后台共享执行器。
+            rendererA.draw(Canvas(surfaceA), 80, 120, 0f, 1f, MediaFlowTone.DARK)
+            rendererB.draw(Canvas(surfaceB), 80, 120, 0f, 1f, MediaFlowTone.DARK)
+
+            assertTrue(rendererA.requestAsyncFrame(80, 120, 1.0f, 1f, MediaFlowTone.DARK))
+            assertTrue(rendererB.requestAsyncFrame(80, 120, 2.0f, 1f, MediaFlowTone.DARK))
+            awaitWorkerIdle(rendererA)
+            awaitWorkerIdle(rendererB)
+            assertFalse("shared executor must not be shut down", AppleLyricsFlowRenderer.sharedFlowBlurExecutor.isShutdown)
+            assertTrue(
+                "shared executor must allow core thread timeout so retired SystemUI generations can unload",
+                AppleLyricsFlowRenderer.sharedFlowBlurExecutor.allowsCoreThreadTimeOut(),
+            )
+            assertEquals(
+                com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers.IDLE_THREAD_KEEP_ALIVE_SECONDS,
+                AppleLyricsFlowRenderer.sharedFlowBlurExecutor.getKeepAliveTime(java.util.concurrent.TimeUnit.SECONDS),
+            )
+
+            // 释放实例 A 不得关闭共享执行器，实例 B 应继续正常异步渲染。
+            rendererA.release()
+            assertFalse("releasing one renderer must not shut down shared executor", AppleLyricsFlowRenderer.sharedFlowBlurExecutor.isShutdown)
+            assertTrue(rendererA.isReleasedForTest)
+
+            rendererB.draw(Canvas(surfaceB), 80, 120, 2.0f, 1f, MediaFlowTone.DARK)
+            assertTrue(rendererB.requestAsyncFrame(80, 120, 3.5f, 1f, MediaFlowTone.DARK))
+            awaitWorkerIdle(rendererB)
+            rendererB.draw(Canvas(surfaceB), 80, 120, 3.5f, 1f, MediaFlowTone.DARK)
+            assertEquals(3.5f, rendererB.lastRenderedSecondsForTest, 0.01f)
+            assertEquals(null, rendererB.lastWorkerErrorForTest)
+        } finally {
+            rendererA.release()
+            rendererB.release()
+            surfaceA.recycle()
+            surfaceB.recycle()
+        }
+    }
 }

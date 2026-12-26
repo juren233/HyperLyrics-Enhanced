@@ -52,12 +52,40 @@ internal object LogAnalysisRunner {
         val plugins = runCatching { OfficialProviderRepository.loadInstalledItems(context) }
             .getOrDefault(emptyList())
         val hasRoot = logSource != ModuleLogSourceStatus.NoRoot
+        val scope = service?.let { runCatching { it.scope.toSet() }.getOrNull() }
+        val nowMillis = System.currentTimeMillis()
+        val installedAtMillis = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        }.getOrNull()
+        val recentCrashes = if (hasRoot) {
+            val rawCrashes = when (
+                val result = CrashLogScanner.read(
+                    allowedPackages = CrashLogScanner.buildAllowedPackages(scope),
+                    nowMillis = nowMillis,
+                )
+            ) {
+                is CrashLogReadResult.Ok -> result.records
+                CrashLogReadResult.NoRoot, is CrashLogReadResult.Failed -> emptyList()
+            }
+            if (rawCrashes.any { it.attribution == CrashAttribution.OTHER_MODULE_OR_APP }) {
+                val pm = context.packageManager
+                CrashLogScanner.resolveSuspectLabels(rawCrashes) { pkg ->
+                    runCatching {
+                        pm.getApplicationInfo(pkg, 0).loadLabel(pm).toString().trim().takeIf(String::isNotEmpty)
+                    }.getOrNull()
+                }
+            } else {
+                rawCrashes
+            }
+        } else {
+            emptyList()
+        }
         val pidCache = HashMap<String, Set<Int>?>()
         return LogAnalysisEnvironment(
             installedVersionCode = BuildConfig.VERSION_CODE,
             logSource = logSource,
             moduleServiceBound = service != null,
-            scope = service?.let { runCatching { it.scope.toSet() }.getOrNull() },
+            scope = scope,
             pluginScopeTargets = if (service == null) {
                 emptySet()
             } else {
@@ -106,6 +134,9 @@ internal object LogAnalysisRunner {
             pluginsNeedingRepair = plugins.filter { it.installed && it.needsRepair }
                 .map { RepairablePlugin(it.catalog.id, it.catalog.displayName) },
             debugBuild = BuildConfig.DEBUG,
+            recentCrashes = recentCrashes,
+            installedAtMillis = installedAtMillis,
+            nowMillis = nowMillis,
         )
     }
 

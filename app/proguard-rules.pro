@@ -12,6 +12,10 @@
 -keep class io.github.libxposed.api.** { *; }
 -keep interface io.github.libxposed.api.** { *; }
 
+# 将可混淆的模块类统一收拢到短包名 hle 下，避免默认打平到根包，便于 Release 崩溃栈精准归因；
+# 所有 -keep 的入口类、Xposed 类、Provider Pack ABI、Lyricon、Room、Serialization 类仍留在原包。
+-repackageclasses 'hle'
+
 # --- Compose / 序列化注解与堆栈回溯 ---
 # 核心与所有官方 Pack 均不引入 kotlin-reflect，不再保留 kotlin.Metadata，允许 R8 裁剪元注解与 d1 字符串池
 -keepattributes *Annotation*, Signature, InnerClasses, SourceFile, LineNumberTable

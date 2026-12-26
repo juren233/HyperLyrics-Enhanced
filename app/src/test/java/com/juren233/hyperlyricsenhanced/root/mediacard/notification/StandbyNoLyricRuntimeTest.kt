@@ -1244,4 +1244,23 @@ class StandbyNoLyricRuntimeTest {
         assertTrue("Timed out waiting for cancelled callback", cancelLatch.await(5, java.util.concurrent.TimeUnit.SECONDS))
         assertEquals(null, cancelResult.get())
     }
+
+    @Test
+    fun `findFieldCached hits cache for resolved and missing fields across readRenderedIcons calls`() {
+        StandbyNotificationHooker.clearFieldCacheForTest()
+        val sample = object {
+            val existingField = "ok"
+        }
+        assertEquals("ok", StandbyNotificationHooker.findFieldCached(sample.javaClass, "existingField")?.get(sample))
+        assertEquals(1, StandbyNotificationHooker.cachedFieldReflectionLookupsForTest)
+        // 再次查询同一类同一字段必须命中缓存，不再反射查找。
+        assertEquals("ok", StandbyNotificationHooker.findFieldCached(sample.javaClass, "existingField")?.get(sample))
+        assertEquals(1, StandbyNotificationHooker.cachedFieldReflectionLookupsForTest)
+
+        // 不存在的字段首次反射后缓存哨兵，二次直接返回 null 且不递增反射次数。
+        assertEquals(null, StandbyNotificationHooker.findFieldCached(sample.javaClass, "nonExistentField"))
+        assertEquals(2, StandbyNotificationHooker.cachedFieldReflectionLookupsForTest)
+        assertEquals(null, StandbyNotificationHooker.findFieldCached(sample.javaClass, "nonExistentField"))
+        assertEquals(2, StandbyNotificationHooker.cachedFieldReflectionLookupsForTest)
+    }
 }
