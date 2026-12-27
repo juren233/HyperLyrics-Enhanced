@@ -176,4 +176,56 @@ class ChangelogDataTest {
             content.summary
         )
     }
+
+    @Test
+    fun `download and english jump links and anchors are stripped while bilingual notes stay intact`() {
+        val content = ChangelogData.normalizeReleaseContent(
+            """
+                ## 新增全屏 Standby 与应用内自动更新
+
+                > [直达下载说明 / Jump to Downloads](#download-v8-5-0) · [English](#english-v8-5-0)
+
+                ## 新增功能：
+
+                - **全屏 Standby**
+
+                ---
+
+                <a id="english-v8-5-0"></a>
+
+                ## Full-Screen Standby & In-App Auto-Updates
+
+                ### New Features
+
+                - **Full-Screen Standby**
+
+                ## 下载说明 / Download Instructions
+                <a id="download-v8-5-0"></a>
+
+                - **[下载 Release 包 / Download Release](https://example.com/release.apk)**：日常使用选这个。For daily use.
+            """.trimIndent()
+        )
+
+        assertEquals("新增全屏 Standby 与应用内自动更新", content.title)
+        assertEquals(
+            """
+                ## 新增功能：
+
+                - **全屏 Standby**
+
+                ---
+
+                ## Full-Screen Standby & In-App Auto-Updates
+
+                ### New Features
+
+                - **Full-Screen Standby**
+            """.trimIndent(),
+            content.summary
+        )
+        assertFalse(content.summary.contains("Jump to Downloads"))
+        assertFalse(content.summary.contains("download-v8-5-0"))
+        assertFalse(content.summary.contains("english-v8-5-0"))
+        assertFalse(content.summary.contains("<a id="))
+    }
 }

@@ -125,16 +125,20 @@ class LogAnalysisDebugSwitchUiTest {
 
     @Test
     fun `follows the selected channel and shows cannot switch on a downgrade`() {
-        ModuleUpdatePrefs(app).channel = ModuleUpdateChannel.STABLE
+        val targetChannel = if (ModuleUpdater.installedChannel == ModuleUpdateChannel.STABLE) {
+            ModuleUpdateChannel.BETA
+        } else {
+            ModuleUpdateChannel.STABLE
+        }
+        ModuleUpdatePrefs(app).channel = targetChannel
         outcome = ModuleUpdater.Outcome.Downgrade("8.5.0", 250000)
         show(LogFinding.UnrecognizedProblems(errorCount = 1, warningCount = 0, debugBuild = false))
 
         compose.onNodeWithText("立即切换至 Debug 包").performClick()
         compose.waitForIdle()
 
-        // 测试用的包是 Canary，所选通道是正式版：切到正式版的 Debug 包。
         assertEquals(
-            listOf<ModuleUpdater.Request>(ModuleUpdater.Request.SwitchChannel(ModuleUpdateChannel.STABLE, ModuleBuildVariant.DEBUG)),
+            listOf<ModuleUpdater.Request>(ModuleUpdater.Request.SwitchChannel(targetChannel, ModuleBuildVariant.DEBUG)),
             requests,
         )
         assertEquals(1, count("无法切换"))

@@ -18,11 +18,27 @@ release_apk="HyperLyrics Enhanced-release-v${version_name}-${version_code}.apk"
 debug_apk="HyperLyrics Enhanced-debug-v${version_name}-${version_code}.apk"
 release_url="${download_base}/${release_apk// /.}"
 debug_url="${download_base}/${debug_apk// /.}"
+anchor_suffix="$(printf '%s' "$version_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g; s/^-+//; s/-+$//')"
+download_anchor="download-v${anchor_suffix}"
+english_anchor="english-v${anchor_suffix}"
 
-git log -1 --pretty=format:'%B' "$release_commit"
-printf '\n'
+commit_subject="$(git log -1 --pretty=format:'%s' "$release_commit")"
+commit_body="$(git log -1 --pretty=format:'%b' "$release_commit")"
 
-printf '\n## 下载说明 / Download Instructions\n\n'
+jump_line="> [直达下载说明 / Jump to Downloads](#${download_anchor})"
+if printf '%s\n' "$commit_body" | grep -qE '^[[:space:]]*<!--[[:space:]]*english[[:space:]]*-->[[:space:]]*$'; then
+  jump_line="${jump_line} · [English](#${english_anchor})"
+  commit_body="$(printf '%s\n' "$commit_body" | sed -E "s|^[[:space:]]*<!--[[:space:]]*english[[:space:]]*-->[[:space:]]*$|<a id=\"${english_anchor}\"></a>|")"
+fi
+
+printf '%s\n' "$commit_subject"
+printf '\n%s\n' "$jump_line"
+if [[ -n "$commit_body" ]]; then
+  printf '\n%s\n' "$commit_body"
+fi
+
+printf '\n## 下载说明 / Download Instructions\n'
+printf '<a id="%s"></a>\n\n' "$download_anchor"
 if [[ "$channel" == "beta" ]]; then
   printf '> [!WARNING]\n'
   printf '> 这是 Beta 测试版本，可能存在不稳定、性能缺陷以及尚未完成的问题。\n'

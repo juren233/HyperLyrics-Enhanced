@@ -10,13 +10,13 @@
 
 <p align="center">
   <strong>Lyrics, wherever your music takes you.</strong><br />
-  Apple Music enhancements · HyperOS HyperIsland · Media cards · AOD lyrics
+  Apple Music enhancements · HyperOS HyperIsland · Media cards · AOD lyrics &amp; Full-Screen Standby
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Android-13%2B-3DDC84?style=flat-square" alt="Android 13 or later" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-64748B?style=flat-square" alt="arm64-v8a" />
-  <a href="#compatibility"><img src="https://img.shields.io/badge/Apple%20Music-6.5.0%E2%80%937.0.3-FA243C?style=flat-square" alt="Supported Apple Music versions: 6.5.0–7.0.3" /></a>
+  <a href="#compatibility"><img src="https://img.shields.io/badge/Apple%20Music-6.5.0%E2%80%937.1.0-FA243C?style=flat-square" alt="Supported Apple Music versions: 6.5.0–7.1.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-2563EB?style=flat-square" alt="GPL-3.0 license" /></a>
 </p>
 
@@ -74,7 +74,7 @@ Building on HyperLyric's system-level lyric display, Enhanced focuses on **fewer
 | **Fewer separate modules** | The Lyricon source requires Lyricon Central and a Lyricon Provider for the music app | **Built-in Lyricon Central and Apple Music Provider**; add, update, enable, disable and repair project-maintained plugins for other music apps within the app, without installing a separate APK module for each one |
 | **Enhancements inside Apple Music** | Lyrics are passed to the system UI through lyric providers | **Supplement lyrics, translations and pronunciation, and switch sources inside Apple Music**, alongside font, blur, regional metadata and playback adjustments |
 | **Multiple lyric and translation sources** | Online lyric retrieval from NetEase Cloud Music and QQ Music, plus translations supplied by lyric sources | **Four sources: NetEase, QQ Music, Kugou and Kuwo**, with source ordering, per-app controls and automatic best-match selection; Apple Music's native content takes priority by default, with missing content supplemented |
-| **AOD lyrics** | No dedicated AOD lyric feature | **Separate lock-screen AOD and Custom AOD lyric modes**, with controls for main vocals, backing vocals, translations, the next line, duet layouts and pause behavior |
+| **AOD lyrics & Full-Screen Standby** | No dedicated AOD lyric feature | **Lock-screen AOD (Lyrics Card / Full-Screen Standby) and Custom AOD modes**, with word-by-word highlight effects, dynamic dots, animated covers, notification alerts, charging animations, minimal no-lyrics widgets and burn-in protection |
 | **An interface tailored to the device and your needs** | A single configuration approach for feature controls and device support | **A two-pane parallel-window UI** for wide screens, plus **feature entry controls** for HyperIsland, AOD lyrics, notification lyrics and Apple Music enhancements, so you can keep only the sections you need |
 
 > **Please note:** This comparison describes the project's focus, not a comprehensive review or a ranking of the upstream project. Both projects continue to evolve, and differences may change between versions. Availability depends on the device, system and music app version; refer to each project's release notes and actual behavior on your device.
@@ -82,10 +82,10 @@ Building on HyperLyric's system-level lyric display, Enhanced focuses on **fewer
 ### Apple Music — more than a lyric provider
 
 - **Built-in lyric integration:** Sync word-by-word lyrics, backing vocals, playback state and track information without a separate Apple Music Provider module.
-- **Supplement lyrics, translations and pronunciation:** Search online sources for tracks without lyrics, switch sources from the player and inspect match results. Native Apple content is retained by default, with missing content supplemented through third-party online sources and AI as configured.
+- **Supplement lyrics, translations and pronunciation:** Search online sources for tracks without lyrics or timestamps, switch sources from the player and inspect match results. Native Apple content is retained by default; third-party lyrics can also pair with native Apple translations and pronunciation, with missing content supplemented through third-party online sources and AI as configured.
 - **Word-by-word lyric enhancement:** “Use 3rd-Party Word-Synced Lyrics for Native Line-Synced Lyrics” offers “Off”, “TTML Sources Only” and “All Sources”. TTML sources are **AMLL TTML DB** and the **LunaBeat TTML lyric library**; “All Sources” also includes the enabled QQ Music, NetEase Cloud Music, Kuwo and Kugou sources (depends on library coverage and matching).
-- **Text and appearance:** Convert Traditional Chinese lyrics to Simplified Chinese, hide pinyin for Mandarin songs, adjust lyric blur and follow the system font. Some font-weight behavior is adapted specifically for HyperOS.
-- **Metadata and playback:** Change the region used for content UI language, localize track information, restore original regional names for Chinese, Japanese and Korean tracks, cache metadata lookups, open the full player directly from media notifications, and dynamically boost Dolby Atmos speaker volume.
+- **Text, posters and animated covers:** Convert Traditional Chinese to Simplified, hide pinyin for Mandarin songs, adjust lyric blur, follow the system font, generate shareable lyric posters and extract animated covers for Full-Screen Standby. Some font-weight behavior is adapted specifically for HyperOS.
+- **Metadata and playback:** Change the region used for content UI language, localize track, playlist and station metadata, restore original regional names for Chinese, Japanese and Korean tracks, cache metadata lookups, open the full player directly from media notifications, and dynamically boost Dolby Atmos speaker volume.
 
 > Region and language adjustments only affect presentation. They do not unlock songs or services unavailable in your account's region. Apple Music enhancements are not limited to Xiaomi devices, but still require LSPosed and a compatible Apple Music version.
 
@@ -93,24 +93,24 @@ Building on HyperLyric's system-level lyric display, Enhanced focuses on **fewer
 
 | Where lyrics appear | Available controls |
 | :--- | :--- |
-| **HyperIsland** | Word-by-word lyrics, backing vocals, duets, translations and pronunciation; dynamic width and width limits, fixed duet width and width-limit removal; cover art, colors and audio-reactive effects |
-| **Media cards** | Separate settings for notification-center cards and the expanded HyperIsland card, including cover backgrounds, blur, soft lighting and animated flowing colors |
-| **Lock-screen AOD / Custom AOD** | Main lyrics, backing vocals, translations, the next line, duet layouts, pause behavior and positioning; Custom AOD can show track information using a Focus notification or embedded text |
-| **Notification-based Dynamic Island** | A non-root lyric display option with notification styles, icons, a progress bar, track information, tap actions and an app allowlist |
+| **HyperIsland** | Word-by-word lyrics, backing vocals, duets, translations, pronunciation, No-Lyrics State and minimal interlude display; Landscape Mode, gapless full-island lyrics, Always Keep HyperIsland Visible, dynamic width and Side Length limits; App Logo and other cover styles, Progress Bar Color, audio-reactive real rhythm and live previews in settings |
+| **Media cards** | Tabbed settings for notification-center cards and the expanded HyperIsland card, including cover backgrounds, blur, soft lighting, animated flowing colors and live previews |
+| **Lock-screen AOD / Custom AOD** | Word-by-Word, Dynamic Dots and Lyric Scroll effects, main/backing/translation/duet layouts and pause behavior; **Lock Screen AOD adds Full-Screen Standby** with auto portrait/landscape rotation, animated covers, CJK whole-word highlight and local HDR highlights, tap-cover entry and lock-screen gestures, clock/date, notification alerts, charging animation, minimal no-lyrics widgets and burn-in shift protection; Custom AOD can show track info via a Focus notification or embedded text |
+| **Notification Island Lyrics** | A non-root lyric display option with notification styles, icons, a progress bar, track information, tap actions and an app allowlist |
 
-Available styles and controls depend on the system, device and data supplied by the player. Notification-based Dynamic Island mode does not add native HyperOS HyperIsland to other devices.
+Available styles and controls depend on the system, device and data supplied by the player. Notification Island Lyrics mode does not add native HyperOS HyperIsland to other devices.
 
 ### More music apps, more lyric sources
 
 - **Lyricon is built in:** No separate Central lyrics-service module is required. Add, update, enable, disable and repair project-maintained Provider plugins in the app, or continue using compatible standalone Lyricon Provider modules.
-- **Broad plugin coverage:** NetEase Cloud Music, QQ Music (including HD), Xiaomi Music, Kugou Music (including its Concept edition), Kuwo Music, Spotify, Salt Player and Qishui Music. The in-app catalog determines which plugins are currently available; data capabilities vary by player.
-- **Online lyrics and translations:** NetEase Cloud Music, QQ Music, Kugou Music and Kuwo Music, with source toggles, ordering, per-app configuration and automatic selection of better matches.
+- **Broad plugin coverage:** NetEase Cloud Music, QQ Music (including HD and Lite), Xiaomi Music, Kugou Music (including its Concept edition), Kuwo Music (including Bodian Music), Spotify, Salt Player and Qishui Music. The in-app catalog determines which plugins are currently available; data capabilities vary by player.
+- **Online lyrics, translations and caching:** NetEase Cloud Music, QQ Music, Kugou Music, Kuwo Music and TTML catalogs, with source toggles, ordering, per-app configuration, lookup cache management, Traditional-to-Simplified lyric conversion and automatic selection of better matches.
 - **Optional AI translation:** Supplement translations through a user-configured OpenAI-compatible API, or explicitly enable forced AI translation to replace existing translations. You supply the endpoint, model and API key.
 - **Other integrations:** [SuperLyric](https://github.com/HChenX/SuperLyric) and [LyricInfo](https://github.com/limczhh/LyricInfo) remain available as alternatives; install and configure their modules according to their own instructions.
 
 ### Configure it for your device and habits
 
-**Feature switches** control the entries for HyperIsland, AOD lyrics, notification-based Dynamic Island and Apple Music enhancements. Wide-screen devices can enable the **parallel-window UI**. Other settings include themes and colors, hiding the launcher icon, an entry in system Settings, configuration backup and restore, and log viewing and export.
+**Feature switches** control the entries for HyperIsland, AOD lyrics, Notification Island Lyrics and Apple Music enhancements. Wide-screen devices can enable the **parallel-window UI**. The home screen includes **global settings search** (jump straight to matching settings in Chinese or English with highlight). App settings also provide **in-app auto-updates and channel switching** (with incremental patches), **log analysis and recent crash attribution**, themes and colors, hiding the launcher icon, an entry in system Settings, configuration backup and restore, and log viewing and export.
 
 <a id="quick-start"></a>
 ## Quick start
@@ -147,9 +147,9 @@ Select only the components and players you need. Follow the module's recommended
 | HyperOS system UI and its plugin | `com.android.systemui`, `miui.systemui.plugin` |
 | Apple Music | `com.apple.android.music` |
 | NetEase Cloud Music | `com.netease.cloudmusic`, `com.hihonor.cloudmusic` |
-| QQ Music, QQ Music HD and Xiaomi Music | `com.tencent.qqmusic`, `com.tencent.qqmusicpad`, `com.miui.player` |
+| QQ Music, QQ Music HD, QQ Music Lite and Xiaomi Music | `com.tencent.qqmusic`, `com.tencent.qqmusicpad`, `com.tencent.freemusic`, `com.miui.player` |
 | Kugou Music and Concept edition | `com.kugou.android`, `com.kugou.android.lite` |
-| Kuwo Music | `cn.kuwo.player` |
+| Kuwo Music and Bodian Music | `cn.kuwo.player`, `cn.wenyu.bodian` |
 | Spotify | `com.spotify.music` |
 | Salt Player | `com.salt.music` |
 | App entry in system Settings (optional) | `com.android.settings` |
@@ -162,7 +162,7 @@ If you only use Apple Music enhancements, you do not need to select system compo
 
 ### 3 · Set up notification mode
 
-1. Open **Notification-based Dynamic Island lyrics** and grant both notification permission and notification access.
+1. Open **Notification Island Lyrics** and grant both notification permission and notification access.
 2. Add your music app to the lyric allowlist and select a suitable lyric source.
 3. Choose a notification style supported by your system, then configure the icon, progress bar, track information and tap behavior.
 4. If background restrictions interfere, follow the app's guidance for autostart and battery optimization. To bypass Focus notification restrictions using Shizuku, first start Shizuku and grant access.
@@ -178,9 +178,9 @@ If you only use Apple Music enhancements, you do not need to select system compo
 | Feature | Environment and limitations |
 | :--- | :--- |
 | HyperIsland and media-card enhancements | Targets HyperOS 3 / 4 with LSPosed v2.0+; depends on the specific SystemUI and system plugin implementations |
-| Apple Music enhancements | Android 13+ with LSPosed; the code includes adaptation profiles for **Apple Music 6.5.0–7.0.3**, not a guarantee of compatibility with arbitrary versions |
+| Apple Music enhancements | Android 13+ with LSPosed; the code includes adaptation profiles for **Apple Music 6.5.0–7.1.0**, not a guarantee of compatibility with arbitrary versions |
 | Project-maintained Provider plugins | Requires the relevant app, plugin and scope; consult the plugin catalog and release notes for versions and capabilities |
-| Lock-screen AOD / Custom AOD | Xiaomi-family devices with a compatible AOD implementation; presentation varies by system |
+| Lock-screen AOD (incl. Full-Screen Standby) / Custom AOD | Xiaomi-family devices with a compatible AOD implementation; local HDR highlights require hardware support, and animated covers currently support Apple Music only |
 | Notification lyrics | Android 13+; depends on permissions, player output and background operation |
 | Focus notifications / Android Live Updates | Actual presentation is controlled by the system; Android Live Updates require Android 16+ and manufacturer support |
 | Media-card pull-down floating-window allowlist bypass | Targets the corresponding Android 16 / HyperOS 3.0.300+ implementation; compatibility must be reassessed after system updates |

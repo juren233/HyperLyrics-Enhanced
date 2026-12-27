@@ -108,11 +108,15 @@ class LogExportReleaseSwitchUiTest {
 
     @Test
     fun `when the selected channel differs from the installed one it switches to that channel's debug package`() {
-        // 测试用的包是 Canary；所选通道是正式版。
-        exportOnReleaseAndSwitch(ModuleUpdateChannel.STABLE)
+        val targetChannel = if (ModuleUpdater.installedChannel == ModuleUpdateChannel.STABLE) {
+            ModuleUpdateChannel.BETA
+        } else {
+            ModuleUpdateChannel.STABLE
+        }
+        exportOnReleaseAndSwitch(targetChannel)
 
         assertEquals(
-            listOf<ModuleUpdater.Request>(ModuleUpdater.Request.SwitchChannel(ModuleUpdateChannel.STABLE, ModuleBuildVariant.DEBUG)),
+            listOf<ModuleUpdater.Request>(ModuleUpdater.Request.SwitchChannel(targetChannel, ModuleBuildVariant.DEBUG)),
             requests,
         )
     }

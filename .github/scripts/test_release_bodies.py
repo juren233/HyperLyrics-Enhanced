@@ -60,12 +60,19 @@ class ReleaseBodyLinksTest(unittest.TestCase):
         self.assertEqual({name for _, name in found}, uploaded)
         self.assertIn("update-manifest.json", body)
 
-    def _release_body(self, channel: str, version: str, code: str, *extra: str) -> str:
+    def _release_body(
+        self,
+        channel: str,
+        version: str,
+        code: str,
+        *extra: str,
+        commit_body: str = "- 改动",
+    ) -> str:
         repo = Path(tempfile.mkdtemp())
         git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
                "-c", "commit.gpgsign=false"]
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "标题", "-m", "- 改动"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "标题", "-m", commit_body], check=True)
         return subprocess.run(
             [str(SCRIPTS / "generate-release-body.sh"), "HEAD", channel, version, code, *extra],
             check=True, capture_output=True, text=True, env=ENV, cwd=repo,
@@ -91,6 +98,40 @@ class ReleaseBodyLinksTest(unittest.TestCase):
         body = self._release_body("stable", "8.5.0", "250120", "lsposed")
         self.assertEqual(len(links(body)), 2)
         self.assertNotIn("update-manifest.json", body)
+        self.assertIn("> [直达下载说明 / Jump to Downloads](#download-v8-5-0)", body)
+        self.assertIn("## 下载说明 / Download Instructions\n<a id=\"download-v8-5-0\"></a>", body)
+
+    def test_top_download_jump_matches_bottom_anchor_for_stable_and_beta(self):
+        for channel, version, expected_anchor in [
+            ("stable", "8.5.0", "download-v8-5-0"),
+            ("beta", "8.6.0-beta.2", "download-v8-6-0-beta-2"),
+        ]:
+            with self.subTest(channel=channel, version=version):
+                body = self._release_body(channel, version, "250120")
+                jump = f"> [直达下载说明 / Jump to Downloads](#{expected_anchor})"
+                anchor = f'## 下载说明 / Download Instructions\n<a id="{expected_anchor}"></a>'
+                self.assertIn(jump, body)
+                self.assertIn(anchor, body)
+                self.assertNotIn("[English]", body)
+                self.assertLess(body.index("标题"), body.index(jump))
+                self.assertLess(body.index(jump), body.index("- 改动"))
+                self.assertLess(body.index("- 改动"), body.index(anchor))
+
+    def test_bilingual_commit_adds_english_jump_and_replaces_marker(self):
+        body = self._release_body(
+            "stable",
+            "8.5.0",
+            "250335",
+            commit_body="## 新增功能：\n\n- 中文项\n\n---\n\n<!-- english -->\n\n## English Headline",
+        )
+        jump = "> [直达下载说明 / Jump to Downloads](#download-v8-5-0) · [English](#english-v8-5-0)"
+        english_anchor = '<a id="english-v8-5-0"></a>'
+        self.assertIn(jump, body)
+        self.assertIn(english_anchor, body)
+        self.assertNotIn("<!-- english -->", body)
+        self.assertLess(body.index(jump), body.index("- 中文项"))
+        self.assertLess(body.index("- 中文项"), body.index(english_anchor))
+        self.assertLess(body.index(english_anchor), body.index("## English Headline"))
 
 
 if __name__ == "__main__":

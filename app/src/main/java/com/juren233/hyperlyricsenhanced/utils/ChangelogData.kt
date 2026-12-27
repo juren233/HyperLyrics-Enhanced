@@ -109,6 +109,13 @@ object ChangelogData {
             .replace(DETAILS_CLOSE_REGEX, "")
 
         return removeDownloadSections(normalized)
+            .lines()
+            .filterNot { line ->
+                val trimmed = line.trim()
+                RELEASE_JUMP_LINE_REGEX.matches(trimmed) ||
+                    STANDALONE_HTML_ANCHOR_REGEX.matches(trimmed)
+            }
+            .joinToString("\n")
             .replace(EXCESS_BLANK_LINES_REGEX, "\n\n")
             .trim()
     }
@@ -208,6 +215,15 @@ object ChangelogData {
     private val MARKDOWN_HEADING_REGEX = Regex("^(#{1,6})\\s+(.+?)\\s*#*\\s*$")
     private val DOWNLOAD_HEADING_REGEX = Regex(
         "^(?:(?:下载说明|下载须知)(?:\\s*[/·]\\s*download(?:\\s+(?:instructions?|notes?))?)?|download(?:\\s+(?:instructions?|notes?))?)\\s*[:：]?$",
+        RegexOption.IGNORE_CASE
+    )
+    private val RELEASE_JUMP_LINE_REGEX = Regex(
+        "^>\\s*\\[[^\\]]+\\]\\(#(?:download|english)(?:-[a-z0-9_-]+)?\\)" +
+            "(?:\\s*[·|]\\s*\\[[^\\]]+\\]\\(#(?:download|english)(?:-[a-z0-9_-]+)?\\))*\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+    private val STANDALONE_HTML_ANCHOR_REGEX = Regex(
+        "^<a\\s+(?:id|name)=\"[^\"]+\"\\s*>\\s*</a>\\s*$",
         RegexOption.IGNORE_CASE
     )
     private val THEMATIC_BREAK_REGEX = Regex("^(?:-{3,}|_{3,}|\\*{3,})$")

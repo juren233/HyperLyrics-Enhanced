@@ -10,13 +10,13 @@
 
 <p align="center">
   <strong>让歌词，融入每一处播放体验。</strong><br />
-  Apple Music 深度优化 · HyperOS 超级岛 · 媒体卡片 · 息屏歌词
+  Apple Music 深度优化 · HyperOS 超级岛 · 媒体卡片 · 息屏歌词 &amp; 全屏 Standby
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Android-13%2B-3DDC84?style=flat-square" alt="最低 Android 13" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-64748B?style=flat-square" alt="arm64-v8a" />
-  <a href="#compatibility"><img src="https://img.shields.io/badge/Apple%20Music-6.5.0%E2%80%937.0.3-FA243C?style=flat-square" alt="已支持 Apple Music 6.5.0–7.0.3" /></a>
+  <a href="#compatibility"><img src="https://img.shields.io/badge/Apple%20Music-6.5.0%E2%80%937.1.0-FA243C?style=flat-square" alt="已支持 Apple Music 6.5.0–7.1.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-2563EB?style=flat-square" alt="GPL-3.0 许可证" /></a>
 </p>
 
@@ -74,7 +74,7 @@ HyperLyrics Enhanced 是为**小米 HyperOS 设备**打造的**超级岛 / 息�
 | **更少的外部模块** | Lyricon 源需另装 Central 词幕服务模块与对应音乐 App 的 Lyricon Provider | **内置 Central 词幕服务模块与 Apple Music Provider**；其他音乐App的官方插件可在应用内添加、更新、启停和修复，无需逐个安装独立 APK 模块 |
 | **Apple Music 应用内增强** | 通过歌词提供器向系统界面传递歌词 | 不止获取歌词，还能**在 Apple Music 内补充歌词、翻译与发音、切换来源**，并调整字体、模糊、地区化歌曲信息及播放体验 |
 | **多来源歌词与翻译补全** | 已有网易云音乐、QQ 音乐在线取词路径，以及来源自带的翻译数据 | 扩展至**网易云、QQ、酷狗、酷我四源**，支持来源排序、按应用配置与自动择优；其中 Apple Music 默认原生内容优先，缺失部分再补全 |
-| **息屏歌词** | 未提供独立的息屏歌词功能 | 提供**锁屏 AOD 与自定义 AOD 两套息屏歌词方案**，支持主句、伴唱、翻译、下一句、对唱布局和暂停行为配置 |
+| **息屏歌词与全屏 Standby** | 未提供独立的息屏歌词功能 | 提供**锁屏 AOD（歌词卡片 / 全屏 Standby）与自定义 AOD** 方案，支持动态逐字高光、灵动圆点、动态封面、通知提醒、充电动画、无词极简小组件与防烧屏保护 |
 | **按设备与需求设计界面** | 单一的功能开关与设备适配 | 增加**平板平行窗口 UI**，以及超级岛、息屏歌词、通知歌词和 Apple Music 优化的**功能入口管理**，让不同设备只保留需要的入口 |
 
 > **需要注意**：以上对比仅用于说明本项目的功能侧重，不代表对原项目的全面评价或优劣结论。双方均在持续更新，功能差异可能随版本变化；实际可用性受设备、系统及音乐 App 版本影响，请以各项目的版本说明和实际使用情况为准。
@@ -82,10 +82,10 @@ HyperLyrics Enhanced 是为**小米 HyperOS 设备**打造的**超级岛 / 息�
 ### Apple Music，不止于歌词获取
 
 - **内置歌词接入**：同步逐字歌词、伴唱、播放状态和歌曲信息，无需另装 Apple Music Provider 模块。
-- **补充歌词、翻译与发音**：为缺少歌词的歌曲检索在线来源；在播放界面切换来源并查看匹配情况。默认优先保留 Apple 原生内容，缺失部分再通过三方在线源以及AI补全。
+- **补充歌词、翻译与发音**：为缺少歌词或无时间轴的歌曲检索在线来源；在播放界面切换来源并查看匹配情况。默认优先保留 Apple 原生内容，三方歌词也可手动选用同曲的 Apple 原生翻译与发音，缺失部分再通过三方在线源及 AI 补全。
 - **逐字歌词增强**：「原生逐行歌词转用三方逐字歌词」可选「不开启」「仅TTML源」「所有来源」；TTML 源指 **AMLL TTML DB**、**LunaBeat TTML 歌词站**，「所有来源」另含已启用的 QQ 音乐、网易云音乐、酷我、酷狗（取决于曲库收录与匹配结果）。
-- **文字与显示**：繁体转简体、隐藏国语歌拼音、歌词模糊效果、跟随系统字体；部分字体粗细适配跟随 HyperOS。
-- **歌曲信息与播放体验**：内容 UI 地区语言、歌曲信息地区化、恢复中日韩歌曲原地区名称、检索缓存、点击媒体通知直达播放页，以及动态提升 Dolby Atmos 外放音量。
+- **文字、海报与动态封面**：将繁体内容转成简体、隐藏国语歌拼音、歌词模糊效果、跟随系统字体、歌词卡片海报生成，以及为全屏 Standby 提取动态封面；部分字体粗细适配跟随 HyperOS。
+- **歌曲信息与播放体验**：内容 UI 地区语言、歌曲与歌单/电台信息地区化、恢复中日韩歌曲原地区名称、检索缓存、点击媒体通知直达播放页，以及动态提升 Dolby Atmos 外放音量。
 
 > 地区语言调整只改变内容展示，不会解锁账号所在地区不可用的歌曲或服务。Apple Music 优化不限定小米品牌，但仍需 LSPosed 环境与适配的 Apple Music 版本。
 
@@ -93,9 +93,9 @@ HyperLyrics Enhanced 是为**小米 HyperOS 设备**打造的**超级岛 / 息�
 
 | 展示位置 | 可配置能力 |
 | :--- | :--- |
-| **超级岛** | 逐字歌词、伴唱与对唱、翻译与发音；动态长度、动态上限调节、对唱固定长度、解除长度限制；封面、配色与音频律动 |
-| **媒体卡片** | 分别配置通知中心与超级岛展开卡片，提供封面背景、模糊、柔光、动态流光等外观选项 |
-| **锁屏 AOD / 自定义 AOD** | 主句、伴唱、翻译、下一句、对唱布局、暂停行为与显示位置；自定义 AOD 可选择焦点通知或嵌入式文本歌曲信息 |
+| **超级岛** | 逐字歌词、伴唱与对唱、翻译与发音、无词状态与极简间奏；横屏状态、全岛无缝歌词、始终保持超级岛显示、动态长度与单侧长度上限；「应用 logo」等封面样式、进度条颜色、跟随音乐真实律动与设置页实时预览 |
+| **媒体卡片** | 按「通知中心」与「超级岛展开」双标签分别配置，提供封面背景、模糊、柔光、动态流光等外观选项与实时预览 |
+| **锁屏 AOD / 自定义 AOD** | 均支持逐字效果、灵动圆点、歌词滚动、主句/伴唱/翻译/对唱与暂停行为；**锁屏 AOD 新增「全屏 Standby」**，提供横竖屏自适应与旋转动画、动态封面、CJK 整词逐字高光与局部 HDR 高光、锁屏点击封面进入及手势交互、时间日期、通知提醒、充电动画、无词极简小组件与防烧屏位移；自定义 AOD 可选焦点通知或嵌入式文本歌曲信息 |
 | **通知型灵动岛** | 无 Root 歌词展示路径，支持通知样式、图标、进度条、歌曲信息、点击行为和播放器白名单 |
 
 具体样式与可用选项受系统、设备和播放器数据限制；通知型灵动岛模式不会把其他设备变成原生 HyperOS 超级岛。
@@ -103,14 +103,14 @@ HyperLyrics Enhanced 是为**小米 HyperOS 设备**打造的**超级岛 / 息�
 ### 多家音乐App接入，多来源补全
 
 - **Lyricon 已内置**：无需额外安装 Central 词幕服务模块；官方 Provider 插件可在应用内添加、更新、启停和修复，也保留独立 Lyricon Provider 模块接入方式。
-- **官方插件适配广**：网易云音乐、QQ 音乐（含HD）、小米音乐、酷狗音乐（含概念版）、酷我音乐、Spotify、椒盐音乐、汽水音乐。（实际可添加插件以应用内目录为准，不同播放器提供的数据能力并不完全一致。）
-- **在线歌词与翻译**：网易云音乐、QQ 音乐、酷狗音乐、酷我音乐四家来源，支持启停、排序、按应用配置及自动选择更合适的匹配结果。
+- **官方插件适配广**：网易云音乐、QQ 音乐（含 HD、简洁版）、小米音乐、酷狗音乐（含概念版）、酷我音乐（含波点音乐）、Spotify、椒盐音乐、汽水音乐。（实际可添加插件以应用内目录为准，不同播放器提供的数据能力并不完全一致。）
+- **在线歌词、翻译与缓存**：网易云音乐、QQ 音乐、酷狗音乐、酷我音乐及 TTML 目录源，支持启停、排序、按应用配置、检索缓存管理、繁中歌词转成简中及自动选择更合适的匹配结果。
 - **可选 AI 翻译**：通过用户配置的 OpenAI 兼容接口补全译文；也可显式开启“强制 AI 翻译”覆盖已有译文。需要自行提供服务地址、模型和 API Key。
 - **其他接入方式**：仍可选用 [SuperLyric](https://github.com/HChenX/SuperLyric) 或 [LyricInfo](https://github.com/limczhh/LyricInfo)，需按各自说明安装和配置。
 
 ### 按设备、按习惯配置
 
-**功能开关**可管理超级岛、息屏歌词、通知型灵动岛和 Apple Music 优化入口；宽屏设备可开启**平行窗口 UI**。另有主题与配色、隐藏应用图标、系统设置入口、配置备份与恢复、日志查看与导出等应用设置。
+**功能开关**可管理超级岛、息屏歌词、通知型灵动岛和 Apple Music 优化入口；宽屏设备可开启**平行窗口 UI**。首页支持**全局设置搜索**（中英文关键词直达对应设置项并高亮）；应用设置内置**应用内自动更新与通道切换**（支持增量补丁）、**日志分析与崩溃归因排查**，以及主题与配色、隐藏应用图标、系统设置入口、配置备份与恢复、日志查看与导出等功能。
 
 <a id="quick-start"></a>
 ## 快速开始
@@ -147,9 +147,9 @@ HyperLyrics Enhanced 是为**小米 HyperOS 设备**打造的**超级岛 / 息�
 | HyperOS 系统界面及插件 | `com.android.systemui`、`miui.systemui.plugin` |
 | Apple Music | `com.apple.android.music` |
 | 网易云音乐 | `com.netease.cloudmusic`、`com.hihonor.cloudmusic` |
-| QQ 音乐（含HD、小米音乐） | `com.tencent.qqmusic`、`com.tencent.qqmusicpad`、`com.miui.player` |
+| QQ 音乐（含 HD、简洁版、小米音乐） | `com.tencent.qqmusic`、`com.tencent.qqmusicpad`、`com.tencent.freemusic`、`com.miui.player` |
 | 酷狗音乐（含概念版） | `com.kugou.android`、`com.kugou.android.lite` |
-| 酷我音乐 | `cn.kuwo.player` |
+| 酷我音乐（含波点音乐） | `cn.kuwo.player`、`cn.wenyu.bodian` |
 | Spotify | `com.spotify.music` |
 | 椒盐音乐 | `com.salt.music` |
 | 系统设置中的应用入口（可选） | `com.android.settings` |
@@ -178,9 +178,9 @@ HyperLyrics Enhanced 是为**小米 HyperOS 设备**打造的**超级岛 / 息�
 | 功能 | 环境与限制 |
 | :--- | :--- |
 | 超级岛与媒体卡片增强 | 面向 HyperOS 3 / 4 与 LSPosed v2.0+；依赖具体 SystemUI 及系统插件实现 |
-| Apple Music 深度适配 | Android 13+ 与 LSPosed；当前代码包含 Apple Music **6.5.0-7.0.3** 等版本的适配配置，不能据此保证任意版本可用 |
+| Apple Music 深度适配 | Android 13+ 与 LSPosed；当前代码包含 Apple Music **6.5.0–7.1.0** 等版本的适配配置，不能据此保证任意版本可用 |
 | 官方 Provider 插件 | 需要对应App、插件及作用域；可用版本和能力以插件目录及更新说明为准 |
-| 锁屏 AOD / 自定义 AOD | 米系设备及兼容的 AOD 实现；不同系统的呈现方式可能不同 |
+| 锁屏 AOD（含全屏 Standby） / 自定义 AOD | 米系设备及兼容的 AOD 实现；局部 HDR 高光需屏幕硬件支持，动态封面目前仅支持 Apple Music |
 | 通知歌词 | Android 13+；依赖权限、播放器输出及后台存活情况 |
 | 焦点通知 / Android 实时通知 | 由系统决定实际呈现；Android 实时通知需要 Android 16+ 及厂商支持 |
 | 下拉小窗白名单增强 | 面向 Android 16 / HyperOS 3.0.300+ 对应实现；系统更新后需重新确认兼容性 |
