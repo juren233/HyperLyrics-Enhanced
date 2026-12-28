@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
@@ -16,6 +17,7 @@ import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.service.LiveLyricService
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
+import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.Executors
 
 internal object ClassicAodFocusNotificationRecovery {
@@ -25,6 +27,8 @@ internal object ClassicAodFocusNotificationRecovery {
     private const val REFRESH_BROADCAST_DEBOUNCE_MS = 300L
     @Volatile
     private var recoveryRequested = false
+    @Volatile
+    private var autoStartPermissionUnavailable = false
     @Volatile
     private var lastRefreshBroadcastElapsedRealtime = 0L
     @Volatile
@@ -52,7 +56,63 @@ internal object ClassicAodFocusNotificationRecovery {
         }
         if (recoveryRequested) return
 
-        runCatching {
+        val (autoStartOutcome, autoStartError) = ensureMiuiAutoStartAllowed(app)
+        val (rebindOutcome, rebindError) = requestDirectListenerRebind()
+        val evaluation = ClassicAodFocusNotificationPolicy.evaluateRecovery(
+            autoStartOutcome = autoStartOutcome,
+            rebindOutcome = rebindOutcome,
+        )
+        recoveryRequested = evaluation.markCompleted
+
+        val myUid = Process.myUid()
+        when (rebindOutcome) {
+            ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.SUCCEEDED -> {
+                when (autoStartOutcome) {
+                    ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.SUCCEEDED -> {
+                        HookLogger.i(TAG, "已确认 MIUI 自启动权限并请求重绑焦点通知服务")
+                    }
+                    ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.PERMISSION_DENIED -> {
+                        HookLogger.w(
+                            TAG,
+                            "当前 SystemUI 进程缺少 MANAGE_APP_OPS_MODES 权限 (uid=$myUid)，已跳过自动授予 MIUI 自启动权限并完成焦点通知重绑",
+                        )
+                    }
+                    ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.FAILED -> {
+                        HookLogger.w(
+                            TAG,
+                            "自动授予 MIUI 自启动权限失败，但已完成焦点通知重绑: ${autoStartError?.javaClass?.simpleName}: ${autoStartError?.message}",
+                        )
+                    }
+                }
+            }
+            ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.PERMISSION_DENIED -> {
+                val autoStartNote =
+                    if (autoStartOutcome == ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.PERMISSION_DENIED) {
+                        "同时缺少 MANAGE_APP_OPS_MODES 权限，"
+                    } else {
+                        ""
+                    }
+                HookLogger.w(
+                    TAG,
+                    "当前 SystemUI 进程无直接重绑焦点通知服务权限 (uid=$myUid)，${autoStartNote}改由应用侧按需重绑",
+                )
+                if (evaluation.requestAppRebindFallback) {
+                    requestAppRefresh(app, "ensure_listener_recover")
+                }
+            }
+            ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.FAILED -> {
+                HookLogger.e(TAG, "恢复焦点通知服务失败", rebindError)
+            }
+        }
+    }
+
+    private fun ensureMiuiAutoStartAllowed(
+        app: Application,
+    ): Pair<ClassicAodFocusNotificationPolicy.RecoveryStepOutcome, Throwable?> {
+        if (autoStartPermissionUnavailable) {
+            return ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.PERMISSION_DENIED to null
+        }
+        return runCatching {
             val uid = app.packageManager.getApplicationInfo(MODULE_PACKAGE, 0).uid
             val appOps = app.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager
                 ?: error("AppOpsManager unavailable")
@@ -70,14 +130,29 @@ internal object ClassicAodFocusNotificationRecovery {
                 MODULE_PACKAGE,
                 AppOpsManager.MODE_ALLOWED
             )
+            ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.SUCCEEDED to null
+        }.getOrElse { error ->
+            if (ClassicAodFocusNotificationPolicy.isPermissionDenied(error)) {
+                autoStartPermissionUnavailable = true
+                ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.PERMISSION_DENIED to error
+            } else {
+                ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.FAILED to error
+            }
+        }
+    }
+
+    private fun requestDirectListenerRebind(): Pair<ClassicAodFocusNotificationPolicy.RecoveryStepOutcome, Throwable?> {
+        return runCatching {
             NotificationListenerService.requestRebind(
                 ComponentName(MODULE_PACKAGE, LiveLyricService::class.java.name)
             )
-            recoveryRequested = true
-            HookLogger.i(TAG, "已确认 MIUI 自启动权限并请求重绑焦点通知服务")
-        }.onFailure {
-            recoveryRequested = false
-            HookLogger.e(TAG, "恢复焦点通知服务失败", it)
+            ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.SUCCEEDED to null
+        }.getOrElse { error ->
+            if (ClassicAodFocusNotificationPolicy.isPermissionDenied(error)) {
+                ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.PERMISSION_DENIED to error
+            } else {
+                ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.FAILED to error
+            }
         }
     }
 
@@ -213,6 +288,52 @@ internal object ClassicAodFocusNotificationPolicy {
         artist.trim(),
         format.toString(),
     ).joinToString("\u001F")
+
+    enum class RecoveryStepOutcome {
+        SUCCEEDED,
+        PERMISSION_DENIED,
+        FAILED,
+    }
+
+    data class ListenerRecoveryEvaluation(
+        val markCompleted: Boolean,
+        val requestAppRebindFallback: Boolean,
+    )
+
+    fun isPermissionDenied(throwable: Throwable): Boolean {
+        var current: Throwable? = throwable
+        var depth = 0
+        while (current != null && depth < 16) {
+            if (current is SecurityException) return true
+            val next = if (current is InvocationTargetException) {
+                current.targetException ?: current.cause
+            } else {
+                current.cause
+            }
+            if (next === current) break
+            current = next
+            depth++
+        }
+        return false
+    }
+
+    fun evaluateRecovery(
+        autoStartOutcome: RecoveryStepOutcome,
+        rebindOutcome: RecoveryStepOutcome,
+    ): ListenerRecoveryEvaluation = when (rebindOutcome) {
+        RecoveryStepOutcome.SUCCEEDED -> ListenerRecoveryEvaluation(
+            markCompleted = true,
+            requestAppRebindFallback = false,
+        )
+        RecoveryStepOutcome.PERMISSION_DENIED -> ListenerRecoveryEvaluation(
+            markCompleted = true,
+            requestAppRebindFallback = true,
+        )
+        RecoveryStepOutcome.FAILED -> ListenerRecoveryEvaluation(
+            markCompleted = false,
+            requestAppRebindFallback = false,
+        )
+    }
 
     fun nextNotificationId(
         activeNotificationId: Int?,

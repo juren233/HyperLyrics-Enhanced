@@ -141,6 +141,7 @@ jobs:
         id: robolectric-prefetch
         continue-on-error: true
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FULL_NAME: ${{ needs.gate.outputs.full_name }}
           MIRROR_URL: https://maven-central.storage-download.googleapis.com/maven2
         run: |
@@ -168,6 +169,7 @@ jobs:
 
       - name: 单元测试 Unit Tests
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FULL_NAME: ${{ needs.gate.outputs.full_name }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
@@ -260,6 +262,7 @@ jobs:
       # 只在真正要发 stable / beta 的推送上跑；canary 与 PR 只跑 Debug 检查。
       - name: 静态检查 Lint
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           CHANNEL: ${{ needs.gate.outputs.channel }}
           FULL_NAME: ${{ needs.gate.outputs.full_name }}
@@ -311,6 +314,7 @@ jobs:
 
       - name: 构建 Debug 或 Release Build
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CHANNEL: ${{ needs.gate.outputs.channel }}
           FULL_NAME: ${{ needs.gate.outputs.full_name }}
         run: |
@@ -318,7 +322,7 @@ jobs:
 
           if [[ "$CHANNEL" == "stable" || "$CHANNEL" == "beta" ]]; then
             ./gradlew --no-daemon --max-workers=4 assembleDebug assembleRelease \
-              --build-cache -PciVersionName="$FULL_NAME"
+              --build-cache -PciVersionName="$FULL_NAME" -PhleRequireContributors
           else
             ./gradlew --no-daemon --max-workers=4 assembleDebug \
               --build-cache -PciVersionName="$FULL_NAME"

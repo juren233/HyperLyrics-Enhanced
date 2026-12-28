@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import android.view.View
 import com.juren233.hyperlyricsenhanced.BuildConfig
+import com.juren233.hyperlyricsenhanced.root.HookEntry
+import com.juren233.hyperlyricsenhanced.root.island.MediaFreeformPendingIntentFallback
 import com.juren233.hyperlyricsenhanced.root.utils.HookLogger
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -28,14 +30,29 @@ internal class IslandTouchFreeformApi private constructor(
         val notification = extras.getParcelable(profile.NOTIFICATION, StatusBarNotification::class.java)
         // Match the host's selection exactly: an existing SBN with no contentIntent
         // must not accidentally fall through to a different PendingIntent.
-        val intent = if (notification != null) notification.notification.contentIntent
+        val rawIntent = if (notification != null) notification.notification.contentIntent
             else extras.getParcelable(profile.PENDING_INTENT, PendingIntent::class.java)
+        val fallbackIntent = if (notification == null && rawIntent != null && !rawIntent.isActivity &&
+            packageName.isNotBlank() && packageName == extras.getString(profile.PACKAGE_NAME)) {
+            val hostContext = HookEntry.instance?.systemUiContext ?: content.context
+            MediaFreeformPendingIntentFallback.buildLauncherPendingIntent(
+                hostContext,
+                packageName,
+                extras.getInt(MediaFreeformPendingIntentFallback.KEY_USER_ID, 0),
+            )
+        } else {
+            null
+        }
+        val effectiveIntent = fallbackIntent ?: rawIntent
         if (!profile.canOpen(packageName, extras.getString(profile.PACKAGE_NAME),
-                intent?.isActivity == true, getKeyguardShowing.invoke(coordinator) == true)) return false
+                effectiveIntent?.isActivity == true, getKeyguardShowing.invoke(coordinator) == true)) return false
 
         // Preserve user/profile and notification data without mutating the live island Bundle.
         // false is the native drag-to-freeform value; true is a separate workbench branch.
-        val request = Bundle(extras).apply { putBoolean(profile.WORKBENCH_MODE, false) }
+        val request = Bundle(extras).apply {
+            putBoolean(profile.WORKBENCH_MODE, false)
+            if (fallbackIntent != null) putParcelable(profile.PENDING_INTENT, fallbackIntent)
+        }
         openFreeform.invoke(coordinator, request)
         if (BuildConfig.DEBUG && !firstRequestLogged) {
             firstRequestLogged = true

@@ -8,6 +8,7 @@ package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 
 import com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWordSegmenter
 import com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWordSegmenter.CjkLanguage
+import com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricsHighlightPolicy
 import com.juren233.hyperlyricsenhanced.lyric.model.LyricWord
 import java.text.BreakIterator
 import java.util.Locale
@@ -38,11 +39,11 @@ internal object AodWordMotion {
     const val SPRING_STIFFNESS = 25f
     const val SPRING_DAMPING_RATIO = 0.93f
 
-    const val GLOW_RADIUS_DP = 5f
-    const val GLOW_PEAK_ALPHA = 128f
-    const val SCALE_MAX = 1.14f
-    const val SCALE_START_MS = 1_000f
-    const val SCALE_FULL_MS = 2_000f
+    const val GLOW_RADIUS_DP = CjkLyricsHighlightPolicy.GLOW_RADIUS_DP
+    const val GLOW_PEAK_ALPHA = CjkLyricsHighlightPolicy.GLOW_PEAK_ALPHA
+    const val SCALE_MAX = CjkLyricsHighlightPolicy.SCALE_MAX
+    const val SCALE_START_MS = CjkLyricsHighlightPolicy.SCALE_START_MS
+    const val SCALE_FULL_MS = CjkLyricsHighlightPolicy.SCALE_FULL_MS
 
     const val GRADIENT_FEATHER_DP = 30f
     const val FG_SUNG_ALPHA = 240
@@ -50,48 +51,48 @@ internal object AodWordMotion {
     const val UNSUNG_ALPHA = 46
     const val RUSH_TAIL_MS = 500f
 
-    const val EMPHASIS_MIN_DURATION_MS = 1_000f
-    const val EMPHASIS_MAX_LENGTH = 7
+    const val EMPHASIS_MIN_DURATION_MS = CjkLyricsHighlightPolicy.EMPHASIS_MIN_DURATION_MS
+    const val EMPHASIS_MAX_LENGTH = CjkLyricsHighlightPolicy.EMPHASIS_MAX_LENGTH
     const val EMPHASIS_MAX_PHASE_MS = 3_000f
     const val EMPHASIS_MAX_STAGGER_MS = 400f
     const val EMPHASIS_STAGGER_FACTOR = 0.4f
 
-    /** 统一 CJK（中/日/韩）词/成语触发与聚合参数。 */
-    const val CJK_WORD_GAP_MS = 160f
+    /** 统一 CJK（中/日/韩）词/成语触发与聚合参数（与 Apple Music 共用 [CjkLyricsHighlightPolicy]）。 */
+    const val CJK_WORD_GAP_MS = CjkLyricsHighlightPolicy.CJK_WORD_GAP_MS
     const val HAN_WORD_GAP_MS = CJK_WORD_GAP_MS
-    const val CJK_SOFT_BREAK_GAP_MS = 80f
-    const val CJK_SOFT_BREAK_LONG_DUR_MS = 700f
-    const val CJK_SOFT_BREAK_SHORT_DUR_MS = 350f
-    const val CJK_SOFT_BREAK_RATIO = 2.5f
-    const val CJK_WORD_MIN_SCALE = 1.04f
+    const val CJK_SOFT_BREAK_GAP_MS = CjkLyricsHighlightPolicy.CJK_SOFT_BREAK_GAP_MS
+    const val CJK_SOFT_BREAK_LONG_DUR_MS = CjkLyricsHighlightPolicy.CJK_SOFT_BREAK_LONG_DUR_MS
+    const val CJK_SOFT_BREAK_SHORT_DUR_MS = CjkLyricsHighlightPolicy.CJK_SOFT_BREAK_SHORT_DUR_MS
+    const val CJK_SOFT_BREAK_RATIO = CjkLyricsHighlightPolicy.CJK_SOFT_BREAK_RATIO
+    const val CJK_WORD_MIN_SCALE = CjkLyricsHighlightPolicy.CJK_WORD_MIN_SCALE
     const val HAN_WORD_MIN_SCALE = CJK_WORD_MIN_SCALE
-    const val HAN_MAX_WORD_LENGTH = CjkLyricWordSegmenter.MAX_ZH_WORD_LENGTH
-    const val JA_MAX_WORD_LENGTH = CjkLyricWordSegmenter.MAX_JA_WORD_LENGTH
-    const val KO_MAX_WORD_LENGTH = CjkLyricWordSegmenter.MAX_KO_WORD_LENGTH
-    const val HAN_CHAR_HOLD_MIN_MS = 800f
-    const val HAN_2CHAR_MIN_MS = 1_100f
-    const val HAN_3_4CHAR_MIN_MS = 1_500f
-    const val ZH_3_5CHAR_MIN_MS = 1_500f
-    const val JA_3_7CHAR_MIN_MS = 1_400f
-    const val KO_3_7CHAR_MIN_MS = 1_350f
+    const val HAN_MAX_WORD_LENGTH = CjkLyricsHighlightPolicy.MAX_ZH_WORD_LENGTH
+    const val JA_MAX_WORD_LENGTH = CjkLyricsHighlightPolicy.MAX_JA_WORD_LENGTH
+    const val KO_MAX_WORD_LENGTH = CjkLyricsHighlightPolicy.MAX_KO_WORD_LENGTH
+    const val HAN_CHAR_HOLD_MIN_MS = CjkLyricsHighlightPolicy.HAN_CHAR_HOLD_MIN_MS
+    const val HAN_2CHAR_MIN_MS = CjkLyricsHighlightPolicy.HAN_2CHAR_MIN_MS
+    const val HAN_3_4CHAR_MIN_MS = CjkLyricsHighlightPolicy.ZH_3_5CHAR_MIN_MS
+    const val ZH_3_5CHAR_MIN_MS = CjkLyricsHighlightPolicy.ZH_3_5CHAR_MIN_MS
+    const val JA_3_7CHAR_MIN_MS = CjkLyricsHighlightPolicy.JA_3_7CHAR_MIN_MS
+    const val KO_3_7CHAR_MIN_MS = CjkLyricsHighlightPolicy.KO_3_7CHAR_MIN_MS
 
-    const val HIGHLIGHT_RISE_MS = 280f
-    const val HIGHLIGHT_TRAIL_FADE_MS = 600f
+    const val HIGHLIGHT_RISE_MS = CjkLyricsHighlightPolicy.HIGHLIGHT_RISE_MS
+    const val HIGHLIGHT_TRAIL_FADE_MS = CjkLyricsHighlightPolicy.HIGHLIGHT_TRAIL_FADE_MS
     /** 退光从左向右（RTL 镜像）扫过整词的起止延迟占比：前 40% 错峰铺开、每个位置自身 60%（360ms）C² 柔和渐变熄灭。 */
-    const val HIGHLIGHT_TRAIL_DELAY_FRAC = 0.40f
+    const val HIGHLIGHT_TRAIL_DELAY_FRAC = CjkLyricsHighlightPolicy.HIGHLIGHT_TRAIL_DELAY_FRAC
     /** 预留一帧安全余量，确保切句前（激活态、零模糊、满 HDR）最后可见帧已完成左→右退光归零。 */
-    const val TRAIL_LEAVE_MARGIN_MS = 16f
+    const val TRAIL_LEAVE_MARGIN_MS = CjkLyricsHighlightPolicy.TRAIL_LEAVE_MARGIN_MS
     /** 紧接切句时退光起点相对 [AodWordFill.SETTLE_MS] 补满起点的后移量（ms），避免像 250320 一样提前截断右半边。 */
-    const val TRAIL_ACTIVE_LEAD_OFFSET_MS = 20f
+    const val TRAIL_ACTIVE_LEAD_OFFSET_MS = CjkLyricsHighlightPolicy.TRAIL_ACTIVE_LEAD_OFFSET_MS
     /** 未知 `leaveMs` 兜底切句回落窗口末尾预留的安全尾段时长（ms），防止 1–2 帧时差硬切归零。 */
     const val TRAIL_SETTLE_TAIL_MS = 40f
     const val HAN_GLOW_RISE_MS = HIGHLIGHT_RISE_MS
     const val HAN_GLOW_FALL_MS = HIGHLIGHT_TRAIL_FADE_MS
 
-    const val EASE_X1 = 0.25f
-    const val EASE_Y1 = 0.1f
-    const val EASE_X2 = 0.25f
-    const val EASE_Y2 = 1f
+    const val EASE_X1 = CjkLyricsHighlightPolicy.EASE_X1
+    const val EASE_Y1 = CjkLyricsHighlightPolicy.EASE_Y1
+    const val EASE_X2 = CjkLyricsHighlightPolicy.EASE_X2
+    const val EASE_Y2 = CjkLyricsHighlightPolicy.EASE_Y2
 
     /** 弹簧 25 / 0.93 约 1s 收敛到 99%。 */
     const val MOTION_TAIL_MS = 1_000f
@@ -324,26 +325,18 @@ internal object AodWordMotion {
         charCount: Int,
         wordDurationMs: Float,
         maxCharDurationMs: Float,
-    ): Boolean {
-        val maxLen = when (language) {
-            CjkLanguage.CHINESE -> HAN_MAX_WORD_LENGTH
-            CjkLanguage.JAPANESE -> JA_MAX_WORD_LENGTH
-            CjkLanguage.KOREAN -> KO_MAX_WORD_LENGTH
-        }
-        if (isBackground || isL0 || charCount !in 1..maxLen) return false
-        val multiMinMs = when (language) {
-            CjkLanguage.CHINESE -> ZH_3_5CHAR_MIN_MS
-            CjkLanguage.JAPANESE -> JA_3_7CHAR_MIN_MS
-            CjkLanguage.KOREAN -> KO_3_7CHAR_MIN_MS
-        }
-        return when (charCount) {
-            1 -> wordDurationMs >= EMPHASIS_MIN_DURATION_MS
-            2 -> (maxCharDurationMs >= HAN_CHAR_HOLD_MIN_MS && wordDurationMs >= EMPHASIS_MIN_DURATION_MS) ||
-                wordDurationMs >= HAN_2CHAR_MIN_MS
-            else -> (maxCharDurationMs >= HAN_CHAR_HOLD_MIN_MS && wordDurationMs >= EMPHASIS_MIN_DURATION_MS) ||
-                wordDurationMs >= multiMinMs
-        }
-    }
+    ): Boolean = CjkLyricsHighlightPolicy.isCjkWordEmphasized(
+        isBackground = isBackground,
+        isL0 = isL0,
+        language = when (language) {
+            CjkLanguage.CHINESE -> CjkLyricsHighlightPolicy.LANGUAGE_CHINESE
+            CjkLanguage.JAPANESE -> CjkLyricsHighlightPolicy.LANGUAGE_JAPANESE
+            CjkLanguage.KOREAN -> CjkLyricsHighlightPolicy.LANGUAGE_KOREAN
+        },
+        charCount = charCount,
+        wordDurationMs = wordDurationMs,
+        maxCharDurationMs = maxCharDurationMs,
+    )
 
     /** 中文前景纯汉字词/成语（k ∈ 1..5）兼容入口，委托 [isCjkWordEmphasized]。 */
     fun isHanWordSchemeAEmphasized(
@@ -362,18 +355,10 @@ internal object AodWordMotion {
     )
 
     /** 1 秒内 1.0，1–2 秒线性升至 1.14，超过 2 秒封顶 1.14。 */
-    fun peakScale(durationMs: Float): Float {
-        if (durationMs < EMPHASIS_MIN_DURATION_MS) return 1f
-        val fraction = ((durationMs - SCALE_START_MS) / (SCALE_FULL_MS - SCALE_START_MS))
-            .coerceIn(0f, 1f)
-        return 1f + (SCALE_MAX - 1f) * fraction
-    }
+    fun peakScale(durationMs: Float): Float = CjkLyricsHighlightPolicy.peakScale(durationMs)
 
     /** 统一 CJK 词/成语缩放峰值：单调平滑，区间 `[1.04, 1.14]`。 */
-    fun cjkWordPeakScale(wordDurationMs: Float): Float {
-        if (wordDurationMs < EMPHASIS_MIN_DURATION_MS) return 1f
-        return maxOf(CJK_WORD_MIN_SCALE, peakScale(wordDurationMs)).coerceAtMost(SCALE_MAX)
-    }
+    fun cjkWordPeakScale(wordDurationMs: Float): Float = CjkLyricsHighlightPolicy.cjkWordPeakScale(wordDurationMs)
 
     /** 中文方案 A 词/成语缩放峰值兼容入口，委托 [cjkWordPeakScale]。 */
     fun hanWordPeakScale(wordDurationMs: Float): Float = cjkWordPeakScale(wordDurationMs)
@@ -454,32 +439,12 @@ internal object AodWordMotion {
         beginMs: Float,
         endMs: Float,
         leaveMs: Float?,
-    ): Pair<Float, Float> {
-        val defaultEnd = endMs + HIGHLIGHT_TRAIL_FADE_MS
-        if (leaveMs == null || !leaveMs.isFinite()) {
-            return endMs to defaultEnd
-        }
-        val targetEnd = leaveMs - TRAIL_LEAVE_MARGIN_MS
-        if (targetEnd <= beginMs) {
-            return beginMs to beginMs
-        }
-        if (targetEnd >= defaultEnd) {
-            return endMs to defaultEnd
-        }
-        val fillSettleStart = minOf(endMs, leaveMs - AodWordFill.SETTLE_MS.toFloat())
-        val avail = (targetEnd - beginMs).coerceAtLeast(0f)
-        val nominalRise = minOf(HIGHLIGHT_RISE_MS, (endMs - beginMs).coerceAtLeast(1f) * 0.25f).coerceAtLeast(1f)
-        val minRise = minOf(nominalRise, avail * 0.30f)
-        val fadeStart = minOf(
-            endMs,
-            maxOf(
-                fillSettleStart + TRAIL_ACTIVE_LEAD_OFFSET_MS,
-                targetEnd - HIGHLIGHT_TRAIL_FADE_MS,
-                beginMs + minRise,
-            ),
-        ).coerceAtMost(targetEnd)
-        return fadeStart to targetEnd
-    }
+    ): Pair<Float, Float> = CjkLyricsHighlightPolicy.resolveGlowRunFadeWindow(
+        beginMs = beginMs,
+        endMs = endMs,
+        leaveMs = leaveMs,
+        fillSettleMs = AodWordFill.SETTLE_MS.toFloat(),
+    )
 
     /**
      * 共用词级空间退光包络 `[0, 1]`（SDR 额外柔光与 HDR Gainmap 唯一来源，缩放轨迹仍独立走 [emphasisAt]）：
@@ -497,28 +462,15 @@ internal object AodWordMotion {
         isRtl: Boolean = false,
         fadeStartMs: Float = endMs,
         fadeEndMs: Float = endMs + HIGHLIGHT_TRAIL_FADE_MS,
-    ): Float {
-        val dur = endMs - beginMs
-        if (dur <= 0f || fadeEndMs <= beginMs || positionMs <= beginMs) return 0f
-        val p = positionMs.toFloat()
-        if (p >= fadeEndMs) return 0f
-        val safeFadeStart = fadeStartMs.coerceIn(beginMs, fadeEndMs)
-        val riseCap = (safeFadeStart - beginMs).coerceAtLeast(0f)
-        val riseDur = minOf(HIGHLIGHT_RISE_MS, dur * 0.25f, riseCap)
-        if (riseDur > 0.5f && p < beginMs + riseDur) {
-            return ease(((p - beginMs) / riseDur).coerceIn(0f, 1f))
-        }
-        if (p <= safeFadeStart) return 1f
-        val trailDur = (fadeEndMs - safeFadeStart).coerceAtLeast(1f)
-        val elapsed = p - safeFadeStart
-        if (elapsed >= trailDur) return 0f
-        val dirNorm = (if (isRtl) 1f - normX else normX).coerceIn(0f, 1f)
-        val delaySpan = trailDur * HIGHLIGHT_TRAIL_DELAY_FRAC
-        val fadeDur = (trailDur - delaySpan).coerceAtLeast(1f)
-        val delay = dirNorm * delaySpan
-        val local = ((elapsed - delay) / fadeDur).coerceIn(0f, 1f)
-        return (1f - smootherStep(local)).coerceIn(0f, 1f)
-    }
+    ): Float = CjkLyricsHighlightPolicy.highlightSpatialFactor(
+        beginMs = beginMs,
+        endMs = endMs,
+        normX = normX,
+        positionMs = positionMs,
+        isRtl = isRtl,
+        fadeStartMs = fadeStartMs,
+        fadeEndMs = fadeEndMs,
+    )
 
     /**
      * 汉字长音柔光强度 `[0, 1]`（不缩放，仅柔光）：委托给共用 [highlightSpatialFactor]（默认中心采样 `0.5f`）。

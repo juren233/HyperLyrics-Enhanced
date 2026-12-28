@@ -1,11 +1,14 @@
 package com.juren233.hyperlyricsenhanced.root
 
+import android.os.Process
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.service.ClassicAodFocusRefreshProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.InvocationTargetException
 
 class ClassicAodFocusNotificationPolicyTest {
 
@@ -166,6 +169,92 @@ class ClassicAodFocusNotificationPolicyTest {
         assertEquals(
             null,
             ClassicAodFocusNotificationPolicy.preferLyricPlayer(emptyList<String>(), { it }, "x"),
+        )
+    }
+
+    @Test
+    fun `detects security exception directly and inside invocation target exception`() {
+        val direct = SecurityException("uid 10230 does not have android.permission.MANAGE_APP_OPS_MODES.")
+        val wrapped = InvocationTargetException(direct)
+        val deeplyWrapped = RuntimeException("wrapper", wrapped)
+
+        assertTrue(ClassicAodFocusNotificationPolicy.isPermissionDenied(direct))
+        assertTrue(ClassicAodFocusNotificationPolicy.isPermissionDenied(wrapped))
+        assertTrue(ClassicAodFocusNotificationPolicy.isPermissionDenied(deeplyWrapped))
+        assertFalse(ClassicAodFocusNotificationPolicy.isPermissionDenied(IllegalStateException("AppOpsManager unavailable")))
+        assertFalse(ClassicAodFocusNotificationPolicy.isPermissionDenied(InvocationTargetException(IllegalArgumentException("bad op"))))
+    }
+
+    @Test
+    fun `autostart permission denial does not block completed direct rebind`() {
+        val eval = ClassicAodFocusNotificationPolicy.evaluateRecovery(
+            autoStartOutcome = ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.PERMISSION_DENIED,
+            rebindOutcome = ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.SUCCEEDED,
+        )
+
+        assertTrue(eval.markCompleted)
+        assertFalse(eval.requestAppRebindFallback)
+    }
+
+    @Test
+    fun `direct rebind permission denial marks recovery done and delegates to app refresh fallback`() {
+        val eval = ClassicAodFocusNotificationPolicy.evaluateRecovery(
+            autoStartOutcome = ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.PERMISSION_DENIED,
+            rebindOutcome = ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.PERMISSION_DENIED,
+        )
+
+        assertTrue(eval.markCompleted)
+        assertTrue(eval.requestAppRebindFallback)
+    }
+
+    @Test
+    fun `non-permission rebind failure stays retryable without app fallback`() {
+        val eval = ClassicAodFocusNotificationPolicy.evaluateRecovery(
+            autoStartOutcome = ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.SUCCEEDED,
+            rebindOutcome = ClassicAodFocusNotificationPolicy.RecoveryStepOutcome.FAILED,
+        )
+
+        assertFalse(eval.markCompleted)
+        assertFalse(eval.requestAppRebindFallback)
+    }
+
+    @Test
+    fun `refresh provider authorizes system uid, multi-user system uid, and separated systemui uid`() {
+        assertTrue(
+            ClassicAodFocusRefreshProvider.isAuthorizedSystemUiCaller(
+                callingUid = Process.SYSTEM_UID,
+                callerPackages = emptyArray(),
+            )
+        )
+        assertTrue(
+            ClassicAodFocusRefreshProvider.isAuthorizedSystemUiCaller(
+                callingUid = 99901000,
+                callerPackages = emptyArray(),
+            )
+        )
+        assertTrue(
+            ClassicAodFocusRefreshProvider.isAuthorizedSystemUiCaller(
+                callingUid = 10230,
+                callerPackages = arrayOf("com.android.systemui"),
+            )
+        )
+        assertFalse(
+            ClassicAodFocusRefreshProvider.isAuthorizedSystemUiCaller(
+                callingUid = 10230,
+                callerPackages = arrayOf("com.example.untrusted"),
+            )
+        )
+        assertFalse(
+            ClassicAodFocusRefreshProvider.isAuthorizedSystemUiCaller(
+                callingUid = 10230,
+                callerPackages = emptyArray(),
+            )
+        )
+        assertFalse(
+            ClassicAodFocusRefreshProvider.isAuthorizedSystemUiCaller(
+                callingUid = -1,
+                callerPackages = emptyArray(),
+            )
         )
     }
 }

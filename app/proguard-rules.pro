@@ -131,6 +131,11 @@
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.AppleSystemFontWeightPolicy$* { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.ApplePronunciationVisibilityPolicy { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.AppleLyricsBlurPolicy { *; }
+-keep class com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricsHighlightPolicy { *; }
+-keep class com.juren233.hyperlyricsenhanced.common.lyric.CjkLyricWordSegmenter {
+    public static void warmUpFromHostBridge(android.content.Context, java.lang.String);
+    public static int[] segmentRangesBridge(java.lang.String, int, boolean[]);
+}
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceInfo { *; }
 -keep class com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceStatus { *; }

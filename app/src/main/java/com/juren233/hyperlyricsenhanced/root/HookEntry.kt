@@ -211,6 +211,8 @@ class HookEntry : XposedModule() {
     private var onlineLyricCacheReceiver: BroadcastReceiver? = null
     private var nowPlayingSnapshotPublisher: NowPlayingSnapshotPublisher? = null
     private var runtimeApp: Application? = null
+    internal val systemUiContext: Context?
+        get() = runtimeApp
     @Volatile private var runtimeReady = false
     @Volatile private var runtimeEpoch = 0L
     private var startupStage = "waiting"

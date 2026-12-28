@@ -151,6 +151,11 @@ object SettingsSearchCatalog {
                 setting(R.string.title_apple_music_lyrics_blur_custom_values)
                 setting(R.string.title_apple_music_lyrics_blur_animation, R.string.summary_apple_music_lyrics_blur_animation)
             }
+            setting(
+                R.string.title_apple_music_complete_cjk_lyrics_highlight,
+                R.string.summary_apple_music_complete_cjk_lyrics_highlight,
+            )
+            setting(R.string.title_apple_music_lyrics_highlight_hdr, R.string.summary_aod_standby_word_highlight_hdr)
             setting(R.string.title_apple_music_follow_system_font, R.string.summary_apple_music_follow_system_font) {
                 setting(R.string.title_apple_music_follow_system_font_weight, R.string.summary_apple_music_follow_system_font_weight)
             }

@@ -370,6 +370,22 @@ fun AppleMusicOptimizationPage(
             )
         )
     }
+    var completeCjkLyricsHighlight by remember {
+        mutableStateOf(
+            prefs.getBoolean(
+                RootConstants.KEY_HOOK_APPLE_MUSIC_COMPLETE_CJK_LYRICS_HIGHLIGHT,
+                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_COMPLETE_CJK_LYRICS_HIGHLIGHT,
+            )
+        )
+    }
+    var lyricsHighlightHdr by remember {
+        mutableStateOf(
+            prefs.getBoolean(
+                RootConstants.KEY_HOOK_APPLE_MUSIC_LYRICS_HIGHLIGHT_HDR,
+                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_LYRICS_HIGHLIGHT_HDR,
+            )
+        )
+    }
     val initialNativeLyricsBlurRadiusRange = remember(prefs) {
         val configuredMin = FloatPreferences.read(prefs, 
             RootConstants.KEY_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_MIN_RADIUS_DP,
@@ -809,6 +825,40 @@ fun AppleMusicOptimizationPage(
                                         },
                                     )
                                 }
+                                SwitchPreference(
+                                    enabled = featuresEnabled,
+                                    title = stringResource(
+                                        R.string.title_apple_music_complete_cjk_lyrics_highlight
+                                    ),
+                                    summary = stringResource(
+                                        R.string.summary_apple_music_complete_cjk_lyrics_highlight
+                                    ),
+                                    checked = completeCjkLyricsHighlight,
+                                    onCheckedChange = { enabled ->
+                                        completeCjkLyricsHighlight = enabled
+                                        saveConfig(
+                                            RootConstants.KEY_HOOK_APPLE_MUSIC_COMPLETE_CJK_LYRICS_HIGHLIGHT,
+                                            enabled,
+                                        )
+                                    },
+                                )
+                                SwitchPreference(
+                                    enabled = featuresEnabled,
+                                    title = stringResource(
+                                        R.string.title_apple_music_lyrics_highlight_hdr
+                                    ),
+                                    summary = stringResource(
+                                        R.string.summary_aod_standby_word_highlight_hdr
+                                    ),
+                                    checked = lyricsHighlightHdr,
+                                    onCheckedChange = { enabled ->
+                                        lyricsHighlightHdr = enabled
+                                        saveConfig(
+                                            RootConstants.KEY_HOOK_APPLE_MUSIC_LYRICS_HIGHLIGHT_HDR,
+                                            enabled,
+                                        )
+                                    },
+                                )
                                 SwitchPreference(
                                     enabled = featuresEnabled,
                                     title = stringResource(

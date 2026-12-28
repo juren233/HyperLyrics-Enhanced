@@ -131,6 +131,9 @@
     <string name="label_apple_music_lyrics_blur_max_value">Maximum (%1$s), default %2$s (range %3$s-%4$s)</string>
     <string name="title_apple_music_lyrics_blur_animation">Lyrics Blur Animation</string>
     <string name="summary_apple_music_lyrics_blur_animation">Smooth blur transitions; may reduce performance</string>
+    <string name="title_apple_music_complete_cjk_lyrics_highlight">Complete CJK Lyrics Highlight</string>
+    <string name="summary_apple_music_complete_cjk_lyrics_highlight">Also enhances display effects</string>
+    <string name="title_apple_music_lyrics_highlight_hdr">Enable HDR for Lyrics Highlight</string>
     <string name="title_apple_music_follow_system_font">Follow System Font</string>
     <string name="summary_apple_music_follow_system_font">Also follow the system font weight</string>
     <string name="title_apple_music_follow_system_font_weight">Follow System Font Weight</string>

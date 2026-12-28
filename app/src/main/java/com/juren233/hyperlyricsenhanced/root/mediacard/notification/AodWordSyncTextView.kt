@@ -9,9 +9,11 @@ package com.juren233.hyperlyricsenhanced.root.mediacard.notification
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ComposeShader
 import android.graphics.Gainmap
 import android.graphics.LinearGradient
 import android.graphics.Paint
@@ -159,6 +161,16 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val glowBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val hdrBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val hdrShaderPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        color = Color.WHITE
+    }
+    private val hdrMaskColors = IntArray(HDR_GRADIENT_STOPS)
+    private val hdrMaskPositions = FloatArray(HDR_GRADIENT_STOPS) { idx ->
+        idx.toFloat() / (HDR_GRADIENT_STOPS - 1)
+    }
+    private val gainmapBlitPaint = Paint().apply {
+        colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+    }
     /** 仅用于测试核对每帧 HDR 直绘调用次数预算。 */
     internal var lastHdrDrawCallsForTest: Int = 0
         private set
@@ -253,7 +265,10 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         val hdrGlyphBitmap: Bitmap? = null,
         val hdrRatio: Float = 1f,
         val hdrAttemptedRatio: Float = 1f,
-    )
+    ) {
+        /** 绑定含 Gainmap 的字形位图着色器（内部由 HWUI 自动构建 DeferredGainmapShader，按字形缓存一次）。 */
+        val hdrGlyphShader: BitmapShader? = createHdrGlyphShader(hdrGlyphBitmap)
+    }
 
     private class CachedLiftGlyph(
         val glyphBitmap: Bitmap,
@@ -979,15 +994,11 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             val h = glyphBitmap.height
             baseCopy = glyphBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return null
             gainmapBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val srcPixels = IntArray(w * h)
-            val gainPixels = IntArray(w * h)
-            baseCopy.getPixels(srcPixels, 0, w, 0, 0, w, h)
-            for (index in srcPixels.indices) {
-                // 仅对字形主体不透明像素施加 HDR 增益；透明区保持 0（1.0x SDR）。
-                val alpha = (srcPixels[index] ushr 24) and 0xFF
-                gainPixels[index] = (0xFF shl 24) or (alpha shl 16) or (alpha shl 8) or alpha
-            }
-            gainmapBitmap.setPixels(gainPixels, 0, w, 0, 0, w, h)
+            // 仅对字形主体不透明像素施加 HDR 增益；透明区保持 0（1.0x SDR）。
+            // 经 SRC_IN 纯白滤色后 SRC_OVER 到纯黑底，与逐像素拷贝 alpha 到 RGB 位级等价且零 IntArray 分配。
+            val gainCanvas = Canvas(gainmapBitmap)
+            gainCanvas.drawColor(Color.BLACK)
+            gainCanvas.drawBitmap(baseCopy, 0f, 0f, gainmapBlitPaint)
             val gainmap = Gainmap(gainmapBitmap).apply {
                 setRatioMin(1f, 1f, 1f)
                 setRatioMax(hdrRatio, hdrRatio, hdrRatio)
@@ -1640,12 +1651,15 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
     /**
      * 在硬件窗口 `Canvas` 上直接按整词空间连续羽化进度与共用退光包络绘制 `Gainmap` 位图：
      * - 全未唱或退光结束：0 次绘制；
-     * - 平坦区（全亮或整字几乎同亮度）：1 次无裁切绘制；
-     * - 羽化或退光跨越字形内部：合并同 alpha 相邻像素列，使用共享整数边界不重叠 `clipRect`（无接缝/无重影/无 saveLayer）。
+     * - 平坦区（全亮或整字几乎同亮度）：1 次 `drawBitmap` 零着色器分配快路径；
+     * - 羽化或退光跨越字形内部：通过 `ComposeShader(BitmapShader(hdrBmp), LinearGradient, DST_IN)`
+     *   在 GPU 单次 `drawRect` 内按逐物理像素连续调制 `DeferredGainmapShader` 扩展范围 HDR 输出
+     *   （无 `saveLayer`、无离散竖条阶梯）；仅在着色器不可用时兜底退回不重叠切片。
      */
     private fun drawHdrBitmapWithSpatialSweep(
         canvas: Canvas,
         hdrBmp: Bitmap,
+        hdrShader: BitmapShader?,
         fill: AodWordFill,
         positionMs: Double,
         charStart: Int,
@@ -1709,9 +1723,61 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             return
         }
 
-        val sliceCount = kotlin.math.ceil((advanceW / HDR_FEATHER_SLICE_WIDTH_PX).toDouble())
-            .toInt()
-            .coerceIn(2, MAX_HDR_FEATHER_SLICES)
+        val bw = hdrBmp.width.toFloat()
+        val bh = hdrBmp.height.toFloat()
+        if (
+            hdrShader != null &&
+            bw > 0f &&
+            bh > 0f &&
+            glyphDstRect.width() > 0.5f &&
+            glyphDstRect.height() > 0.5f
+        ) {
+            var maxStopAlpha = 0
+            for (i in 0 until HDR_GRADIENT_STOPS) {
+                val x = clusterDstLeft + advanceW * hdrMaskPositions[i]
+                val a = alphaAtX(x)
+                if (a > maxStopAlpha) maxStopAlpha = a
+                hdrMaskColors[i] = (a shl 24) or 0x00FFFFFF
+            }
+            if (maxStopAlpha <= 1) return
+            val sx = glyphDstRect.width() / bw
+            val sy = glyphDstRect.height() / bh
+            val localGradLeft = (clusterDstLeft - glyphDstRect.left) / sx
+            val localGradRight = (clusterDstRight - glyphDstRect.left) / sx
+            if (localGradRight > localGradLeft + 0.001f) {
+                val maskGradient = LinearGradient(
+                    localGradLeft,
+                    0f,
+                    localGradRight,
+                    0f,
+                    hdrMaskColors,
+                    hdrMaskPositions,
+                    Shader.TileMode.CLAMP,
+                )
+                hdrShaderPaint.shader = ComposeShader(hdrShader, maskGradient, PorterDuff.Mode.DST_IN)
+                canvas.save()
+                if (!isFirstInRun || !isLastInRun) {
+                    canvas.clipRect(clipMinX, glyphDstRect.top, clipMaxX, glyphDstRect.bottom)
+                }
+                canvas.translate(glyphDstRect.left, glyphDstRect.top)
+                canvas.scale(sx, sy)
+                canvas.drawRect(0f, 0f, bw, bh, hdrShaderPaint)
+                hdrShaderPaint.shader = null
+                canvas.restore()
+                lastHdrDrawCallsForTest++
+                return
+            }
+        }
+
+        val sliceCount = resolveHdrFeatherSliceCount(
+            advanceW = advanceW,
+            density = density,
+            a0 = a0,
+            a25 = a25,
+            aMid = aMid,
+            a75 = a75,
+            a1 = a1,
+        )
         val step = advanceW / sliceCount
         val top = glyphDstRect.top
         val bottom = glyphDstRect.bottom
@@ -1743,7 +1809,9 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
             if (sRight <= sLeft + 0.01f) continue
             val xMid = clusterDstLeft + (s + 0.5f) * step
             val a = alphaAtX(xMid)
-            if (a == runAlpha) {
+            val sameRun = a == runAlpha ||
+                (a in 2..254 && runAlpha in 2..254 && kotlin.math.abs(a - runAlpha) <= 1)
+            if (sameRun) {
                 runRight = sRight
             } else {
                 flushRun()
@@ -1817,6 +1885,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                     drawHdrBitmapWithSpatialSweep(
                         canvas = canvas,
                         hdrBmp = hdrBmp,
+                        hdrShader = cached.hdrGlyphShader,
                         fill = fill,
                         positionMs = positionMs,
                         charStart = cluster.charStart,
@@ -1898,6 +1967,7 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
                 drawHdrBitmapWithSpatialSweep(
                     canvas = canvas,
                     hdrBmp = hdrBmp,
+                    hdrShader = cached.hdrGlyphShader,
                     fill = fill,
                     positionMs = positionMs,
                     charStart = cluster.charStart,
@@ -2422,9 +2492,57 @@ internal class AodWordSyncTextView(context: Context) : TextView(context) {
         private const val MAX_CACHED_LIFT_GLYPHS = 64
         private const val MAX_GLYPH_DIM_PX = 512
 
-        /** 局部 HDR 羽化带不重叠切片参数：合并同 alpha 相邻列，单字最多 16 次裁切绘制。 */
+        /** 局部 HDR 连续 GPU 渐变遮罩采样停靠点数（17 点覆盖线性扫光拐点与五次退光曲线，误差 < 0.7/255）。 */
+        internal const val HDR_GRADIENT_STOPS = 17
+
+        /** 为含 Gainmap 的字形位图构造双线性过滤 BitmapShader（API 34+ 自动走 DeferredGainmapShader）。 */
+        private fun createHdrGlyphShader(hdrBmp: Bitmap?): BitmapShader? {
+            if (hdrBmp == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+            return try {
+                BitmapShader(hdrBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                    filterMode = BitmapShader.FILTER_MODE_LINEAR
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        /** 局部 HDR 兜底切片参数（仅当 BitmapShader 不可用时启用）。 */
         private const val HDR_FEATHER_SLICE_WIDTH_PX = 2f
-        private const val MAX_HDR_FEATHER_SLICES = 16
+        private const val HDR_FEATHER_SLICE_WIDTH_DP = 1.5f
+        private const val MAX_HDR_FEATHER_SLICES = 36
+        private const val HDR_SLICE_MIN_ALPHA_STEP = 2
+
+        /**
+         * 结合物理像素密度与单簇内 5 点亮度变化幅度确定 HDR 切片数：
+         * - 避免 32–44sp 宽字在高 DPI 下被固定 16 片压成 8–10px 阶梯带；
+         * - 同时在平缓退光/小变化区间按步长 ≤2（<0.8%）收敛切片数，避免无谓增加绘制调用。
+         */
+        internal fun resolveHdrFeatherSliceCount(
+            advanceW: Float,
+            density: Float,
+            a0: Int,
+            a25: Int,
+            aMid: Int,
+            a75: Int,
+            a1: Int,
+        ): Int {
+            val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+            val targetSliceWidthPx = maxOf(
+                HDR_FEATHER_SLICE_WIDTH_PX,
+                safeDensity * HDR_FEATHER_SLICE_WIDTH_DP,
+            )
+            val spatialSlices = kotlin.math.ceil((advanceW / targetSliceWidthPx).toDouble()).toInt()
+            val d0 = kotlin.math.abs(a25 - a0)
+            val d1 = kotlin.math.abs(aMid - a25)
+            val d2 = kotlin.math.abs(a75 - aMid)
+            val d3 = kotlin.math.abs(a1 - a75)
+            val totalVariation = d0 + d1 + d2 + d3
+            val maxQuarterDelta = maxOf(d0, d1, d2, d3)
+            val effectiveVariation = maxOf(totalVariation, maxQuarterDelta * 4)
+            val alphaSlices = kotlin.math.ceil(effectiveVariation / HDR_SLICE_MIN_ALPHA_STEP.toDouble()).toInt()
+            return minOf(spatialSlices, alphaSlices).coerceIn(2, MAX_HDR_FEATHER_SLICES)
+        }
         /** SDR 额外柔光空间退光遮罩采样停靠点数（连续五次曲线，零竖条接缝）。 */
         private const val GLOW_TRAIL_MASK_STOPS = 9
 

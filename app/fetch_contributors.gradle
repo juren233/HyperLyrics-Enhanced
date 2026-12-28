@@ -2,6 +2,7 @@ import groovy.json.JsonSlurper
 
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
+import java.util.concurrent.TimeUnit
 import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.imageio.ImageWriteParam
@@ -22,6 +23,11 @@ tasks.register("generateContributors") {
         def jsonParser = new JsonSlurper()
         def githubToken = System.getenv("GITHUB_TOKEN") ?: System.getenv("GH_TOKEN")
         def githubApiUrl = (System.getenv("GITHUB_API_URL") ?: "https://api.github.com").replaceAll('/+$', '')
+        def coreRepo = (project.findProperty("hleContributorsRepo") as String) ?: "juren233/HyperLyrics-Enhanced"
+        def requireContributors = project.hasProperty("hleRequireContributors") ||
+            System.getenv("HLE_REQUIRE_CONTRIBUTORS")?.equalsIgnoreCase("true")
+        def outputFile = new File(projectDir, "src/main/java/com/juren233/hyperlyricsenhanced/ui/utils/ContributorsProvider.kt")
+
         def fetchJson = { String url ->
             def connection = new URL(url).openConnection()
             connection.setConnectTimeout(15_000)
@@ -37,35 +43,254 @@ tasks.register("generateContributors") {
             }
         }
 
-        def maintainerSource
+        def fetchPagedList = { String baseUrl ->
+            def all = []
+            for (int page = 1; page <= 10; page++) {
+                def separator = baseUrl.contains("?") ? "&" : "?"
+                def items = fetchJson("${baseUrl}${separator}per_page=100&page=${page}") as List<Map<String, Object>>
+                if (!items) break
+                all.addAll(items)
+                if (items.size() < 100) break
+            }
+            return all
+        }
+
+        def isBotUser = { String login, Object typeObj ->
+            if (!login) return true
+            def type = typeObj as String
+            return login.endsWith("[bot]") || type?.equalsIgnoreCase("Bot")
+        }
+
+        def extractNoreplyLogin = { String email ->
+            if (!email) return null
+            def matcher = (email.trim() =~ /(?i)^(?:\d+\+)?([^@\s]+)@users\.noreply\.github\.com$/)
+            return matcher.matches() ? matcher.group(1) : null
+        }
+
+        def collectGitAuthorSummaries = {
+            def byEmail = new LinkedHashMap<String, Map<String, Object>>()
+            def coAuthorNoreplyLogins = new LinkedHashSet<String>()
+            try {
+                def process = new ProcessBuilder(
+                    "git", "-C", rootProject.projectDir.absolutePath,
+                    "log", "--format=%H%x1f%aE%x1f%aN%x1f%b%x1e", "HEAD"
+                ).redirectErrorStream(false).start()
+                def stdout = new StringBuilder()
+                def readerThread = Thread.start {
+                    process.inputStream.withReader("UTF-8") { r ->
+                        stdout.append(r.text)
+                    }
+                }
+                def finished = process.waitFor(15, TimeUnit.SECONDS)
+                if (!finished) {
+                    process.destroyForcibly()
+                    return [byEmail: byEmail, coAuthorNoreplyLogins: coAuthorNoreplyLogins]
+                }
+                readerThread.join(5_000)
+                if (process.exitValue() != 0) {
+                    return [byEmail: byEmail, coAuthorNoreplyLogins: coAuthorNoreplyLogins]
+                }
+                stdout.toString().split('\u001e').each { rawRecord ->
+                    def record = rawRecord.trim()
+                    if (!record) return
+                    def parts = record.split('\u001f', -1)
+                    if (parts.length < 3) return
+                    def sha = parts[0].trim()
+                    def emailLower = parts[1].trim().toLowerCase(Locale.ROOT)
+                    def authorName = parts[2].trim()
+                    def body = parts.length >= 4 ? parts[3] : ""
+                    if (sha && emailLower) {
+                        def entry = byEmail[emailLower]
+                        if (entry == null) {
+                            byEmail[emailLower] = [
+                                newestSha: sha,
+                                oldestSha: sha,
+                                name: authorName,
+                                count: 1,
+                            ]
+                        } else {
+                            entry["oldestSha"] = sha
+                            entry["count"] = (entry["count"] as Integer) + 1
+                        }
+                    }
+                    if (body) {
+                        def coMatcher = (body =~ /(?im)^Co-authored-by:\s*[^<\r\n]+<([^>\r\n]+)>/)
+                        while (coMatcher.find()) {
+                            def coLogin = extractNoreplyLogin(coMatcher.group(1))
+                            if (coLogin) coAuthorNoreplyLogins.add(coLogin)
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Non-git source archives fall back to the GitHub API list only.
+            }
+            return [byEmail: byEmail, coAuthorNoreplyLogins: coAuthorNoreplyLogins]
+        }
+
+        // The "original HyperLyric contributors" section must stay frozen to the
+        // initial two upstream contributors instead of growing with the upstream repo.
+        def originalContributorLogins = ["limczhh", "zszf114514"] as Set
+        def originalContributorLoginsLower = originalContributorLogins.collect { it.toLowerCase(Locale.ROOT) } as Set
+        def reservedLoginsLower = (["juren233"] + originalContributorLoginsLower) as Set
+
+        def maintainerSource = new LinkedHashMap(contributorFallback[0])
         def originalSources
-        def developmentSources
         try {
-            // The "original HyperLyric contributors" section must stay frozen to the
-            // initial two upstream contributors instead of growing with the upstream repo.
-            def originalContributorLogins = ["limczhh", "zszf114514"] as Set
-            originalSources = (fetchJson("${githubApiUrl}/repos/limczhh/HyperLyric/contributors") as List<Map<String, Object>>).findAll { user ->
+            def fetchedOriginals = fetchPagedList("${githubApiUrl}/repos/limczhh/HyperLyric/contributors").findAll { user ->
                 def login = user["login"] as String
-                login && login in originalContributorLogins
+                login && (login.toLowerCase(Locale.ROOT) in originalContributorLoginsLower)
             }
-            // Development contributors are everyone who has committed to this
-            // repository apart from the maintainer and the frozen original
-            // HyperLyric contributors.
-            def reservedLogins = (["juren233"] + originalContributorLogins) as Set
-            developmentSources = (fetchJson("${githubApiUrl}/repos/juren233/HyperLyrics-Enhanced/contributors") as List<Map<String, Object>>).findAll { user ->
-                def login = user["login"] as String
-                login && !(login in reservedLogins) && !login.endsWith("[bot]")
-            }
-            maintainerSource = contributorFallback.first()
+            originalSources = fetchedOriginals.size() == originalContributorLogins.size()
+                ? fetchedOriginals.collect { new LinkedHashMap(it) }
+                : [new LinkedHashMap(contributorFallback[1]), new LinkedHashMap(contributorFallback[2])]
         } catch (Exception exception) {
-            println("Failed to fetch contributors, using local fallback: ${exception.message}")
-            maintainerSource = contributorFallback[0]
-            originalSources = [contributorFallback[1], contributorFallback[2]]
-            developmentSources = []
+            println("Failed to fetch upstream HyperLyric contributors, using frozen fallback: ${exception.message}")
+            originalSources = [new LinkedHashMap(contributorFallback[1]), new LinkedHashMap(contributorFallback[2])]
+        }
+
+        // 1. Primary source: GitHub /contributors (provides contribution ordering for historical commits on main).
+        def developmentSources = []
+        def seenLoginsLower = new HashSet<String>(reservedLoginsLower)
+        def coreApiFailed = false
+        try {
+            def fetchedCore = fetchPagedList("${githubApiUrl}/repos/${coreRepo}/contributors")
+            fetchedCore.each { user ->
+                def login = user["login"] as String
+                if (!login || isBotUser(login, user["type"])) return
+                def lower = login.toLowerCase(Locale.ROOT)
+                if (seenLoginsLower.add(lower)) {
+                    developmentSources.add(new LinkedHashMap(user))
+                }
+            }
+        } catch (Exception exception) {
+            coreApiFailed = true
+            println("Failed to fetch ${coreRepo} contributors API: ${exception.message}")
+        }
+
+        // 2. Real-time backfill from local git history (HEAD):
+        // GitHub's /contributors endpoint only indexes the default branch and lags behind recent pushes.
+        // Looking up /commits/{sha} for each unique author email resolves newly merged or branch-local
+        // contributors immediately without cache delay.
+        def gitInfo = collectGitAuthorSummaries()
+        def gitAuthorsByEmail = gitInfo["byEmail"] as Map<String, Map<String, Object>>
+        def coAuthorNoreplyLogins = gitInfo["coAuthorNoreplyLogins"] as Set<String>
+        def gitBackfilled = []
+        def commitLookupFailures = 0
+
+        def resolveUserFromCommit = { List<String> candidateShas ->
+            for (String sha : candidateShas) {
+                try {
+                    def commitJson = fetchJson("${githubApiUrl}/repos/${coreRepo}/commits/${sha}") as Map<String, Object>
+                    def author = commitJson["author"] as Map<String, Object>
+                    if (author && author["login"]) {
+                        return author
+                    }
+                    // Commit exists on GitHub, but author email is unlinked to any GitHub account.
+                    return null
+                } catch (FileNotFoundException ignored) {
+                    // Local unpushed commit (HTTP 404); try an older commit for the same email.
+                } catch (Exception exception) {
+                    def msg = exception.message ?: ""
+                    if (msg.contains("404") || msg.contains("422")) {
+                        continue
+                    }
+                    commitLookupFailures++
+                    println("Failed to resolve commit ${sha} for contributor backfill: ${msg}")
+                    return null
+                }
+            }
+            return null
+        }
+
+        gitAuthorsByEmail.each { String emailLower, Map<String, Object> entry ->
+            def noreplyLogin = extractNoreplyLogin(emailLower)
+            if (noreplyLogin != null) {
+                def lower = noreplyLogin.toLowerCase(Locale.ROOT)
+                if (isBotUser(noreplyLogin, null) || lower in seenLoginsLower) {
+                    return
+                }
+            }
+            def candidateShas = [entry["newestSha"] as String, entry["oldestSha"] as String].findAll { it }.unique()
+            def author = resolveUserFromCommit(candidateShas)
+            if (author == null && noreplyLogin != null) {
+                try {
+                    author = fetchJson("${githubApiUrl}/users/${noreplyLogin}") as Map<String, Object>
+                } catch (Exception exception) {
+                    commitLookupFailures++
+                    println("Failed to resolve noreply user ${noreplyLogin}: ${exception.message}")
+                }
+            }
+            if (author != null) {
+                def login = author["login"] as String
+                if (login && !isBotUser(login, author["type"])) {
+                    def lower = login.toLowerCase(Locale.ROOT)
+                    if (seenLoginsLower.add(lower)) {
+                        gitBackfilled.add([
+                            login: login,
+                            name: author["name"],
+                            html_url: author["html_url"] ?: "https://github.com/${login}",
+                            avatar_url: author["avatar_url"] ?: "https://github.com/${login}.png",
+                            contributions: entry["count"] as Integer,
+                        ])
+                    }
+                }
+            }
+        }
+
+        coAuthorNoreplyLogins.each { String coLogin ->
+            def lower = coLogin.toLowerCase(Locale.ROOT)
+            if (isBotUser(coLogin, null) || lower in seenLoginsLower) return
+            try {
+                def user = fetchJson("${githubApiUrl}/users/${coLogin}") as Map<String, Object>
+                def login = (user["login"] as String) ?: coLogin
+                if (!isBotUser(login, user["type"]) && seenLoginsLower.add(login.toLowerCase(Locale.ROOT))) {
+                    gitBackfilled.add([
+                        login: login,
+                        name: user["name"],
+                        html_url: user["html_url"] ?: "https://github.com/${login}",
+                        avatar_url: user["avatar_url"] ?: "https://github.com/${login}.png",
+                        contributions: 1,
+                    ])
+                }
+            } catch (Exception ignored) {
+                // Ignore unresolvable trailer logins.
+            }
+        }
+
+        if (!gitBackfilled.isEmpty()) {
+            gitBackfilled.sort { a, b ->
+                def countCmp = ((b["contributions"] ?: 0) as Integer) <=> ((a["contributions"] ?: 0) as Integer)
+                countCmp != 0 ? countCmp : ((a["login"] as String).toLowerCase(Locale.ROOT) <=> (b["login"] as String).toLowerCase(Locale.ROOT))
+            }
+            developmentSources.addAll(gitBackfilled)
+            println("Backfilled ${gitBackfilled.size()} contributor(s) from git history: ${gitBackfilled.collect { it['login'] }.join(', ')}")
+        }
+
+        if (coreApiFailed && developmentSources.isEmpty()) {
+            if (requireContributors) {
+                throw new GradleException(
+                    "Failed to resolve development contributors for ${coreRepo} (coreApiFailed=true, commitLookupFailures=${commitLookupFailures}). " +
+                    "Verify GITHUB_TOKEN and network connectivity before building a release."
+                )
+            }
+            if (outputFile.exists()) {
+                println("Preserving existing ContributorsProvider.kt because GitHub contributor lookup failed offline.")
+                return
+            }
+        }
+
+        if (requireContributors && developmentSources.isEmpty() && gitAuthorsByEmail.size() > 1) {
+            throw new GradleException(
+                "Resolved 0 development contributors for ${coreRepo} despite ${gitAuthorsByEmail.size()} distinct author emails in git history " +
+                "(commitLookupFailures=${commitLookupFailures}). Refusing to package a release with an empty contributor list."
+            )
         }
 
         ([maintainerSource] + originalSources + developmentSources).findAll { it != null }.each { user ->
             def login = user["login"] as String
+            if (user["name"] && login != "juren233") {
+                return
+            }
             try {
                 def userDetail = fetchJson("${githubApiUrl}/users/${login}") as Map<String, Object>
                 def actualName = userDetail["name"] as String
@@ -95,7 +320,9 @@ tasks.register("generateContributors") {
             def drawableName = "contributor_${safeLogin}"
             def pngFile = new File(projectDir, "src/main/res/drawable/${drawableName}.png")
             def jpgFile = new File(projectDir, "src/main/res/drawable/${drawableName}.jpg")
-            def avatarResource = "android.R.drawable.sym_def_app_icon"
+            def avatarResource = (pngFile.exists() || jpgFile.exists())
+                ? "com.juren233.hyperlyricsenhanced.R.drawable.${drawableName}"
+                : "android.R.drawable.sym_def_app_icon"
 
             if (avatarUrl) {
                 try {
@@ -153,7 +380,7 @@ tasks.register("generateContributors") {
                     }
                     avatarResource = "com.juren233.hyperlyricsenhanced.R.drawable.${drawableName}"
                 } catch (Exception exception) {
-                    println("Failed to download avatar for ${login}, using system fallback: ${exception.message}")
+                    println("Failed to download avatar for ${login}, keeping existing/fallback drawable: ${exception.message}")
                 }
             }
 
@@ -186,9 +413,8 @@ object ContributorsProvider {
 }
 '''
 
-        def file = new File(projectDir, "src/main/java/com/juren233/hyperlyricsenhanced/ui/utils/ContributorsProvider.kt")
-        file.parentFile.mkdirs()
-        file.setText(content, "UTF-8")
+        outputFile.parentFile.mkdirs()
+        outputFile.setText(content, "UTF-8")
         println("ContributorsProvider.kt generated: maintainer=1, development=${developmentSources.size()}, originalHyperLyric=${originalSources.size()}.")
     }
 }

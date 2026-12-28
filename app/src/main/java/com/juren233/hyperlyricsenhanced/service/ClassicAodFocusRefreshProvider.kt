@@ -42,8 +42,16 @@ class ClassicAodFocusRefreshProvider : ContentProvider() {
             return super.call(method, arg, extras)
         }
         val callingUid = Binder.getCallingUid()
-        if (callingUid != Process.SYSTEM_UID) {
-            LogManager.w(TAG, "拒绝非系统来源的 AOD 焦点通知刷新请求: uid=$callingUid")
+        val callerPackages = context
+            ?.packageManager
+            ?.getPackagesForUid(callingUid)
+            .orEmpty()
+        if (!isAuthorizedSystemUiCaller(callingUid, callerPackages)) {
+            LogManager.w(
+                TAG,
+                "拒绝非系统来源的 AOD 焦点通知刷新请求: uid=$callingUid, " +
+                    "packages=${callerPackages.toList()}"
+            )
             throw SecurityException("Only the system process can request an AOD focus refresh")
         }
         val lyricPackage =
@@ -73,10 +81,24 @@ class ClassicAodFocusRefreshProvider : ContentProvider() {
         selectionArgs: Array<out String>?,
     ): Int = 0
 
-    private companion object {
+    internal companion object {
         const val TAG = "ClassicAodFocusRefresh"
         const val APPLE_MUSIC_PACKAGE = "com.apple.android.music"
+        const val SYSTEM_UI_PACKAGE = "com.android.systemui"
         const val APPLE_PRONUNCIATION_DIAGNOSTIC_TAG = "ApplePronunciationDiag"
         const val MAX_DIAGNOSTIC_CHARS = 4_000
+        private const val PER_USER_RANGE = 100_000
+
+        /**
+         * HyperOS 4（如 Android 17 / OS4.0.8.0）起，SystemUI 可能不再共享 android.uid.system (1000)，
+         * 而是以独立 UID（如 10230）运行，因此需同时放行 SYSTEM_UID（含多用户 appId=1000）与 com.android.systemui 包。
+         */
+        internal fun isAuthorizedSystemUiCaller(
+            callingUid: Int,
+            callerPackages: Array<out String>,
+        ): Boolean =
+            callingUid == Process.SYSTEM_UID ||
+                (callingUid >= 0 && callingUid % PER_USER_RANGE == Process.SYSTEM_UID) ||
+                SYSTEM_UI_PACKAGE in callerPackages
     }
 }

@@ -78,6 +78,10 @@ object AppleMusicPreferenceKeys {
         "key_hook_apple_music_lyrics_blur_effect"
     const val KEY_HOOK_APPLE_MUSIC_LYRICS_BLUR_ANIMATION =
         "key_hook_apple_music_lyrics_blur_animation"
+    const val KEY_HOOK_APPLE_MUSIC_COMPLETE_CJK_LYRICS_HIGHLIGHT =
+        "key_hook_apple_music_complete_cjk_lyrics_highlight"
+    const val KEY_HOOK_APPLE_MUSIC_LYRICS_HIGHLIGHT_HDR =
+        "key_hook_apple_music_lyrics_highlight_hdr"
     const val KEY_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_MIN_RADIUS_DP =
         "key_hook_apple_music_native_lyrics_blur_min_radius_dp"
     const val KEY_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_MAX_RADIUS_DP =
@@ -146,6 +150,8 @@ object AppleMusicPreferenceKeys {
     const val DEFAULT_HOOK_APPLE_MUSIC_LYRICS_BLUR_EFFECT =
         APPLE_MUSIC_LYRICS_BLUR_EFFECT_OFF
     const val DEFAULT_HOOK_APPLE_MUSIC_LYRICS_BLUR_ANIMATION = false
+    const val DEFAULT_HOOK_APPLE_MUSIC_COMPLETE_CJK_LYRICS_HIGHLIGHT = false
+    const val DEFAULT_HOOK_APPLE_MUSIC_LYRICS_HIGHLIGHT_HDR = false
     const val DEFAULT_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_MIN_RADIUS_DP = 3f
     const val DEFAULT_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_MAX_RADIUS_DP = 6.5f
     const val MIN_HOOK_APPLE_MUSIC_NATIVE_LYRICS_BLUR_RADIUS_DP = 0f

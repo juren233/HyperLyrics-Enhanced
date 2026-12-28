@@ -10,9 +10,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ComposeShader
 import android.graphics.Gainmap
+import android.graphics.LinearGradient
+import android.graphics.PorterDuff
+import android.graphics.Shader
 import android.os.Build
 import android.os.Looper
 import android.hardware.display.DisplayManager
@@ -32,6 +37,7 @@ import java.io.FileOutputStream
 import java.time.Duration
 import java.util.concurrent.Executor
 import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -421,6 +427,8 @@ class StandbyWordHighlightHdrTest {
                     setPixel(x, y, Color.WHITE)
                 }
             }
+            // 半透明抗锯齿边缘像素（即便带非纯白 RGB 也必须只按 alpha 写入灰度增益）。
+            setPixel(11, 20, Color.argb(128, 30, 80, 140))
         }
         val buildMethod = AodWordSyncTextView::class.java.getDeclaredMethod(
             "buildHdrGlyphBitmap",
@@ -436,6 +444,11 @@ class StandbyWordHighlightHdrTest {
         val gmContents = gainmap.gainmapContents
         assertEquals(0, Color.red(gmContents.getPixel(0, 0)))
         assertEquals(255, Color.red(gmContents.getPixel(20, 20)))
+        val aaPixel = gmContents.getPixel(11, 20)
+        assertEquals(255, Color.alpha(aaPixel))
+        assertTrue("Semi-transparent edge should map alpha to grayscale gain, got r=${Color.red(aaPixel)}", Color.red(aaPixel) in 127..129)
+        assertEquals(Color.red(aaPixel), Color.green(aaPixel))
+        assertEquals(Color.red(aaPixel), Color.blue(aaPixel))
 
         // 验证 Gainmap 构造失败时（hdrGlyphBitmap=null 但 hdrAttemptedRatio=2.5f）缓存直接命中，不逐帧重建。
         val getOrRasterize = AodWordSyncTextView::class.java.getDeclaredMethod(
@@ -513,23 +526,41 @@ class StandbyWordHighlightHdrTest {
         val top: Float,
         val bottom: Float,
         val alpha: Int,
+        val startAlpha: Int = alpha,
+        val endAlpha: Int = alpha,
+        val gradientStops: List<Int>? = null,
+        val gradientLeft: Float = left,
+        val gradientRight: Float = right,
+        val isContinuousGradient: Boolean = false,
         val clipped: Boolean,
         val dstWidth: Float,
         val dstHeight: Float,
     )
 
-    private class RecordingHwCanvas(backing: Bitmap) : Canvas(backing) {
+    private class RecordingHwCanvas(
+        backing: Bitmap,
+        private val isolatedHdrCanvas: Canvas? = null,
+    ) : Canvas(backing) {
         val hdrDraws = ArrayList<RecordedHdrDraw>()
         private var currentClip: android.graphics.RectF? = null
         private val clipStack = ArrayDeque<android.graphics.RectF?>()
         private val txStack = ArrayDeque<Float>()
+        private val tyStack = ArrayDeque<Float>()
+        private val sxStack = ArrayDeque<Float>()
+        private val syStack = ArrayDeque<Float>()
         private var tx = 0f
+        private var ty = 0f
+        private var sx = 1f
+        private var sy = 1f
 
         override fun isHardwareAccelerated(): Boolean = true
 
         override fun save(): Int {
             clipStack.addLast(currentClip?.let { android.graphics.RectF(it) })
             txStack.addLast(tx)
+            tyStack.addLast(ty)
+            sxStack.addLast(sx)
+            syStack.addLast(sy)
             return super.save()
         }
 
@@ -542,12 +573,18 @@ class StandbyWordHighlightHdrTest {
         ): Int {
             clipStack.addLast(currentClip?.let { android.graphics.RectF(it) })
             txStack.addLast(tx)
+            tyStack.addLast(ty)
+            sxStack.addLast(sx)
+            syStack.addLast(sy)
             return super.saveLayer(left, top, right, bottom, paint)
         }
 
         override fun restore() {
             if (clipStack.isNotEmpty()) currentClip = clipStack.removeLast()
             if (txStack.isNotEmpty()) tx = txStack.removeLast()
+            if (tyStack.isNotEmpty()) ty = tyStack.removeLast()
+            if (sxStack.isNotEmpty()) sx = sxStack.removeLast()
+            if (syStack.isNotEmpty()) sy = syStack.removeLast()
             super.restore()
         }
 
@@ -556,15 +593,34 @@ class StandbyWordHighlightHdrTest {
             currentClip = null
             clipStack.clear()
             txStack.clear()
+            tyStack.clear()
+            sxStack.clear()
+            syStack.clear()
+            tx = 0f
+            ty = 0f
+            sx = 1f
+            sy = 1f
         }
 
         override fun translate(dx: Float, dy: Float) {
-            tx += dx
+            tx += sx * dx
+            ty += sy * dy
             super.translate(dx, dy)
         }
 
+        override fun scale(ksx: Float, ksy: Float) {
+            sx *= ksx
+            sy *= ksy
+            super.scale(ksx, ksy)
+        }
+
         override fun clipRect(left: Float, top: Float, right: Float, bottom: Float): Boolean {
-            currentClip = android.graphics.RectF(left + tx, top, right + tx, bottom)
+            currentClip = android.graphics.RectF(
+                tx + left * sx,
+                ty + top * sy,
+                tx + right * sx,
+                ty + bottom * sy,
+            )
             return super.clipRect(left, top, right, bottom)
         }
 
@@ -576,20 +632,91 @@ class StandbyWordHighlightHdrTest {
         ) {
             if (bitmap.gainmap != null) {
                 val clip = currentClip
-                val effLeft = if (clip != null) clip.left else dst.left + tx
-                val effRight = if (clip != null) clip.right else dst.right + tx
+                val dstLeft = tx + dst.left * sx
+                val dstRight = tx + dst.right * sx
+                val dstTop = ty + dst.top * sy
+                val dstBottom = ty + dst.bottom * sy
+                val effLeft = if (clip != null) clip.left else dstLeft
+                val effRight = if (clip != null) clip.right else dstRight
+                val alpha = paint?.alpha ?: 255
                 hdrDraws += RecordedHdrDraw(
                     left = effLeft,
                     right = effRight,
-                    top = dst.top,
-                    bottom = dst.bottom,
-                    alpha = paint?.alpha ?: 255,
+                    top = dstTop,
+                    bottom = dstBottom,
+                    alpha = alpha,
+                    startAlpha = alpha,
+                    endAlpha = alpha,
+                    isContinuousGradient = false,
                     clipped = clip != null,
-                    dstWidth = dst.width(),
-                    dstHeight = dst.height(),
+                    dstWidth = dstRight - dstLeft,
+                    dstHeight = dstBottom - dstTop,
                 )
+                isolatedHdrCanvas?.let { iso ->
+                    iso.save()
+                    if (clip != null) iso.clipRect(clip)
+                    iso.translate(tx, ty)
+                    iso.scale(sx, sy)
+                    iso.drawBitmap(bitmap, src, dst, paint)
+                    iso.restore()
+                }
             }
             super.drawBitmap(bitmap, src, dst, paint)
+        }
+
+        override fun drawRect(
+            left: Float,
+            top: Float,
+            right: Float,
+            bottom: Float,
+            paint: android.graphics.Paint,
+        ) {
+            val compose = paint.shader as? ComposeShader
+            if (compose != null) {
+                val shaderA = ComposeShader::class.java.getDeclaredField("mShaderA").apply { isAccessible = true }.get(compose) as? BitmapShader
+                val shaderB = ComposeShader::class.java.getDeclaredField("mShaderB").apply { isAccessible = true }.get(compose) as? LinearGradient
+                val bmp = shaderA?.let {
+                    BitmapShader::class.java.getDeclaredField("mBitmap").apply { isAccessible = true }.get(it) as? Bitmap
+                }
+                if (bmp?.gainmap != null && shaderB != null) {
+                    val x0 = LinearGradient::class.java.getDeclaredField("mX0").apply { isAccessible = true }.getFloat(shaderB)
+                    val x1 = LinearGradient::class.java.getDeclaredField("mX1").apply { isAccessible = true }.getFloat(shaderB)
+                    val colorLongs = LinearGradient::class.java.getDeclaredField("mColorLongs").apply { isAccessible = true }.get(shaderB) as LongArray
+                    val stops = colorLongs.map { (Color.alpha(it) * 255f).roundToInt().coerceIn(0, 255) }
+                    val clip = currentClip
+                    val dstLeft = tx + left * sx
+                    val dstRight = tx + right * sx
+                    val dstTop = ty + top * sy
+                    val dstBottom = ty + bottom * sy
+                    val effLeft = if (clip != null) clip.left else dstLeft
+                    val effRight = if (clip != null) clip.right else dstRight
+                    hdrDraws += RecordedHdrDraw(
+                        left = effLeft,
+                        right = effRight,
+                        top = dstTop,
+                        bottom = dstBottom,
+                        alpha = stops.maxOrNull() ?: 0,
+                        startAlpha = stops.first(),
+                        endAlpha = stops.last(),
+                        gradientStops = stops,
+                        gradientLeft = tx + x0 * sx,
+                        gradientRight = tx + x1 * sx,
+                        isContinuousGradient = true,
+                        clipped = clip != null,
+                        dstWidth = dstRight - dstLeft,
+                        dstHeight = dstBottom - dstTop,
+                    )
+                    isolatedHdrCanvas?.let { iso ->
+                        iso.save()
+                        if (clip != null) iso.clipRect(clip)
+                        iso.translate(tx, ty)
+                        iso.scale(sx, sy)
+                        iso.drawRect(left, top, right, bottom, paint)
+                        iso.restore()
+                    }
+                }
+            }
+            super.drawRect(left, top, right, bottom, paint)
         }
     }
 
@@ -636,20 +763,23 @@ class StandbyWordHighlightHdrTest {
         assertEquals("Unsung word must emit 0 HDR draws", 0, enStart.size)
 
         val (_, enMidW) = drawHdrFrame(enText, enWords, posMs = 350L)
-        assertTrue("Expected feather slices splitting wide 'W', got ${enMidW.size}", enMidW.size in 2..16)
-        assertTrue("Left side of 'W' must be brighter than right side: $enMidW", enMidW.first().alpha > enMidW.last().alpha)
-        // 验证不重叠接缝（相邻切片右边界 == 左边界，零缝隙零叠加）。
+        assertTrue("Expected single-pass continuous ComposeShader draw for wide 'W', got $enMidW", enMidW.size in 1..2 && enMidW.any { it.isContinuousGradient })
         val sortedMidW = enMidW.sortedBy { it.left }
-        for (i in 1 until sortedMidW.size) {
-            assertEquals(sortedMidW[i - 1].right, sortedMidW[i].left, 0.05f)
-            assertTrue("Expected monotonic non-increasing alpha LTR inside 'W'", sortedMidW[i].alpha <= sortedMidW[i - 1].alpha)
+        assertTrue("Left side of 'W' must be brighter than right side: $sortedMidW", sortedMidW.first().startAlpha > sortedMidW.last().endAlpha)
+        sortedMidW.forEach { d ->
+            d.gradientStops?.let { stops ->
+                assertEquals(AodWordSyncTextView.HDR_GRADIENT_STOPS, stops.size)
+                for (i in 1 until stops.size) {
+                    assertTrue("Expected monotonic non-increasing alpha LTR inside 'W': $stops", stops[i] <= stops[i - 1])
+                }
+            }
         }
 
         val (_, enMidWord) = drawHdrFrame(enText, enWords, posMs = 1_650L)
-        assertTrue("Mid-word total HDR draws must stay bounded (<= 24), got ${enMidWord.size}", enMidWord.size in 2..24)
-        assertEquals("Leftmost sung letter should hit full 255 without pulse dip", 255, enMidWord.minByOrNull { it.left }!!.alpha)
+        assertTrue("Mid-word total HDR draws must stay <= 6 (1 per active cluster), got ${enMidWord.size}", enMidWord.size in 2..6)
+        assertEquals("Leftmost sung letter should hit full 255 without pulse dip", 255, enMidWord.minByOrNull { it.left }!!.startAlpha)
 
-        // 2) 中文单字与多字 "爱歌"（0..3000ms，每字 1500ms）：方案 A 启用整词柔光 + 缩放，字内左右分亮度、不重启。
+        // 2) 中文单字与多字 "爱歌"（0..3000ms，每字 1500ms）：方案 A 启用整词柔光 + 缩放，字内单次连续梯度左右分亮度、不重启。
         com.juren233.hyperlyricsenhanced.common.lyric.ChineseLyricWordSegmenter.warmUp(activity)
         val cnText = "爱歌"
         val cnWords = listOf(LyricWord(begin = 0L, end = 3_000L, text = cnText))
@@ -657,19 +787,19 @@ class StandbyWordHighlightHdrTest {
         assertEquals(0, cnStart.size)
 
         val (_, cnMidFirst) = drawHdrFrame(cnText, cnWords, posMs = 800L)
-        assertTrue("Expected Han char '爱' to split brightness internally, got $cnMidFirst", cnMidFirst.size in 2..16)
+        assertEquals("Expected 1 continuous ComposeShader HDR draw for Han char '爱', got $cnMidFirst", 1, cnMidFirst.size)
+        assertTrue(cnMidFirst.first().isContinuousGradient)
         val sortedCn = cnMidFirst.sortedBy { it.left }
-        assertTrue(sortedCn.first().alpha > sortedCn.last().alpha)
+        assertTrue(sortedCn.first().startAlpha > sortedCn.last().endAlpha)
 
         val (_, cnMidSecond) = drawHdrFrame(cnText, cnWords, posMs = 2_250L)
         assertTrue(cnMidSecond.isNotEmpty())
         val sortedCnSecond = cnMidSecond.sortedBy { it.left }
-        // "爱"(0..1500) 与 "歌"(1500..3000) 被正确切分为两词：t=2250ms 时 "爱" 已退光，"歌" 正在扫入并缩放。
+        // "爱"(0..1500) 与 "歌"(1500..3000) 经 HMM 聚合成两字词时，t=2250ms 首字保持满 HDR，次字正在扫入并保持缩放区间 [1.0, 1.14]。
         assertTrue(
             "Second Han char '歌' should be actively sweeping HDR at 2250ms, got $sortedCnSecond",
-            sortedCnSecond.first().alpha in 100..255,
+            sortedCnSecond.first().startAlpha in 100..255,
         )
-        // "爱歌"(0..3000) 经 HMM 聚合成两字词时，t=2250ms 首字保持满 HDR，次字正在扫入并保持缩放区间 [1.0, 1.14]。
         assertTrue(
             "Chinese HDR glyph must scale smoothly under Scheme A within [1.0, 1.14]: first=${sortedCn.first().dstHeight} second=${sortedCnSecond.first().dstHeight}",
             sortedCnSecond.first().dstHeight >= sortedCn.first().dstHeight - 0.5f &&
@@ -681,7 +811,7 @@ class StandbyWordHighlightHdrTest {
         val pairWords = listOf(LyricWord(begin = 0L, end = 3_000L, text = pairText))
         val (_, pairMidSecond) = drawHdrFrame(pairText, pairWords, posMs = 2_250L)
         assertTrue(pairMidSecond.isNotEmpty())
-        assertEquals("First char of 2-char Chinese word must stay full 255 while second sweeps", 255, pairMidSecond.minByOrNull { it.left }!!.alpha)
+        assertEquals("First char of 2-char Chinese word must stay full 255 while second sweeps", 255, pairMidSecond.minByOrNull { it.left }!!.startAlpha)
 
         // 中文四字成语 "海阔天空"（1600ms）：整词连续 HDR 高光 + 缩放 + 退光，不拆成 2+2。
         val idiomText = "海阔天空"
@@ -693,10 +823,10 @@ class StandbyWordHighlightHdrTest {
         )
         val (_, idiomEnd) = drawHdrFrame(idiomText, idiomWords, posMs = 1_600L)
         val sortedIdiomEnd = idiomEnd.sortedBy { it.left }
-        assertTrue("Expected whole idiom HDR glow at end, got $sortedIdiomEnd", sortedIdiomEnd.isNotEmpty() && sortedIdiomEnd.first().alpha >= 250)
+        assertTrue("Expected whole idiom HDR glow at end, got $sortedIdiomEnd", sortedIdiomEnd.isNotEmpty() && sortedIdiomEnd.first().startAlpha >= 250)
         val (_, idiomTrail) = drawHdrFrame(idiomText, idiomWords, posMs = 1_900L)
         val sortedIdiomTrail = idiomTrail.sortedBy { it.left }
-        assertTrue("Idiom HDR must sweep L->R on exit: $sortedIdiomTrail", sortedIdiomTrail.size >= 2 && sortedIdiomTrail.first().alpha < sortedIdiomTrail.last().alpha)
+        assertTrue("Idiom HDR must sweep L->R on exit in <=4 continuous draws: $sortedIdiomTrail", sortedIdiomTrail.size in 1..4 && sortedIdiomTrail.first().startAlpha < sortedIdiomTrail.last().endAlpha)
         val (_, idiomAfter) = drawHdrFrame(idiomText, idiomWords, posMs = 2_220L)
         assertEquals(0, idiomAfter.size)
 
@@ -704,27 +834,32 @@ class StandbyWordHighlightHdrTest {
         val (_, cnEnd) = drawHdrFrame(cnText, cnWords, posMs = 3_000L)
         assertTrue("Expected full HDR glow at word end", cnEnd.isNotEmpty())
         val sortedCnEnd = cnEnd.sortedBy { it.left }
-        assertTrue("Leftmost sung Han must stay full HDR (>=250) at word end: $sortedCnEnd", sortedCnEnd.first().alpha >= 250)
+        assertTrue("Leftmost sung Han must stay full HDR (>=250) at word end: $sortedCnEnd", sortedCnEnd.first().startAlpha >= 250)
 
         val (_, cnTrailMid) = drawHdrFrame(cnText, cnWords, posMs = 3_300L)
-        assertTrue("Expected continuous spatial trail fade slices during exit, got $cnTrailMid", cnTrailMid.size in 2..32)
+        assertTrue("Expected continuous spatial trail fade (<=2 draws for 2 chars), got ${cnTrailMid.size}: $cnTrailMid", cnTrailMid.size in 1..2 && cnTrailMid.all { it.isContinuousGradient })
         val sortedTrail = cnTrailMid.sortedBy { it.left }
         assertTrue("Left side must fade before right side during trailing exit: $sortedTrail",
-            sortedTrail.first().alpha < sortedTrail.last().alpha)
+            sortedTrail.first().startAlpha < sortedTrail.last().endAlpha)
         for (i in 1 until sortedTrail.size) {
-            assertEquals(sortedTrail[i - 1].right, sortedTrail[i].left, 0.05f)
-            assertTrue("Expected monotonic non-decreasing alpha L->R during exit: $sortedTrail",
-                sortedTrail[i].alpha >= sortedTrail[i - 1].alpha)
+            assertEquals("Adjacent clusters must share exact seam", sortedTrail[i - 1].right, sortedTrail[i].left, 0.05f)
+            assertEquals("Adjacent cluster seam alpha must be continuous", sortedTrail[i - 1].endAlpha, sortedTrail[i].startAlpha)
+        }
+        sortedTrail.forEach { d ->
+            val stops = d.gradientStops!!
+            for (i in 1 until stops.size) {
+                assertTrue("Expected monotonic non-decreasing alpha L->R during exit: $stops", stops[i] >= stops[i - 1])
+            }
         }
 
-        // 单汉字 '爱' 内部空间退光连续性验证。
+        // 单汉字 '爱' 内部空间退光连续性验证（单次 GPU ComposeShader 绘制）。
         val singleHan = "爱"
         val singleHanWords = listOf(LyricWord(begin = 0L, end = 1_500L, text = singleHan))
         val (_, singleMidTrail) = drawHdrFrame(singleHan, singleHanWords, posMs = 1_800L)
-        assertTrue("Single Han char must fade L->R internally on exit: $singleMidTrail", singleMidTrail.size in 2..16)
-        val sortedSingle = singleMidTrail.sortedBy { it.left }
-        assertTrue("Single Han left must drop before right: $sortedSingle",
-            sortedSingle.first().alpha < sortedSingle.last().alpha)
+        assertEquals("Single Han char exit must emit exactly 1 continuous GPU gradient draw: $singleMidTrail", 1, singleMidTrail.size)
+        assertTrue(singleMidTrail.first().isContinuousGradient)
+        assertTrue("Single Han left must drop before right: $singleMidTrail",
+            singleMidTrail.first().startAlpha < singleMidTrail.first().endAlpha)
 
         // 结束后（600ms）平滑消退归零。
         val (_, cnAfterFade) = drawHdrFrame(cnText, cnWords, posMs = 3_620L)
@@ -734,11 +869,11 @@ class StandbyWordHighlightHdrTest {
         val (_, enEnd) = drawHdrFrame(enText, enWords, posMs = 3_000L)
         val sortedEnEnd = enEnd.sortedBy { it.left }
         assertTrue("English leftmost sung glyph must hold full HDR (>=250) at word end: $sortedEnEnd",
-            sortedEnEnd.isNotEmpty() && sortedEnEnd.first().alpha >= 250)
+            sortedEnEnd.isNotEmpty() && sortedEnEnd.first().startAlpha >= 250)
         val (_, enTrailMid) = drawHdrFrame(enText, enWords, posMs = 3_300L)
         val sortedEnTrail = enTrailMid.sortedBy { it.left }
-        assertTrue("English word must trail fade L->R: $sortedEnTrail",
-            sortedEnTrail.size >= 2 && sortedEnTrail.first().alpha < sortedEnTrail.last().alpha)
+        assertTrue("English word must trail fade L->R in <=6 continuous draws: $sortedEnTrail",
+            sortedEnTrail.size in 1..6 && sortedEnTrail.first().startAlpha < sortedEnTrail.last().endAlpha)
         val (_, enAfterFade) = drawHdrFrame(enText, enWords, posMs = 3_620L)
         assertEquals(0, enAfterFade.size)
 
@@ -782,23 +917,40 @@ class StandbyWordHighlightHdrTest {
             sc.drawBitmap(sBmp, (colW * 2).toFloat(), y - 4f, null)
             sc.restore()
             val barPaint = android.graphics.Paint()
-            enDraws.forEach { d ->
-                barPaint.color = Color.argb(d.alpha, 255, 210, 60)
-                sc.drawRect(d.left, y + 94f, d.right, y + 106f, barPaint)
+            fun drawHdrBar(draws: List<RecordedHdrDraw>, xOffset: Float) {
+                draws.forEach { d ->
+                    val stops = d.gradientStops
+                    if (d.isContinuousGradient && stops != null && stops.size >= 2 && d.gradientRight > d.gradientLeft + 0.01f) {
+                        val colors = IntArray(stops.size) { i -> Color.argb(stops[i], 255, 210, 60) }
+                        barPaint.color = Color.WHITE
+                        barPaint.shader = LinearGradient(
+                            xOffset + d.gradientLeft,
+                            0f,
+                            xOffset + d.gradientRight,
+                            0f,
+                            colors,
+                            null,
+                            Shader.TileMode.CLAMP,
+                        )
+                    } else {
+                        barPaint.shader = null
+                        barPaint.color = Color.argb(d.alpha, 255, 210, 60)
+                    }
+                    sc.drawRect(xOffset + d.left, y + 94f, xOffset + d.right, y + 106f, barPaint)
+                    barPaint.shader = null
+                }
             }
-            cnDraws.forEach { d ->
-                barPaint.color = Color.argb(d.alpha, 255, 210, 60)
-                sc.drawRect(colW + d.left, y + 94f, colW + d.right, y + 106f, barPaint)
-            }
-            sDraws.forEach { d ->
-                barPaint.color = Color.argb(d.alpha, 255, 210, 60)
-                sc.drawRect(colW * 2 + d.left, y + 94f, colW * 2 + d.right, y + 106f, barPaint)
-            }
+            drawHdrBar(enDraws, 0f)
+            drawHdrBar(cnDraws, colW.toFloat())
+            drawHdrBar(sDraws, (colW * 2).toFloat())
             val phaseTag = if (t >= 3_000L) "EXIT+${t - 3_000L}ms" else "ENTRY"
             val sPhaseTag = if (st >= 1_500L) "EXIT+${st - 1_500L}ms" else "ENTRY"
             sc.drawText("t=${t}ms ($phaseTag) enDraws=${enDraws.size} cnDraws=${cnDraws.size}", 12f, y + 128f, lp)
             sc.drawText("t=${st}ms ($sPhaseTag) sDraws=${sDraws.size}", colW * 2 + 12f, y + 128f, lp)
-            report.appendLine("t=${t}ms ($phaseTag): enDraws=${enDraws.size} enAlphas=${enDraws.sortedBy { it.left }.map { it.alpha }} | cnDraws=${cnDraws.size} cnAlphas=${cnDraws.sortedBy { it.left }.map { it.alpha }} | single(${st}ms $sPhaseTag) sDraws=${sDraws.size} sAlphas=${sDraws.sortedBy { it.left }.map { it.alpha }}")
+            fun fmtDraws(ds: List<RecordedHdrDraw>) = ds.sortedBy { it.left }.map { d ->
+                if (d.isContinuousGradient) "grad(${d.startAlpha}..${d.endAlpha})" else "flat(${d.alpha})"
+            }
+            report.appendLine("t=${t}ms ($phaseTag): enDraws=${enDraws.size} en=${fmtDraws(enDraws)} | cnDraws=${cnDraws.size} cn=${fmtDraws(cnDraws)} | single(${st}ms $sPhaseTag) sDraws=${sDraws.size} s=${fmtDraws(sDraws)}")
         }
         FileOutputStream(File(outDir, "hdr_sweep_frames.png")).use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }
         File(outDir, "hdr_sweep_report.txt").writeText(report.toString())
@@ -847,13 +999,13 @@ class StandbyWordHighlightHdrTest {
         // 同 words 首次 leave=2500ms（足够完整退光 1800..2400ms），t=2100ms 仍应有柔和左→右 HDR 渐变退光。
         val generousMid = drawHdrAt(2_100L, leaveMs = 2_500L).sortedBy { it.left }
         assertTrue("Generous leave at t=2100 should fade L->R, got $generousMid",
-            generousMid.size >= 2 && generousMid.first().alpha < generousMid.last().alpha)
+            generousMid.isNotEmpty() && generousMid.first().startAlpha < generousMid.last().endAlpha)
 
         // 同 words 仅将 leave 改为 1900ms（紧接切句，fade=1620..1884ms）：
         // 在激活态 t=1750ms 呈清晰左暗右亮连续退光，并在切句前 leaveMs-16ms=1884ms 彻底完成退光（不拖入旧行模糊窗口）。
         val tightMid = drawHdrAt(1_750L, leaveMs = 1_900L).sortedBy { it.left }
         assertTrue("Tight leave active-line mid-trail must sweep L->R before leaveMs, got $tightMid",
-            tightMid.size >= 2 && tightMid.first().alpha < tightMid.last().alpha)
+            tightMid.isNotEmpty() && tightMid.first().startAlpha < tightMid.last().endAlpha)
 
         val tightBeforeLeave = drawHdrAt(1_884L, leaveMs = 1_900L)
         assertTrue("Tight leave must finish HDR trail strictly before leaveMs (at 1884ms), got $tightBeforeLeave",
@@ -2160,6 +2312,153 @@ class StandbyWordHighlightHdrTest {
         } finally {
             wideBmp.recycle()
             narrowBmp.recycle()
+            LyriconDataBridge.currentPosition = 0L
+        }
+    }
+
+    @Test
+    fun `adaptive hdr feather slicing prevents coarse banding at 44sp high dpi while keeping gentle fades cheap`() {
+        // 1) 44sp 放大 1.14x 宽汉字在高 DPI（3.25x，宽 ~163px）满幅扫光时，切片宽度须保持 <= 5.0px（不再被 16 片封顶到 10px）。
+        val largeSteepSlices = AodWordSyncTextView.resolveHdrFeatherSliceCount(
+            advanceW = 163f,
+            density = 3.25f,
+            a0 = 255,
+            a25 = 192,
+            aMid = 128,
+            a75 = 64,
+            a1 = 0,
+        )
+        assertEquals(34, largeSteepSlices)
+        assertTrue("44sp slice width must stay <= 5.0px, got ${163f / largeSteepSlices}", 163f / largeSteepSlices <= 5.0f)
+
+        // 2) 局部集中在末四分之一段的陡峭边缘（前 75% 平坦 255，仅末 25% 跌 100）：仍保持 34 片细网格（平坦前段由 run 合并为 1 次绘制）。
+        val localizedEdgeSlices = AodWordSyncTextView.resolveHdrFeatherSliceCount(
+            advanceW = 163f,
+            density = 3.25f,
+            a0 = 255,
+            a25 = 255,
+            aMid = 255,
+            a75 = 255,
+            a1 = 155,
+        )
+        assertEquals(34, localizedEdgeSlices)
+
+        // 3) 44sp 多字成语平缓退光段（单字总跨度仅 12）：按步长 <= 2 自动收敛至 6 片（少于旧版 16 片）。
+        val gentleTrailSlices = AodWordSyncTextView.resolveHdrFeatherSliceCount(
+            advanceW = 163f,
+            density = 3.25f,
+            a0 = 250,
+            a25 = 247,
+            aMid = 244,
+            a75 = 241,
+            a1 = 238,
+        )
+        assertEquals(6, gentleTrailSlices)
+
+        // 4) 常规 28sp 英文字母（3.25x 下 ~55px）满幅扫光：按 1.5dp (~4.88px) 只需 12 片（少于旧版 16 片）。
+        val normalLatinSlices = AodWordSyncTextView.resolveHdrFeatherSliceCount(
+            advanceW = 55f,
+            density = 3.25f,
+            a0 = 255,
+            a25 = 190,
+            aMid = 120,
+            a75 = 50,
+            a1 = 0,
+        )
+        assertEquals(12, normalLatinSlices)
+
+        // 5) mdpi（1.0x）28px 字形：沿用 2px 下限得到 14 片，兼容低密度与既有回归基线。
+        val mdpiSlices = AodWordSyncTextView.resolveHdrFeatherSliceCount(
+            advanceW = 28f,
+            density = 1f,
+            a0 = 255,
+            a25 = 190,
+            aMid = 128,
+            a75 = 64,
+            a1 = 0,
+        )
+        assertEquals(14, mdpiSlices)
+
+        // 6) 真实 44sp AodWordSyncTextView（xxhdpi 3.0x，放大 1.14x 后宽 ~140px）端到端退光与扫入绘制：
+        // 改走单次 GPU ComposeShader(BitmapShader(hdrBmp), LinearGradient, DST_IN) 后：
+        // - 单字仅发射 1 次 drawRect（取代旧 17..36 次切片）；
+        // - 独立 HDR 画布上逐物理像素亮度沿横笔画单调平滑递增，彻底消除 ~5px/-21 阶梯断层。
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        com.juren233.hyperlyricsenhanced.common.lyric.ChineseLyricWordSegmenter.warmUp(activity)
+        val host = FrameLayout(activity)
+        activity.setContentView(host)
+        val view = AodWordSyncTextView(activity).apply {
+            includeFontPadding = false
+            setTextColor(Color.WHITE)
+            textSize = 44f
+            standbyWordMotion = true
+            standbyBackgroundRow = false
+            standbyWordHighlightHdr = true
+            standbyWordHighlightHdrRatio = 2.5f
+        }
+        host.addView(view, FrameLayout.LayoutParams(900, 260))
+        shadowOf(Looper.getMainLooper()).idle()
+        val text = "一"
+        val words = listOf(LyricWord(begin = 0L, end = 1_500L, text = text))
+        view.text = text
+        LyriconDataBridge.currentPosition = 1_800L
+        view.bindWordSync("main", text, words, playing = false, wordMotionEligible = true) {}
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(260, View.MeasureSpec.EXACTLY),
+        )
+        view.layout(0, 0, 900, 260)
+        val bmp = Bitmap.createBitmap(900, 260, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
+        val isolatedHdr = Bitmap.createBitmap(900, 260, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
+        val rec = RecordingHwCanvas(bmp, Canvas(isolatedHdr))
+        try {
+            view.draw(rec)
+            assertEquals("44sp single Han exit must emit exactly 1 continuous GPU ComposeShader draw", 1, rec.hdrDraws.size)
+            assertEquals(1, view.lastHdrDrawCallsForTest)
+            val draw = rec.hdrDraws.single()
+            assertTrue("Expected continuous ComposeShader gradient draw, got $draw", draw.isContinuousGradient)
+            val stops = draw.gradientStops!!
+            assertEquals(AodWordSyncTextView.HDR_GRADIENT_STOPS, stops.size)
+            assertTrue("Left must fade before right: $stops", stops.first() < stops.last())
+            for (i in 1 until stops.size) {
+                assertTrue("Expected monotonic non-decreasing stops L->R: $stops", stops[i] >= stops[i - 1])
+            }
+
+            // 扫描汉字 '一' 实心水平主笔画每一物理像素列的真实亮度：确认无离散 5px/-21 阶梯。
+            var bestRow = -1
+            var bestCount = 0
+            for (y in 0 until isolatedHdr.height) {
+                var litCols = 0
+                for (x in 0 until isolatedHdr.width) {
+                    if (Color.red(isolatedHdr.getPixel(x, y)) >= 20) litCols++
+                }
+                if (litCols > bestCount) {
+                    bestCount = litCols
+                    bestRow = y
+                }
+            }
+            assertTrue("Expected wide horizontal stroke on '一' (>= 80px), got $bestCount px at row=$bestRow", bestRow >= 0 && bestCount >= 80)
+            val rowLuma = (0 until isolatedHdr.width)
+                .map { x -> x to Color.red(isolatedHdr.getPixel(x, bestRow)) }
+                .filter { it.second >= 25 }
+            // 剔除左右各 4px 抗锯齿端帽，仅检验实心笔画内部的连续像素斜坡。
+            val interior = rowLuma.subList(4, rowLuma.size - 4).map { it.second }
+            assertTrue("Interior stroke span must cover >= 60px, got ${interior.size}", interior.size >= 60)
+            assertTrue("Interior stroke must ramp L->R smoothly (start=${interior.first()}, end=${interior.last()})", interior.last() - interior.first() >= 100)
+            val maxAdjacentDelta = (1 until interior.size).maxOf { kotlin.math.abs(interior[it] - interior[it - 1]) }
+            assertTrue(
+                "Adjacent pixel luminance step inside 44sp stroke must stay <= 6 (no discrete banding cliffs), got maxDelta=$maxAdjacentDelta sample=${interior.take(30)}",
+                maxAdjacentDelta <= 6,
+            )
+            // 验证相邻像素不再出现 5px 宽的平台后再断崖跳变：至少 60% 像素呈现逐像素增量变化。
+            val distinctLevels = interior.toSet().size
+            assertTrue(
+                "Expected truly continuous per-pixel ramp (>= 45 distinct brightness levels across ${interior.size}px), got $distinctLevels",
+                distinctLevels >= 45,
+            )
+        } finally {
+            bmp.recycle()
+            isolatedHdr.recycle()
             LyriconDataBridge.currentPosition = 0L
         }
     }

@@ -84,6 +84,7 @@ POLICY_FILES = (
     "ApplePronunciationVisibilityPolicy.kt",
     "AppleSystemFontWeightPolicy.kt",
     "ChineseLyricsPolicy.kt",
+    "CjkLyricsHighlightPolicy.kt",
     "LyricMetadataKeys.kt",
     "OnlineTranslationContentPolicy.kt",
     "OnlineTranslationMatchStats.kt",

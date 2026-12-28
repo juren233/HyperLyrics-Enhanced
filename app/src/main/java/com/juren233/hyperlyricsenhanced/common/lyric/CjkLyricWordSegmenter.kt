@@ -246,6 +246,38 @@ internal object CjkLyricWordSegmenter {
         ensureBundleLoaded(context)
     }
 
+    /** 供核心类加载器内的官方 Provider Pack 通过 [CjkLyricsHighlightPolicy] 跨包复用离线分词预热。 */
+    @JvmStatic
+    fun warmUpFromHostBridge(context: Context, apkPath: String?) {
+        setModuleApkPath(apkPath)
+        warmUp(context)
+    }
+
+    /** 供 [CjkLyricsHighlightPolicy] 跨包复用核心完整 jieba + HMM + BudouX 分词，返回 `[start, endInclusive, ...]`。 */
+    @JvmStatic
+    fun segmentRangesBridge(
+        text: String,
+        languageOrdinal: Int,
+        softBreakAfter: BooleanArray?,
+    ): IntArray {
+        val language = when (languageOrdinal) {
+            CjkLyricsHighlightPolicy.LANGUAGE_JAPANESE -> CjkLanguage.JAPANESE
+            CjkLyricsHighlightPolicy.LANGUAGE_KOREAN -> CjkLanguage.KOREAN
+            else -> CjkLanguage.CHINESE
+        }
+        val ranges = segmentRanges(
+            text = text,
+            language = language,
+            softBreakAfter = softBreakAfter,
+        )
+        val out = IntArray(ranges.size * 2)
+        for (i in ranges.indices) {
+            out[i * 2] = ranges[i].first
+            out[i * 2 + 1] = ranges[i].last
+        }
+        return out
+    }
+
     internal fun setTestDictionary(entries: Map<String, Int>, idioms: Set<String> = emptySet()) {
         val compiled = compileDictionary(
             entries.entries.asSequence().map { (word, weight) ->
