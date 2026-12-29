@@ -84,7 +84,7 @@ object ProviderProcessExit {
             // 仅 debug 构建记录，走 HookLogger 以便出现在导出的模块日志里；
             // 直连失败会回退到建系统 Context 的旧路径。
             if (BuildConfig.DEBUG) {
-                HookLogger.w(TAG, "直连 ActivityManager 查询退出原因失败，回退 Context 路径", it)
+                HookLogger.w(TAG, "[debug] 直连 ActivityManager 查询退出原因失败，回退 Context 路径", it)
             }
         }.getOrNull()
 

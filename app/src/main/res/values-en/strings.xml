@@ -1474,6 +1474,14 @@
     <string name="log_analysis_feature_aod_focus">The AOD focus notification style</string>
     <string name="log_analysis_action_post_notification">Allow notifications</string>
     <string name="log_analysis_action_listener">Allow notification access</string>
+    <string name="log_analysis_action_autostart">Open Auto-Start settings</string>
+    <string name="log_analysis_autostart_title_disabled">App Auto-Start is off</string>
+    <string name="log_analysis_autostart_title_check">Enable App Auto-Start</string>
+    <string name="log_analysis_autostart_body_disabled">App Auto-Start is currently off for this app. After the app is cleared in the background or the device restarts, Custom AOD focus notification song info may fail to recover automatically.</string>
+    <string name="log_analysis_autostart_body_disabled_sysui_denied">System UI cannot grant auto-start automatically on this system, and App Auto-Start is currently off for this app. After the app is cleared in the background or the device restarts, Custom AOD focus notification song info may fail to recover automatically.</string>
+    <string name="log_analysis_autostart_body_check">System UI lacks permission to grant auto-start automatically, so Custom AOD focus notification recovery falls back to app-side rebinding. Make sure App Auto-Start is enabled for HyperLyrics Enhanced so song info can recover after background cleanup.</string>
+    <string name="log_analysis_autostart_steps">Tap \"Open Auto-Start settings\" and turn on Auto-Start for HyperLyrics Enhanced.</string>
+    <string name="log_analysis_evidence_autostart_disabled">MIUI App Auto-Start is off for this app</string>
     <string name="log_analysis_open_settings_failed">Failed to open system settings</string>
 
     <string name="log_analysis_evidence_installed">Installed version: %1$d</string>

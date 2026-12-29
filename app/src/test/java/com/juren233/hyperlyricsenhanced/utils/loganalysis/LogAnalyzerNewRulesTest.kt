@@ -550,6 +550,174 @@ class LogAnalyzerNewRulesTest {
         assertTrue(analyze(healthyBoot).noneOf<LogFinding.PluginNeedsRepair>())
     }
 
+    // ---------------- 椒盐音乐按版本判定免插件 ----------------
+
+    @Test
+    fun saltPlayer_nativeLyriconVersion_noPluginWarningAndSkippedAsNoPluginNeeded() {
+        val env = env().copy(
+            activePlayerPackage = "com.salt.music",
+            activePlayerVersionName = "13.1.0",
+            installedPluginIds = setOf("netease"),
+            enabledPluginIds = setOf("netease"),
+        )
+        val findings = analyze(healthyBoot, env)
+        assertTrue(findings.noneOf<LogFinding.PlayerWithoutPlugin>())
+        val report = LogAnalyzer.report(scan(healthyBoot), env)
+        assertEquals(LogCheckStatus.SKIPPED, report[LogCheck.PLUGIN].status)
+        assertEquals(LogCheckSkipReason.PLAYER_HAS_NO_PLUGIN, report[LogCheck.PLUGIN].skipReason)
+    }
+
+    @Test
+    fun saltPlayer_legacyVersion_stillPromptsForPlugin() {
+        val env = env().copy(
+            activePlayerPackage = "com.salt.music",
+            activePlayerVersionName = "12.1.1",
+            installedPluginIds = setOf("netease"),
+            enabledPluginIds = setOf("netease"),
+        )
+        val finding = analyze(healthyBoot, env).single<LogFinding.PlayerWithoutPlugin>()
+        assertEquals("salt-player", finding.pluginId)
+        assertFalse(finding.pluginInstalled)
+    }
+
+    // ---------------- 自定义 AOD 焦点通知自启动恢复 ----------------
+
+    private val aodAutoStartAndRebindDenied = sysUi(
+        "09:52:02.000",
+        'W',
+        "ClassicAodFocusRecovery",
+        "当前 SystemUI 进程无直接重绑焦点通知服务权限 (uid=10230)，同时缺少 MANAGE_APP_OPS_MODES 权限，改由应用侧按需重绑",
+    )
+    private val aodDirectRebindOnlyDenied = sysUi(
+        "09:52:02.000",
+        'W',
+        "ClassicAodFocusRecovery",
+        "当前 SystemUI 进程无直接重绑焦点通知服务权限 (uid=10230)，改由应用侧按需重绑",
+    )
+
+    @Test
+    fun aodAutoStart_deniedAndDisabled_reportsActionableWarningWithoutUnrecognizedCount() {
+        val env = env().copy(
+            aodFocusNotificationEnabled = true,
+            fullScreenAodActive = false,
+            autoStartEnabled = false,
+        )
+        val lines = healthyBoot + aodAutoStartAndRebindDenied
+        val findings = analyze(lines, env)
+        val finding = findings.single<LogFinding.AutoStartMissing>()
+        assertTrue(finding.confirmedDisabled)
+        assertTrue(finding.sysUiPermissionDenied)
+        assertEquals(listOf<LogFixAction>(LogFixAction.OpenAutoStartSettings), finding.actions)
+        assertTrue(finding.evidence.contains(LogEvidence.AutoStartDisabled))
+        assertTrue(finding.evidence.contains(LogEvidence.Line(aodAutoStartAndRebindDenied)))
+        assertTrue(findings.noneOf<LogFinding.UnrecognizedProblems>())
+        val report = LogAnalyzer.report(scan(lines), env)
+        assertEquals(LogCheckStatus.WARNING, report[LogCheck.FEATURES].status)
+        assertEquals(LogCheckStatus.PASS, report[LogCheck.LOGS].status)
+    }
+
+    @Test
+    fun aodAutoStart_deniedAndUnknownState_promptsUserToVerifyAutoStart() {
+        val env = env().copy(
+            aodFocusNotificationEnabled = true,
+            fullScreenAodActive = false,
+            autoStartEnabled = null,
+        )
+        val lines = healthyBoot + aodAutoStartAndRebindDenied
+        val findings = analyze(lines, env)
+        val finding = findings.single<LogFinding.AutoStartMissing>()
+        assertFalse(finding.confirmedDisabled)
+        assertTrue(finding.sysUiPermissionDenied)
+        assertEquals(listOf<LogEvidence>(LogEvidence.Line(aodAutoStartAndRebindDenied)), finding.evidence)
+        assertTrue(findings.noneOf<LogFinding.UnrecognizedProblems>())
+    }
+
+    @Test
+    fun aodAutoStart_disabledWithoutSysUiDeniedLog_marksSysUiPermissionDeniedFalse() {
+        val env = env().copy(
+            aodFocusNotificationEnabled = true,
+            fullScreenAodActive = false,
+            autoStartEnabled = false,
+        )
+        val findings = analyze(healthyBoot, env)
+        val finding = findings.single<LogFinding.AutoStartMissing>()
+        assertTrue(finding.confirmedDisabled)
+        assertFalse(finding.sysUiPermissionDenied)
+        assertEquals(listOf<LogEvidence>(LogEvidence.AutoStartDisabled), finding.evidence)
+    }
+
+    @Test
+    fun aodAutoStart_alreadyEnabled_noWarningAndNotCountedAsUnrecognized() {
+        val env = env().copy(
+            aodFocusNotificationEnabled = true,
+            fullScreenAodActive = false,
+            autoStartEnabled = true,
+        )
+        val findings = analyze(healthyBoot + aodAutoStartAndRebindDenied, env)
+        assertEquals(emptyList<LogFinding>(), findings)
+    }
+
+    @Test
+    fun aodAutoStart_fullScreenAodActive_noWarningAndNotCountedAsUnrecognized() {
+        val env = env().copy(
+            aodFocusNotificationEnabled = true,
+            fullScreenAodActive = true,
+            autoStartEnabled = false,
+        )
+        val findings = analyze(healthyBoot + aodAutoStartAndRebindDenied, env)
+        assertEquals(emptyList<LogFinding>(), findings)
+    }
+
+    @Test
+    fun aodDirectRebindFallbackOnly_notCountedAsUnrecognizedAndNoAutoStartWarning() {
+        val env = env().copy(
+            aodFocusNotificationEnabled = true,
+            fullScreenAodActive = false,
+            autoStartEnabled = null,
+        )
+        val findings = analyze(healthyBoot + aodDirectRebindOnlyDenied, env)
+        assertEquals(emptyList<LogFinding>(), findings)
+    }
+
+    @Test
+    fun autoStartHelper_parsesAppOpsOutputAndModes() {
+        assertEquals(
+            true,
+            com.juren233.hyperlyricsenhanced.utils.AutoStartSettingsHelper.parseAppOpsGetOutput(
+                "MIUIOP(10008): allow; time=+46m18s68ms ago",
+            ),
+        )
+        assertEquals(
+            false,
+            com.juren233.hyperlyricsenhanced.utils.AutoStartSettingsHelper.parseAppOpsGetOutput(
+                "MIUIOP(10008): ignore",
+            ),
+        )
+        assertEquals(
+            false,
+            com.juren233.hyperlyricsenhanced.utils.AutoStartSettingsHelper.parseAppOpsGetOutput(
+                "MIUIOP(10008): default",
+            ),
+        )
+        assertNull(
+            com.juren233.hyperlyricsenhanced.utils.AutoStartSettingsHelper.parseAppOpsGetOutput(
+                "No operations.",
+            ),
+        )
+        assertEquals(
+            true,
+            com.juren233.hyperlyricsenhanced.utils.AutoStartSettingsHelper.interpretAppOpsMode(
+                android.app.AppOpsManager.MODE_ALLOWED,
+            ),
+        )
+        assertEquals(
+            false,
+            com.juren233.hyperlyricsenhanced.utils.AutoStartSettingsHelper.interpretAppOpsMode(
+                android.app.AppOpsManager.MODE_IGNORED,
+            ),
+        )
+    }
+
     // ---------------- 检查项归类 ----------------
 
     @Test
@@ -592,7 +760,8 @@ class LogAnalyzerNewRulesTest {
             "root/lyricon/central/EmbeddedLyriconCentralController.kt" to listOf("\"EmbeddedLyriconCentral\"", "内嵌 Lyricon Central 启动失败", "内嵌 Lyricon Central 已启动"),
             "root/source/LyricInfoSource.kt" to listOf("数据源启动失败"),
             "root/island/SystemUIHookRegistry.kt" to listOf("注入超级岛插件失败", "超级岛 Hook 已初始化"),
-            "root/aitrans/OpenAiTranslationClient.kt" to listOf("翻译请求失败: code=", "翻译网络请求异常", "翻译连接意外关闭: reason=EOF", "翻译响应为空"),
+            "root/aitrans/OpenAiTranslationClient.kt" to listOf("翻译请求失败: code=", "翻译网络请求异常", "翻译连接意外关闭: reason=EOF", "翻译响应为空", "跳过翻译请求: reason=missing_api_key"),
+            "root/aitrans/AITranslator.kt" to listOf("跳过翻译：配置不完整", "翻译失败：未能获取到 "),
             "root/aitrans/AITranslationResponseParser.kt" to listOf("翻译响应缺少 JSON: body="),
             "root/aitrans/AiTranslationHealthLog.kt" to listOf("\"OpenAiTranslationClient\"", "\"翻译请求成功\""),
             "root/utils/FontHelper.kt" to listOf("自定义字体文件不存在或无法读取：", "无法从文件创建字体：", "小米窄字体文件不存在或无法读取：", "无法创建窄字体：", "(存在: ", "，原因: "),
@@ -608,16 +777,43 @@ class LogAnalyzerNewRulesTest {
             "root/island/IslandRealRhythm.kt" to listOf("\"真实律动状态: \${state.name}", "真实律动 Visualizer 启动失败"),
             "root/island/IslandRealRhythmModel.kt" to listOf("START_FAILED(", "NO_CALLBACK(", "NO_ENERGY(", "RUNNING("),
             "root/aitrans/AITranslationCache.kt" to listOf("查询翻译缓存失败", "写入翻译缓存失败", "清空翻译缓存数据库失败", "翻译缓存读取已恢复", "翻译缓存写入已恢复"),
-            "utils/loganalysis/ModuleLogScan.kt" to listOf("DEBUG_ONLY_PREFIX = \"[debug]\""),
+            "utils/loganalysis/ModuleLogScan.kt" to listOf("DEBUG_ONLY_PREFIX = \"[debug]\"", "LEGACY_ORIGINAL_FAILURE_PREFIX = \"官方 Provider 拦截的原方法抛出异常，已原样抛出:\""),
             // 不计数的诊断输出必须真的只在 debug 包里写。
+            "provider/OfficialProviderHookHost.kt" to listOf("if (BuildConfig.DEBUG)", "[debug] 官方 Provider 拦截的原方法抛出异常，已原样抛出: "),
+            "provider/ProviderProcessExit.kt" to listOf("if (BuildConfig.DEBUG)", "[debug] 直连 ActivityManager 查询退出原因失败，回退 Context 路径"),
             "root/source/LyriconSource.kt" to listOf("if (BuildConfig.DEBUG) HookLogger.w(TAG, \"[debug] \$message\")"),
+            "root/source/MediaSessionLyricsFetcher.kt" to listOf("if (BuildConfig.DEBUG) HookLogger.w(TAG, \"[debug] 逐字升级搜索源失败", "if (BuildConfig.DEBUG) HookLogger.w(TAG, \"[debug] 取词失败"),
+            "root/island/IslandBackgroundTraceDiagnostics.kt" to listOf("if (!BuildConfig.DEBUG) return", "[debug] 跳过胶囊绘制追踪: "),
+            "root/island/IslandOverlapDiagnostics.kt" to listOf("if (!BuildConfig.DEBUG) return", "[debug] snapshot_error "),
+            "root/island/IslandLyricTextInjector.kt" to listOf("if (BuildConfig.DEBUG && changed)", "[debug] 超级岛重叠注入取证失败", "[debug] 超级岛重叠内容取证失败"),
+            "root/island/IslandWidthHooker.kt" to listOf("if (BuildConfig.DEBUG)", "[debug] 超级岛重叠前置取证失败", "[debug] 超级岛重叠宽度取证失败"),
+            "root/island/IslandAlbumCoverGradientState.kt" to listOf("if (BuildConfig.DEBUG)", "[debug] 渐变封面坐标持续变化", "[debug] 渐变封面等待稳定岛坐标超时"),
+            "root/island/touch/IslandMediaOutput.kt" to listOf("if (BuildConfig.DEBUG)", "[debug] 音乐流转诊断安装失败"),
+            "root/mediacard/notification/NotificationMediaAodStandbyOverlay.kt" to listOf("if (BuildConfig.DEBUG)", "[debug] chargingLayer ViewTreeObserver 不可用"),
+            "root/mediacard/notification/NotificationMediaAodStandbySystemGuards.kt" to listOf("if (BuildConfig.DEBUG)", "[debug] 安装 Standby KeyguardLifecycleHandler.handleMessage 唤醒监控 Hook 失败", "[debug] 安装 Standby DeviceEntryFaceAuthRepositoryImpl.requestAuthenticate 人脸屏蔽 Hook 失败"),
             "root/utils/RuntimePerfDiagnostics.kt" to listOf("private const val TAG = \"RuntimePerfDiag\"", "PREFIX = \"[RUNTIME_PERF_DIAG]\"", "if (!BuildConfig.DEBUG) return"),
             "root/utils/CoverColorDiagnostics.kt" to listOf("private const val TAG = \"CoverColorDiagnostic\"", "if (!BuildConfig.DEBUG) return"),
             "root/mediacard/notification/NotificationMediaCoverStyleHooker.kt" to listOf("跳过通知中心媒体封面 Hook", "安装通知中心媒体封面 Hook 失败", "通知中心媒体封面 Hook 安装不完整", "通知中心媒体封面 Hook 已初始化"),
+            "root/ClassicAodFocusNotificationRecovery.kt" to listOf("private const val TAG = \"ClassicAodFocusRecovery\"", "当前 SystemUI 进程缺少 MANAGE_APP_OPS_MODES 权限", "当前 SystemUI 进程无直接重绑焦点通知服务权限", "缺少 MANAGE_APP_OPS_MODES 权限"),
         )
         expected.forEach { (path, texts) ->
             val source = File(root + path).readText()
             texts.forEach { assertTrue("$path 里找不到「$it」", source.contains(it)) }
+        }
+        val debugRoot = "src/debug/java/com/juren233/hyperlyricsenhanced/"
+        mapOf(
+            "root/diagnostics/SystemUiLyricDiagnostics.kt" to listOf("[debug] 注册 SystemUI 诊断 IPC 失败"),
+            "root/diagnostics/SystemUiLyricDiagnosticsPublisher.kt" to listOf(
+                "[debug] 拒绝诊断请求: reason=app_uid_unavailable",
+                "[debug] 拒绝未知 UID 诊断请求: ",
+                "[debug] 拒绝非 HyperLyrics 诊断请求: ",
+                "[debug] 拒绝异常包名诊断请求: ",
+                "[debug] 读取 SystemUI 诊断快照失败",
+                "[debug] 回传 SystemUI 诊断快照失败",
+            ),
+        ).forEach { (path, texts) ->
+            val source = File(debugRoot + path).readText()
+            texts.forEach { assertTrue("debug/$path 里找不到「$it」", source.contains(it)) }
         }
     }
 }

@@ -90,24 +90,24 @@ internal class SystemUiLyricDiagnosticsPublisher(
         if (released) return
         val expectedUid = resolveExpectedUid(context)
         if (expectedUid < 0) {
-            HookLogger.w(TAG, "拒绝诊断请求: reason=app_uid_unavailable")
+            HookLogger.w(TAG, "[debug] 拒绝诊断请求: reason=app_uid_unavailable")
             return
         }
         if (sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             if (senderUid < 0) {
-                HookLogger.w(TAG, "拒绝未知 UID 诊断请求: senderUid=$senderUid")
+                HookLogger.w(TAG, "[debug] 拒绝未知 UID 诊断请求: senderUid=$senderUid")
                 return
             }
             if (senderUid != expectedUid) {
-                HookLogger.w(TAG, "拒绝非 HyperLyrics 诊断请求: senderUid=$senderUid expectedUid=$expectedUid")
+                HookLogger.w(TAG, "[debug] 拒绝非 HyperLyrics 诊断请求: senderUid=$senderUid expectedUid=$expectedUid")
                 return
             }
             if (senderPackage != null && senderPackage != SystemUiLyricDiagnosticsIpc.APP_PACKAGE) {
-                HookLogger.w(TAG, "拒绝异常包名诊断请求: senderPackage=$senderPackage")
+                HookLogger.w(TAG, "[debug] 拒绝异常包名诊断请求: senderPackage=$senderPackage")
                 return
             }
         } else if (senderUid >= 0 && senderUid != expectedUid) {
-            HookLogger.w(TAG, "拒绝非 HyperLyrics 诊断请求: senderUid=$senderUid expectedUid=$expectedUid")
+            HookLogger.w(TAG, "[debug] 拒绝非 HyperLyrics 诊断请求: senderUid=$senderUid expectedUid=$expectedUid")
             return
         }
 
@@ -117,7 +117,7 @@ internal class SystemUiLyricDiagnosticsPublisher(
         }
 
         val payload = runCatching { snapshotProvider() }
-            .onFailure { HookLogger.w(TAG, "读取 SystemUI 诊断快照失败", it) }
+            .onFailure { HookLogger.w(TAG, "[debug] 读取 SystemUI 诊断快照失败", it) }
             .getOrNull()
         if (payload == null) {
             sendError(request, "snapshot_capture_failed")
@@ -140,7 +140,7 @@ internal class SystemUiLyricDiagnosticsPublisher(
                 SystemUiLyricDiagnosticsIpc.encodeOkBundle(request.requestId, host, encoded),
             )
         }.onFailure { error ->
-            HookLogger.w(TAG, "回传 SystemUI 诊断快照失败", error)
+            HookLogger.w(TAG, "[debug] 回传 SystemUI 诊断快照失败", error)
         }
     }
 

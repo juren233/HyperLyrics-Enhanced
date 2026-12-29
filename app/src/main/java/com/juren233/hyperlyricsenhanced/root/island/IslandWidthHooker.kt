@@ -114,7 +114,7 @@ internal object IslandWidthHooker {
                 lyricWidthCalculationActive = true
                 if (BuildConfig.DEBUG) {
                     runCatching { IslandOverlapDiagnostics.beforeWidthCalculation(contentView) }
-                        .onFailure { HookLogger.w(TAG, "超级岛重叠前置取证失败: ${it.javaClass.simpleName}") }
+                        .onFailure { HookLogger.w(TAG, "[debug] 超级岛重叠前置取证失败: ${it.javaClass.simpleName}") }
                     IslandBackgroundTraceDiagnostics.event(
                         "宽度计算开始",
                         contentView,
@@ -159,7 +159,7 @@ internal object IslandWidthHooker {
                 if (lyricIslandCalculation) {
                     hookedContentView?.let { view ->
                         runCatching { IslandOverlapDiagnostics.afterWidthCalculation(view, result) }
-                            .onFailure { HookLogger.w(TAG, "超级岛重叠宽度取证失败: ${it.javaClass.simpleName}") }
+                            .onFailure { HookLogger.w(TAG, "[debug] 超级岛重叠宽度取证失败: ${it.javaClass.simpleName}") }
                     }
                 }
                 IslandBackgroundTraceDiagnostics.event(

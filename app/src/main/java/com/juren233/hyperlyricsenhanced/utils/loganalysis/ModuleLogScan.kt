@@ -230,7 +230,17 @@ internal class ModuleLogScan {
         /** RuntimePerfDiagnostics 的输出前缀，start() 里 `if (!BuildConfig.DEBUG) return`，只有 debug 包会写。 */
         const val RUNTIME_PERF_DIAG_PREFIX = "[RUNTIME_PERF_DIAG]"
 
-        val DEBUG_ONLY_MESSAGE_PREFIXES = listOf(DEBUG_ONLY_PREFIX, RUNTIME_PERF_DIAG_PREFIX)
+        /**
+         * OfficialProviderHookHost.onOriginalFailure 历史旧行（现已带 `[debug]` 前缀）：
+         * 仅在 `BuildConfig.DEBUG` 下记录宿主原方法自身抛出的异常，不属模块问题。
+         */
+        const val LEGACY_ORIGINAL_FAILURE_PREFIX = "官方 Provider 拦截的原方法抛出异常，已原样抛出:"
+
+        val DEBUG_ONLY_MESSAGE_PREFIXES = listOf(
+            DEBUG_ONLY_PREFIX,
+            RUNTIME_PERF_DIAG_PREFIX,
+            LEGACY_ORIGINAL_FAILURE_PREFIX,
+        )
 
         /** CoverColorDiagnostics：每个入口 `if (!BuildConfig.DEBUG) return`，w 级只是记录封面色切换，不是问题。 */
         val DEBUG_ONLY_TAGS = setOf("CoverColorDiagnostic")

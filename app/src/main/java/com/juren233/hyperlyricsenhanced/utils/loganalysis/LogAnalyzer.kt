@@ -45,10 +45,16 @@ internal data class LogAnalysisEnvironment(
     /** 查询进程名当前的 pid；查不到时返回 null（未知），进程不存在时返回空集合。 */
     val pidsOfProcess: (String) -> Set<Int>?,
     val activePlayerPackage: String?,
+    /** 当前播放音乐 App 的 versionName；查不到时为 null。用于按版本判断免插件（如椒盐音乐 >= 12.2.0）。 */
+    val activePlayerVersionName: String? = null,
     val installedPluginIds: Set<String>,
     val enabledPluginIds: Set<String>,
     val dynamicIslandEnabled: Boolean,
     val aodFocusNotificationEnabled: Boolean,
+    /** 系统当前是否开启了「锁屏全屏 AOD」（full_screen_aod_on == 1）；开启时自定义 AOD 焦点通知被隔离停用。 */
+    val fullScreenAodActive: Boolean = false,
+    /** 本应用的 MIUI「应用自启动」(MIUIOP 10008) 状态；查不到或非小米系统时为 null。 */
+    val autoStartEnabled: Boolean? = null,
     val hasPostNotificationPermission: Boolean,
     val hasNotificationListenerAccess: Boolean,
     /** 「歌词设置 → 翻译 → OpenAI 翻译」的开关和必填项；没开时为 null。 */
@@ -170,6 +176,7 @@ internal sealed interface LogEvidence {
     data object AiTranslationConfigIncomplete : LogEvidence
     data class SuperLyricServiceCheck(val found: Boolean) : LogEvidence
     data class PluginFileBroken(val pluginName: String) : LogEvidence
+    data object AutoStartDisabled : LogEvidence
 }
 
 /** 卡片上的一键处理。 */
@@ -182,6 +189,7 @@ internal sealed interface LogFixAction {
     data object OpenPluginManager : LogFixAction
     data object OpenAppNotificationSettings : LogFixAction
     data object OpenNotificationListenerSettings : LogFixAction
+    data object OpenAutoStartSettings : LogFixAction
     data object RepairPlugins : LogFixAction
     /** 「歌词设置」页，AI 翻译在「翻译」组里。 */
     data object OpenAiTranslationSettings : LogFixAction
@@ -432,6 +440,19 @@ internal sealed interface LogFinding {
             if (missingNotificationListener) add(LogFixAction.OpenNotificationListenerSettings)
         }
     }
+
+    /**
+     * 自定义 AOD 焦点通知启用且未处于全屏 AOD 时，系统界面无法自动授予自启动权限或检测到应用自启动未开启。
+     * 用户手动开启本应用的「应用自启动」即可解决，开启后不再提示。
+     */
+    data class AutoStartMissing(
+        val confirmedDisabled: Boolean,
+        val sysUiPermissionDenied: Boolean = false,
+        override val evidence: List<LogEvidence>,
+    ) : LogFinding {
+        override val severity = LogFindingSeverity.WARNING
+        override val actions = listOf<LogFixAction>(LogFixAction.OpenAutoStartSettings)
+    }
 }
 
 /**
@@ -475,6 +496,7 @@ internal object LogAnalyzer {
         SystemFeature.entries.forEach { feature -> featureUnsupported(scan, env, feature)?.let(::add) }
         realRhythmNoSpectrum(scan, env)?.let(::add)
         translationCacheFailing(scan, env)?.let(::add)
+        autoStartMissing(scan, env)?.let(::add)
         notificationAccessMissing(env)?.let(::add)
         unrecognizedProblems(scan, env)?.let(::add)
     }.sortedBy { it.severity.ordinal }
@@ -508,8 +530,7 @@ internal object LogAnalyzer {
             } else {
                 LogCheckSkipReason.PLAYBACK_DETECTION_UNAVAILABLE
             }
-            OfficialProviderCatalog.definitionForPackage(player)
-                ?.takeIf { OfficialProviderCatalog.shouldShowInDownloadList(it.id) } == null ->
+            !OfficialProviderCatalog.requiresPluginForPlayer(player, env.activePlayerVersionName) ->
                 LogCheckSkipReason.PLAYER_HAS_NO_PLUGIN
             else -> null
         }
@@ -558,7 +579,8 @@ internal object LogAnalyzer {
                         findings.filter {
                             it is LogFinding.AiTranslationFailing || it is LogFinding.CustomFontUnreadable ||
                                 it is LogFinding.SuperLyricUnavailable || it is LogFinding.FeatureUnsupported ||
-                                it is LogFinding.RealRhythmNoSpectrum || it is LogFinding.TranslationCacheFailing
+                                it is LogFinding.RealRhythmNoSpectrum || it is LogFinding.TranslationCacheFailing ||
+                                it is LogFinding.AutoStartMissing
                         },
                         when {
                             inactive -> LogCheckSkipReason.MODULE_INACTIVE
@@ -1099,9 +1121,9 @@ internal object LogAnalyzer {
 
     private fun playerWithoutPlugin(scan: ModuleLogScan, env: LogAnalysisEnvironment): LogFinding? {
         val player = env.activePlayerPackage?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        if (!OfficialProviderCatalog.requiresPluginForPlayer(player, env.activePlayerVersionName)) return null
         val definition = OfficialProviderCatalog.definitionForPackage(player) ?: return null
         if (definition.id in env.enabledPluginIds) return null
-        if (!OfficialProviderCatalog.shouldShowInDownloadList(definition.id)) return null
         val installed = definition.id in env.installedPluginIds
         val evidence = buildList {
             add(LogEvidence.PlayingWithoutPlugin(player, definition.id, installed))
@@ -1112,6 +1134,35 @@ internal object LogAnalyzer {
             pluginId = definition.id,
             pluginName = definition.displayName,
             pluginInstalled = installed,
+            evidence = evidence,
+        )
+    }
+
+    /**
+     * 规则 11：开启了自定义 AOD 焦点通知且未启用锁屏全屏 AOD，但系统界面因权限限制无法自动授予自启动，
+     * 或现场检测到本应用未开启「应用自启动」。若自启动已开启，应用侧按需重绑不阻塞正常功能，直接通过。
+     */
+    private fun autoStartMissing(scan: ModuleLogScan, env: LogAnalysisEnvironment): LogFinding? {
+        if (!env.aodFocusNotificationEnabled || env.fullScreenAodActive) return null
+        if (env.autoStartEnabled == true) return null
+        val sysUiDenied = if (env.logSource == ModuleLogSourceStatus.Ok) {
+            currentSignal(
+                scan,
+                currentSystemUiPids(scan, env),
+                LogSignal.CLASSIC_AOD_AUTOSTART_PERMISSION_DENIED,
+            )
+        } else {
+            null
+        }
+        val confirmedDisabled = env.autoStartEnabled == false
+        if (!confirmedDisabled && sysUiDenied == null) return null
+        val evidence = buildList {
+            if (confirmedDisabled) add(LogEvidence.AutoStartDisabled)
+            sysUiDenied?.let { add(LogEvidence.Line(it.raw)) }
+        }
+        return LogFinding.AutoStartMissing(
+            confirmedDisabled = confirmedDisabled,
+            sysUiPermissionDenied = sysUiDenied != null,
             evidence = evidence,
         )
     }

@@ -225,13 +225,13 @@ internal class GradientCoverState(
                     removePreDrawObserver()
                 } else if (observationFrames >= IslandAlbumCoverStyleHooker.MAX_OBSERVATION_FRAMES) {
                     if (BuildConfig.DEBUG) {
-                        HookLogger.w(IslandAlbumCoverStyleHooker.TAG, "渐变封面坐标持续变化，不显示中间位移")
+                        HookLogger.w(IslandAlbumCoverStyleHooker.TAG, "[debug] 渐变封面坐标持续变化，不显示中间位移")
                     }
                     removePreDrawObserver()
                 }
             } else if (observationFrames >= IslandAlbumCoverStyleHooker.MAX_OBSERVATION_FRAMES) {
                 if (BuildConfig.DEBUG) {
-                    HookLogger.w(IslandAlbumCoverStyleHooker.TAG, "渐变封面等待稳定岛坐标超时，保留原生封面")
+                    HookLogger.w(IslandAlbumCoverStyleHooker.TAG, "[debug] 渐变封面等待稳定岛坐标超时，保留原生封面")
                 }
                 removePreDrawObserver()
             }

@@ -187,7 +187,12 @@ class LogAnalysisCardPreviewTest {
             putInt(UIConstants.KEY_THEME_MODE, themeMode)
         }
         val pm = shadowOf(activity.packageManager)
-        listOf("com.apple.android.music" to "Apple Music", "com.netease.cloudmusic" to "网易云音乐", "com.android.systemui" to "系统界面")
+        listOf(
+            "com.apple.android.music" to "Apple Music",
+            "com.netease.cloudmusic" to "网易云音乐",
+            "com.salt.music" to "Salt Player",
+            "com.android.systemui" to "系统界面",
+        )
             .forEach { (pkg, label) ->
                 pm.installPackage(
                     PackageInfo().apply {
@@ -363,6 +368,52 @@ class LogAnalysisCardPreviewTest {
         }
         renderContent(5, "crash-both-dark", fullWindow = true) {
             LogAnalysisPageContent(LogAnalysisUiState(bothReport), onAnalyze = {}, expandedEvidenceIndex = 1, debugBuild = false)
+        }
+    }
+
+    /** 自定义AOD应用自启动缺失卡片预览：确认关闭（浅色收起/展开 + 深色展开）与状态未知提醒（浅色展开）。 */
+    @Test
+    @Config(qualifiers = "zh-rCN-w393dp-h1260dp-xxhdpi")
+    fun previewAutoStartMissingDetailPage() {
+        val scan = ModuleLogScan().apply {
+            (afterRestart + listOf(
+                sysUi(
+                    "09:52:01.204",
+                    'W',
+                    "ClassicAodFocusRecovery",
+                    "当前 SystemUI 进程无直接重绑焦点通知服务权限 (uid=10230)，同时缺少 MANAGE_APP_OPS_MODES 权限，改由应用侧按需重绑",
+                ),
+            )).forEach(::acceptLine)
+        }
+        val baseEnv = env(
+            listener = true,
+            scope = setOf("com.android.systemui", "com.apple.android.music", "com.netease.cloudmusic"),
+            pids = mapOf("com.android.systemui" to setOf(24949), "com.apple.android.music" to setOf(25914)),
+        ).copy(
+            activePlayerPackage = "com.salt.music",
+            activePlayerVersionName = "13.1.0",
+            aodFocusNotificationEnabled = true,
+            fullScreenAodActive = false,
+        )
+        val disabledReport = LogAnalyzer.report(scan, baseEnv.copy(autoStartEnabled = false))
+        val checkReport = LogAnalyzer.report(scan, baseEnv.copy(autoStartEnabled = null))
+
+        assertEquals(0, disabledReport.errorCount)
+        assertEquals(1, disabledReport.warningCount)
+        assertEquals(0, checkReport.errorCount)
+        assertEquals(1, checkReport.warningCount)
+
+        renderContent(1, "autostart-disabled-light", fullWindow = true) {
+            LogAnalysisPageContent(LogAnalysisUiState(disabledReport), onAnalyze = {}, debugBuild = false)
+        }
+        renderContent(1, "autostart-disabled-expanded-light", fullWindow = true) {
+            LogAnalysisPageContent(LogAnalysisUiState(disabledReport), onAnalyze = {}, expandedEvidenceIndex = 0, debugBuild = false)
+        }
+        renderContent(5, "autostart-disabled-expanded-dark", fullWindow = true) {
+            LogAnalysisPageContent(LogAnalysisUiState(disabledReport), onAnalyze = {}, expandedEvidenceIndex = 0, debugBuild = false)
+        }
+        renderContent(1, "autostart-check-expanded-light", fullWindow = true) {
+            LogAnalysisPageContent(LogAnalysisUiState(checkReport), onAnalyze = {}, expandedEvidenceIndex = 0, debugBuild = false)
         }
     }
 }

@@ -391,7 +391,7 @@ internal fun LyriconSource.logPlayerVersionSnapshot(
     }.onFailure { error ->
         val key = "$playerPackageName|unavailable|$providerPackageName|$processName"
         if (!loggedPlayerVersionSnapshots.add(key)) return@onFailure
-        HookLogger.w(
+        HookLogger.i(
             LyriconSource.TAG,
             "[PlayerVersionDiag] stage=active_player_snapshot, result=unavailable, " +
                 "source=$source, player=$playerPackageName, provider=$providerPackageName, " +

@@ -33,6 +33,23 @@ internal enum class LogSignal(private val matcher: (ModuleLogRecord) -> Boolean)
             (it.tag == "AITranslationResponseParser" && it.message.startsWith("翻译响应缺少 JSON"))
     }),
 
+    /**
+     * AI 翻译配置缺失或单次失败后的伴随汇总警告：真实原因已由 `AiTranslationFailing` 规则
+     * （现场配置状态或 `AI_TRANSLATION_FAILED`）给出处理指引，这里只认出以避免重复计入「还有 N 条警告」。
+     * 不包含 `AITranslator` / `AITranslationScheduler` 的 E 级未预期异常日志。
+     */
+    AI_TRANSLATION_COMPANION_WARNING({
+        (
+            it.tag == "AITranslator" && (
+                it.message.startsWith("跳过翻译：配置不完整") ||
+                    it.message.startsWith("翻译失败：未能获取到 ")
+                )
+            ) || (
+            it.tag == "OpenAiTranslationClient" &&
+                it.message.startsWith("跳过翻译请求: reason=missing_api_key")
+            )
+    }),
+
     /** 系统界面启动后第一次成功、或失败后恢复时写的 i 级日志（见 AiTranslationHealthLog）。 */
     AI_TRANSLATION_SUCCEEDED({ it.tag == "OpenAiTranslationClient" && it.message.startsWith("翻译请求成功") }),
 
@@ -149,6 +166,24 @@ internal enum class LogSignal(private val matcher: (ModuleLogRecord) -> Boolean)
     }),
     TRANSLATION_CACHE_READ_RECOVERED({ it.tag == "AITranslationCache" && it.message.startsWith("翻译缓存读取已恢复") }),
     TRANSLATION_CACHE_WRITE_RECOVERED({ it.tag == "AITranslationCache" && it.message.startsWith("翻译缓存写入已恢复") }),
+
+    // ---- 自定义 AOD 焦点通知恢复（独立 SystemUI UID 权限降级） ----
+    /** SystemUI 进程缺少 MANAGE_APP_OPS_MODES，无法替模块自动授予 MIUI 自启动权限。 */
+    CLASSIC_AOD_AUTOSTART_PERMISSION_DENIED({
+        it.tag == "ClassicAodFocusRecovery" && (
+            it.message.startsWith("当前 SystemUI 进程缺少 MANAGE_APP_OPS_MODES 权限") ||
+                (
+                    it.message.startsWith("当前 SystemUI 进程无直接重绑焦点通知服务权限") &&
+                        it.message.contains("缺少 MANAGE_APP_OPS_MODES 权限")
+                    )
+            )
+    }),
+    /** 仅缺少跨 UID 直接重绑焦点通知权限（已自动授予自启动并改由应用侧按需重绑），不阻塞功能。 */
+    CLASSIC_AOD_DIRECT_REBIND_FALLBACK({
+        it.tag == "ClassicAodFocusRecovery" &&
+            it.message.startsWith("当前 SystemUI 进程无直接重绑焦点通知服务权限") &&
+            !it.message.contains("缺少 MANAGE_APP_OPS_MODES 权限")
+    }),
     ;
 
     companion object {

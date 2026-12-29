@@ -177,9 +177,36 @@ internal class SaltPlayerNextTrackResolver private constructor(
     }
 
     companion object {
-        fun create(application: Application, profile: SaltPlayerNextTrackProfile, target: OfficialProviderMethodTarget): SaltPlayerNextTrackResolver {
+        fun create(
+            application: Application,
+            profile: SaltPlayerNextTrackProfile,
+            target: OfficialProviderMethodTarget,
+        ): SaltPlayerNextTrackResolver = create(application, profile, target.className)
+
+        fun create(
+            application: Application,
+            profile: SaltPlayerNextTrackProfile,
+            controllerClassName: String = profile.controllerClassName,
+        ): SaltPlayerNextTrackResolver {
             check(Looper.myLooper() == Looper.getMainLooper())
-            val controller = Class.forName(target.className, true, application.classLoader)
+            val controller = loadControllerClass(controllerClassName, application.classLoader)
+            return createFromClass(controller, profile)
+        }
+
+        /**
+         * 仅加载类元数据，禁止在 Hook 初始化阶段传 `initialize = true` 提前触发目标类的 `<clinit>`：
+         * Salt Player 13.1.0 的 `MusicController.<clinit>` 依赖 `App.onCreate()` 完成后才就绪的 `App.mmkv`，
+         * 在 `super.onCreate()` 期间提前触发 `<clinit>` 会抛出 `ExceptionInInitializerError` 并永久破坏该类导致闪退。
+         */
+        internal fun loadControllerClass(
+            controllerClassName: String,
+            classLoader: ClassLoader,
+        ): Class<*> = Class.forName(controllerClassName, false, classLoader)
+
+        internal fun createFromClass(
+            controller: Class<*>,
+            profile: SaltPlayerNextTrackProfile,
+        ): SaltPlayerNextTrackResolver {
             val holders = controller.declaredFields.mapNotNull { field ->
                 if (!Modifier.isStatic(field.modifiers)) return@mapNotNull null
                 val getValue = stateValueMethod(field.type) ?: return@mapNotNull null

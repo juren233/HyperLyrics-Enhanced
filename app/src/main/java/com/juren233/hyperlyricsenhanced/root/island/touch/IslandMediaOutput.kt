@@ -25,7 +25,7 @@ internal object IslandMediaOutput {
             resolved
         }.onSuccess { resolved ->
                 if (BuildConfig.DEBUG) runCatching { IslandMediaOutputDiagnostics.install(module, resolved) }
-                    .onFailure { HookLogger.w(TAG, "音乐流转诊断安装失败: ${it.javaClass.simpleName}") }
+                    .onFailure { HookLogger.w(TAG, "[debug] 音乐流转诊断安装失败: ${it.javaClass.simpleName}") }
                 HookLogger.i(TAG, "音乐流转原生入口已解析")
             }
             .onFailure { HookLogger.w(TAG, "音乐流转原生入口不可用: ${it.javaClass.simpleName}") }

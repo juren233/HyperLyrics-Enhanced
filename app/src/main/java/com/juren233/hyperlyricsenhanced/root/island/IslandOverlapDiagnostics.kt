@@ -96,7 +96,7 @@ internal object IslandOverlapDiagnostics {
                 // A new song/line does cancel it, to avoid attributing stale geometry.
                 if (state.generation != generation && contentKey(target) != key) return@postDelayed
                 runCatching { snapshot(target, generation, reason, delay) }
-                    .onFailure { HookLogger.w(TAG, "snapshot_error seq=$generation delay=$delay type=${it.javaClass.simpleName}") }
+                    .onFailure { HookLogger.w(TAG, "[debug] snapshot_error seq=$generation delay=$delay type=${it.javaClass.simpleName}") }
             }, delay)
         }
     }

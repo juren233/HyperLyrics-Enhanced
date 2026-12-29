@@ -414,7 +414,7 @@ internal object NotificationMediaAodStandbySystemGuards {
             if (BuildConfig.DEBUG) {
                 HookLogger.w(
                     NotificationMediaAodLyricHooker.TAG,
-                    "安装 Standby KeyguardLifecycleHandler.handleMessage 唤醒监控 Hook 失败（可忽略）",
+                    "[debug] 安装 Standby KeyguardLifecycleHandler.handleMessage 唤醒监控 Hook 失败（可忽略）",
                     it,
                 )
             }
@@ -440,7 +440,7 @@ internal object NotificationMediaAodStandbySystemGuards {
                     if (BuildConfig.DEBUG) {
                         HookLogger.w(
                             NotificationMediaAodLyricHooker.TAG,
-                            "安装 Standby DeviceEntryFaceAuthRepositoryImpl.requestAuthenticate 人脸屏蔽 Hook 失败（可忽略）",
+                            "[debug] 安装 Standby DeviceEntryFaceAuthRepositoryImpl.requestAuthenticate 人脸屏蔽 Hook 失败（可忽略）",
                             it,
                         )
                     }

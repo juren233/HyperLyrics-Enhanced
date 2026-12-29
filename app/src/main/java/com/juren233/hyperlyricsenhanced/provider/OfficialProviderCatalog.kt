@@ -152,6 +152,27 @@ object OfficialProviderCatalog {
     fun shouldShowInDownloadList(pluginId: String): Boolean =
         definitionForId(pluginId)?.showInDownloadList == true
 
+    /** 椒盐音乐 12.2.0 起原生适配 Lyricon，无需再安装旧版歌词插件。 */
+    fun isSaltPlayerNativeLyriconVersion(versionName: String?): Boolean {
+        val raw = versionName?.trim()?.takeIf(String::isNotEmpty) ?: return false
+        val parts = raw.substringBefore('-').split('.').mapNotNull(String::toIntOrNull)
+        if (parts.size < 2) return false
+        val major = parts[0]
+        val minor = parts[1]
+        val patch = parts.getOrElse(2) { 0 }
+        return major > 12 || (major == 12 && (minor > 2 || (minor == 2 && patch >= 0)))
+    }
+
+    /** 当前播放的音乐 App 是否需要官方插件提供歌词（已原生适配 Lyricon 的高版本椒盐音乐不需要）。 */
+    fun requiresPluginForPlayer(packageName: String, versionName: String? = null): Boolean {
+        val definition = definitionForPackage(packageName) ?: return false
+        if (!shouldShowInDownloadList(definition.id)) return false
+        if (packageName == SALT_PLAYER_PACKAGE_NAME && isSaltPlayerNativeLyriconVersion(versionName)) {
+            return false
+        }
+        return true
+    }
+
     fun isOfficialProviderPair(
         providerPackageName: String,
         playerPackageName: String,

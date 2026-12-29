@@ -206,22 +206,28 @@ class LogAnalyzerFeedbackRulesTest {
     }
 
     @Test
-    fun unrecognized_originalMethodFailureWarnLog_countedAsWarningOnly() {
-        val originalFailureWarning = appleMusic(
+    fun unrecognized_originalMethodFailureDebugWarnLog_notCountedAsUnrecognized() {
+        val debugPrefixedWarning = appleMusic(
             "09:53:22.000",
             'W',
             "OfficialProviderHookHost",
-            "官方 Provider 拦截的原方法抛出异常，已原样抛出: target=public final lzh i3c.a(aah) error=ikk: stream was reset: CANCEL",
+            "[debug] 官方 Provider 拦截的原方法抛出异常，已原样抛出: target=public final lzh i3c.a(aah) error=ikk: stream was reset: CANCEL",
         )
-        val report = LogAnalyzer.report(scan(listOf(sysUiLoad, appleMusicLoad, originalFailureWarning)), env())
-        val finding = report[LogCheck.LOGS].findings.single<LogFinding.UnrecognizedProblems>()
-        assertEquals(0, finding.errorCount)
-        assertEquals(1, finding.warningCount)
-        assertEquals(LogFindingSeverity.WARNING, finding.severity)
-        assertEquals(LogCheckStatus.WARNING, report[LogCheck.LOGS].status)
-        assertEquals(LogAnalysisHealth.WARNINGS_ONLY, report.health)
+        val legacyWarning = appleMusic(
+            "09:53:23.000",
+            'W',
+            "OfficialProviderHookHost",
+            "官方 Provider 拦截的原方法抛出异常，已原样抛出: target=public void android.widget.TextView.setText(java.lang.CharSequence,android.widget.TextView\$BufferType) error=CalledFromWrongThreadException",
+        )
+        val report = LogAnalyzer.report(
+            scan(listOf(sysUiLoad, appleMusicLoad, debugPrefixedWarning, legacyWarning)),
+            env(),
+        )
+        assertTrue(report[LogCheck.LOGS].findings.none { it is LogFinding.UnrecognizedProblems })
+        assertEquals(LogCheckStatus.PASS, report[LogCheck.LOGS].status)
+        assertEquals(LogAnalysisHealth.CLEAN, report.health)
         assertEquals(0, report.errorCount)
-        assertEquals(1, report.warningCount)
+        assertEquals(0, report.warningCount)
     }
 
     /**
@@ -304,6 +310,86 @@ class LogAnalyzerFeedbackRulesTest {
     fun unrecognized_lyricSourceFallback_notCounted() {
         val fellBack = sysUi("09:52:01.620", 'W', "SourceManager", "歌词源不可用，回退到: Lyricon")
         assertTrue(analyze(listOf(sysUiLoad, fellBack)).noneOf<LogFinding.UnrecognizedProblems>())
+    }
+
+    /**
+     * AI 翻译配置缺失或失败后的伴随警告（由 AiTranslationFailing 规则给出具体指引），不再重复计入「还有 N 条」；
+     * 但未预期的 E 级异常（翻译过程发生错误 / 翻译任务失败）仍保留计数，不掩盖真实故障。
+     */
+    @Test
+    fun unrecognized_aiTranslationCompanionWarnings_notDoubleCounted_butUnexpectedErrorsStillCounted() {
+        val companionWarnings = listOf(
+            sysUi("09:53:10.000", 'W', "AITranslator", "跳过翻译：配置不完整，API Key 或其他配置为空"),
+            sysUi("09:53:10.100", 'W', "OpenAiTranslationClient", "跳过翻译请求: reason=missing_api_key"),
+            sysUi("09:53:10.200", 'W', "AITranslator", "翻译失败：未能获取到 Demo Song 的 AI 翻译"),
+        )
+        val missingKeyEnv = env().copy(
+            aiTranslation = AiTranslationSettings(apiKeyBlank = true, targetLanguageBlank = false),
+        )
+        val findingsWithMissingKey = analyze(listOf(sysUiLoad) + companionWarnings, missingKeyEnv)
+        assertTrue(findingsWithMissingKey.any { it is LogFinding.AiTranslationFailing })
+        assertTrue(findingsWithMissingKey.noneOf<LogFinding.UnrecognizedProblems>())
+
+        val httpFailed = sysUi("09:53:11.000", 'E', "OpenAiTranslationClient", "翻译请求失败: code=401")
+        val summaryAfterFail = sysUi("09:53:11.050", 'W', "AITranslator", "翻译失败：未能获取到 Demo Song 的 AI 翻译")
+        val findingsWithHttpFail = analyze(
+            listOf(sysUiLoad, httpFailed, summaryAfterFail),
+            env().copy(aiTranslation = aiOn),
+        )
+        assertEquals(
+            AiTranslationProblem.AUTH,
+            findingsWithHttpFail.single<LogFinding.AiTranslationFailing>().problem,
+        )
+        assertTrue(findingsWithHttpFail.noneOf<LogFinding.UnrecognizedProblems>())
+
+        val unexpectedErrors = listOf(
+            sysUi("09:53:12.000", 'E', "AITranslator", "翻译过程发生错误"),
+            sysUi("09:53:12.100", 'E', "AITranslationScheduler", "翻译任务失败: song=Demo Song"),
+        )
+        val unexpectedFinding = analyze(listOf(sysUiLoad) + unexpectedErrors, env().copy(aiTranslation = aiOn))
+            .single<LogFinding.UnrecognizedProblems>()
+        assertEquals(2, unexpectedFinding.errorCount)
+        assertEquals(0, unexpectedFinding.warningCount)
+    }
+
+    /** 真实功能故障警告（非 [debug] 诊断）必须继续被识别并计数，不得被误压。 */
+    @Test
+    fun unrecognized_realFeatureWarnings_stillCounted() {
+        val realWarnings = listOf(
+            sysUi("09:53:20.000", 'W', "BaseIslandRenderer", "无法显示下首歌曲信息：reason=lookup_exception, 当前歌曲=Demo"),
+            sysUi("09:53:21.000", 'W', "IslandMediaOutput", "音乐流转原生入口不可用: NoSuchMethodException"),
+            sysUi("09:53:22.000", 'W', "NotificationMediaAodLyricHooker", "安装 Standby showChargeAnimation 抑制 Hook 失败（可忽略）"),
+        )
+        val finding = analyze(listOf(sysUiLoad) + realWarnings).single<LogFinding.UnrecognizedProblems>()
+        assertEquals(0, finding.errorCount)
+        assertEquals(3, finding.warningCount)
+    }
+
+    @Test
+    fun nextTrackPreview_normalMissingReasonsSeparatedFromErrors() {
+        listOf(
+            "package_empty",
+            "next_track_unsupported",
+            "provider_miss_queue_empty",
+            "queue_next_missing",
+        ).forEach { reason ->
+            assertTrue(
+                reason,
+                com.juren233.hyperlyricsenhanced.root.island.NextSongPreviewPolicy.isNormalNoNextTrackReason(reason),
+            )
+        }
+        listOf(
+            "controller_missing",
+            "queue_current_missing",
+            "lookup_exception",
+            "unexpected_reason",
+        ).forEach { reason ->
+            assertEquals(
+                reason,
+                false,
+                com.juren233.hyperlyricsenhanced.root.island.NextSongPreviewPolicy.isNormalNoNextTrackReason(reason),
+            )
+        }
     }
 
     @Test

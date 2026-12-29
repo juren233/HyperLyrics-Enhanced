@@ -96,7 +96,7 @@ internal object IslandLyricTextInjector {
         }
         if (BuildConfig.DEBUG && changed) {
             runCatching { IslandOverlapDiagnostics.onContentApplied(rootView, "inject") }
-                .onFailure { HookLogger.w(TAG, "超级岛重叠注入取证失败: ${it.javaClass.simpleName}") }
+                .onFailure { HookLogger.w(TAG, "[debug] 超级岛重叠注入取证失败: ${it.javaClass.simpleName}") }
         }
         return changed
     }
@@ -289,7 +289,7 @@ internal object IslandLyricTextInjector {
         IslandMetadataMarqueeSync.syncCrossSlotMetadataMarquee(rootView, config, restart = changed)
         if (BuildConfig.DEBUG && changed) {
             runCatching { IslandOverlapDiagnostics.onContentApplied(rootView, "content_applied") }
-                .onFailure { HookLogger.w(TAG, "超级岛重叠内容取证失败: ${it.javaClass.simpleName}") }
+                .onFailure { HookLogger.w(TAG, "[debug] 超级岛重叠内容取证失败: ${it.javaClass.simpleName}") }
         }
         return changed
     }

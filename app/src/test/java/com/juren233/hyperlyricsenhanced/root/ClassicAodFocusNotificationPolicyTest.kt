@@ -46,6 +46,26 @@ class ClassicAodFocusNotificationPolicyTest {
     }
 
     @Test
+    fun `skips recovery while fullscreen aod is active and runs when disabled`() {
+        assertFalse(
+            ClassicAodFocusNotificationPolicy.shouldAttemptRecovery(
+                aodLyricsEnabled = true,
+                songInfoDisplayStyle =
+                    RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION,
+                fullScreenAodActive = true,
+            )
+        )
+        assertTrue(
+            ClassicAodFocusNotificationPolicy.shouldAttemptRecovery(
+                aodLyricsEnabled = true,
+                songInfoDisplayStyle =
+                    RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION,
+                fullScreenAodActive = false,
+            )
+        )
+    }
+
+    @Test
     fun `song signature changes for a different track identifier`() {
         val first = ClassicAodFocusNotificationPolicy.songSignature(
             packageName = "com.apple.android.music",

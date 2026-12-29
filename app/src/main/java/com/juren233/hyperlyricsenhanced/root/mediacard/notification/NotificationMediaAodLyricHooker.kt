@@ -307,17 +307,19 @@ object NotificationMediaAodLyricHooker {
                     }.onFailure {
                         HookLogger.w(TAG, "安装全屏息屏过渡起点 Hook 失败（将回退至 onFullAodStateChanged）", it)
                     }
-                    runCatching {
-                        val listenerClass = classLoader.loadClass(NOTIFI_FULL_AOD_TRANSITION_LISTENER_CLASS)
-                        val onCancel = listenerClass.getDeclaredMethod("onCancel", Any::class.java)
-                            .apply { isAccessible = true }
-                        xposedModule.deoptimize(onCancel)
-                        handles += xposedModule.hook(onCancel)
-                            .intercept(FullAodTransitionCancelHook(enableField))
-                        fullAodTransitionHookCount++
-                    }.onFailure {
-                        HookLogger.w(TAG, "安装全屏息屏过渡取消 Hook 失败（可忽略）", it)
-                    }
+                    runCatching { classLoader.loadClass(NOTIFI_FULL_AOD_TRANSITION_LISTENER_CLASS) }
+                        .onSuccess { listenerClass ->
+                            runCatching {
+                                val onCancel = listenerClass.getDeclaredMethod("onCancel", Any::class.java)
+                                    .apply { isAccessible = true }
+                                xposedModule.deoptimize(onCancel)
+                                handles += xposedModule.hook(onCancel)
+                                    .intercept(FullAodTransitionCancelHook(enableField))
+                                fullAodTransitionHookCount++
+                            }.onFailure {
+                                HookLogger.w(TAG, "安装全屏息屏过渡取消 Hook 失败（可忽略）", it)
+                            }
+                        }
                 }
             }
         runCatching { classLoader.loadClass(MIUI_BIOMETRIC_UNLOCK_CONTROLLER_CLASS) }

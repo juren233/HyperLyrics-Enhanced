@@ -65,6 +65,7 @@ internal object SaltPlayerNextTrackHooker {
         private val handler = Handler(Looper.getMainLooper())
         private var provider: LyriconProvider? = null
         private var resolver: SaltPlayerNextTrackResolver? = null
+        private var validationCacheKey: String? = null
         private var current = SaltPlayerCurrentTrack("", "", "", "", -1L)
         private var lastFrame: String? = null
         private var lastSentAt = 0L
@@ -72,7 +73,9 @@ internal object SaltPlayerNextTrackHooker {
         private val ticker = object : Runnable {
             override fun run() {
                 capture()
-                if (resolver != null) handler.postDelayed(this, POLL_INTERVAL_MS)
+                if (resolver != null && current.title.isNotBlank()) {
+                    handler.postDelayed(this, POLL_INTERVAL_MS)
+                }
             }
         }
 
@@ -90,14 +93,41 @@ internal object SaltPlayerNextTrackHooker {
                 playbackStateCallback = { /* Native Salt Lyricon owns playback state. */ },
                 metadataCallback = { metadata -> onMetadata(metadata) },
             )
+            // 延后到主线程下一消息（App.onCreate 全部执行完毕之后）再发现控制器类，
+            // 且加载过程使用 initialize = false，避免提前触发 MusicController.<clinit>。
+            handler.post { initializeResolver() }
+        }
+
+        private fun initializeResolver() {
+            // MusicController 类名在 11.x–13.1.0 均保持未混淆，且只需要读取其静态队列 StateFlow；
+            // 优先直接按稳定类名反射发现字段元数据，避免依赖易随小版本变动的方法签名做全量 DexKit 扫描。
+            val directResolver = runCatching {
+                SaltPlayerNextTrackResolver.create(application, profile, profile.controllerClassName)
+            }.getOrNull()
+            if (directResolver != null) {
+                resolver = directResolver
+                validationCacheKey = null
+                scheduleTickerIfTrackPresent()
+                HookLogger.i(
+                    TAG,
+                    "椒盐下首解析器已就绪: class=${profile.controllerClassName}, source=direct",
+                )
+                return
+            }
+
+            val query = SaltPlayerNextTrackHookProfiles.controllerQuery(profile)
+            HookLogger.i(
+                TAG,
+                "椒盐下首直连类名不可用，回退 DexKit 查询: class=${profile.controllerClassName}, key=${query.cacheKey}",
+            )
             host.resolveDexMethods(
                 application = application,
-                queries = listOf(SaltPlayerNextTrackHookProfiles.controllerQuery(profile)),
+                queries = listOf(query),
                 callback = OfficialProviderDexMethodsCallback { targets ->
                     val target = targets.singleOrNull()
                     if (target == null) {
                         host.reportDexMethodValidation(
-                            SaltPlayerNextTrackHookProfiles.CACHE_KEY,
+                            query.cacheKey,
                             false,
                             "resolved_targets=${targets.size}",
                         )
@@ -106,12 +136,12 @@ internal object SaltPlayerNextTrackHooker {
                     handler.post {
                         runCatching {
                             resolver = SaltPlayerNextTrackResolver.create(application, profile, target)
-                            handler.removeCallbacks(ticker)
-                            handler.post(ticker)
+                            validationCacheKey = query.cacheKey
+                            scheduleTickerIfTrackPresent()
                             HookLogger.i(TAG, "椒盐下首 DexKit 解析器已就绪: class=${target.className}")
                         }.onFailure {
                             host.reportDexMethodValidation(
-                                SaltPlayerNextTrackHookProfiles.CACHE_KEY,
+                                query.cacheKey,
                                 false,
                                 "setup_${it.javaClass.simpleName}:${it.message}",
                             )
@@ -122,6 +152,13 @@ internal object SaltPlayerNextTrackHooker {
             )
         }
 
+        private fun scheduleTickerIfTrackPresent() {
+            handler.removeCallbacks(ticker)
+            if (resolver != null && current.title.isNotBlank()) {
+                handler.post(ticker)
+            }
+        }
+
         private fun onMetadata(value: MediaMetadata?) {
             current = SaltPlayerCurrentTrack(
                 id = value?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID).orEmpty(),
@@ -130,28 +167,48 @@ internal object SaltPlayerNextTrackHooker {
                 album = value?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty(),
                 durationMs = value?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: -1L,
             )
-            handler.post { capture() }
+            handler.post {
+                handler.removeCallbacks(ticker)
+                capture()
+                if (resolver != null && current.title.isNotBlank()) {
+                    handler.postDelayed(ticker, POLL_INTERVAL_MS)
+                }
+            }
         }
 
         private fun capture() {
             val provider = provider ?: return
             val resolver = resolver ?: return
-            val result = runCatching { resolver.resolve(current) }.getOrElse {
-                host.reportDexMethodValidation(
-                    SaltPlayerNextTrackHookProfiles.CACHE_KEY,
-                    false,
-                    "runtime_${it.javaClass.simpleName}:${it.message}",
-                )
+            if (current.title.isBlank()) {
+                // 尚未收到有效曲目元数据时不读取 MusicController 静态字段，避免冷启动期提前触发宿主 <clinit>。
+                val clearFrame = OfficialProviderControlProtocol.encodeNextTrackClear()
+                if (lastFrame != null && lastFrame != clearFrame) {
+                    if (provider.player.sendText(clearFrame)) {
+                        lastFrame = clearFrame
+                        lastSentAt = SystemClock.elapsedRealtime()
+                    }
+                }
                 return
             }
-            host.reportDexMethodValidation(
-                SaltPlayerNextTrackHookProfiles.CACHE_KEY,
-                result.decoded,
-                result.detail,
-            )
-            val frame = if (current.title.isBlank()) {
-                OfficialProviderControlProtocol.encodeNextTrackClear()
-            } else if (result.next == null) {
+            val cacheKey = validationCacheKey
+            val result = runCatching { resolver.resolve(current) }.getOrElse {
+                if (cacheKey != null) {
+                    host.reportDexMethodValidation(
+                        cacheKey,
+                        false,
+                        "runtime_${it.javaClass.simpleName}:${it.message}",
+                    )
+                }
+                return
+            }
+            if (cacheKey != null) {
+                host.reportDexMethodValidation(
+                    cacheKey,
+                    result.decoded,
+                    result.detail,
+                )
+            }
+            val frame = if (result.next == null) {
                 OfficialProviderControlProtocol.encodeNextTrackClear(
                     currentId = current.id,
                     currentTitle = current.title,

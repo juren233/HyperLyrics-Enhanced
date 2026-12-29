@@ -110,7 +110,7 @@ internal class AITranslationScheduler(
             dropped.state = TranslationJobState.CANCELLED
             jobs.remove(dropped.key, dropped)
             dropped.deferred.complete(null)
-            HookLogger.w(TAG, "翻译队列已满: action=drop, song=${dropped.songName}")
+            HookLogger.d(TAG, "翻译队列已满: action=drop, song=${dropped.songName}")
         }
     }
 

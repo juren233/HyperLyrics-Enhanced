@@ -336,6 +336,7 @@ private fun FixActionButton(
         LogFixAction.OpenPluginManager -> stringResource(R.string.log_analysis_action_enable_plugin)
         LogFixAction.OpenAppNotificationSettings -> stringResource(R.string.log_analysis_action_post_notification)
         LogFixAction.OpenNotificationListenerSettings -> stringResource(R.string.log_analysis_action_listener)
+        LogFixAction.OpenAutoStartSettings -> stringResource(R.string.log_analysis_action_autostart)
         LogFixAction.RepairPlugins -> stringResource(R.string.log_analysis_action_repair_plugin)
         LogFixAction.OpenAiTranslationSettings -> stringResource(R.string.log_analysis_action_ai_settings)
         LogFixAction.OpenFontSettings -> stringResource(R.string.log_analysis_action_font_settings)
@@ -367,6 +368,11 @@ private fun FixActionButton(
                     Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
                 )
                 LogFixAction.OpenNotificationListenerSettings -> context.openNotificationListenerSettings()
+                LogFixAction.OpenAutoStartSettings -> {
+                    if (!com.juren233.hyperlyricsenhanced.utils.AutoStartSettingsHelper.openAutoStartSettings(context)) {
+                        Toast.makeText(context, R.string.log_analysis_open_settings_failed, Toast.LENGTH_SHORT).show()
+                    }
+                }
                 LogFixAction.RepairPlugins -> navigator.navigate(Route.LyricProvider)
                 LogFixAction.OpenAiTranslationSettings -> navigator.navigate(Route.LyricSettings)
                 LogFixAction.OpenFontSettings -> navigator.navigate(Route.LyricDisplay)
@@ -699,6 +705,26 @@ internal fun describe(finding: LogFinding): FindingText {
                 body = stringResource(R.string.log_analysis_notification_body, features),
             )
         }
+        is LogFinding.AutoStartMissing -> FindingText(
+            title = stringResource(
+                if (finding.confirmedDisabled) {
+                    R.string.log_analysis_autostart_title_disabled
+                } else {
+                    R.string.log_analysis_autostart_title_check
+                },
+            ),
+            body = stringResource(
+                when {
+                    finding.confirmedDisabled && finding.sysUiPermissionDenied ->
+                        R.string.log_analysis_autostart_body_disabled_sysui_denied
+                    finding.confirmedDisabled ->
+                        R.string.log_analysis_autostart_body_disabled
+                    else ->
+                        R.string.log_analysis_autostart_body_check
+                },
+            ),
+            steps = stringResource(R.string.log_analysis_autostart_steps),
+        )
     }
 }
 
@@ -842,6 +868,7 @@ private fun evidenceText(evidence: LogEvidence): String {
             if (evidence.found) R.string.log_analysis_evidence_superlyric_found else R.string.log_analysis_evidence_superlyric_not_found,
         )
         is LogEvidence.PluginFileBroken -> stringResource(R.string.log_analysis_evidence_plugin_broken, evidence.pluginName)
+        LogEvidence.AutoStartDisabled -> stringResource(R.string.log_analysis_evidence_autostart_disabled)
     }
 }
 

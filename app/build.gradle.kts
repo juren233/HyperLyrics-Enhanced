@@ -48,8 +48,8 @@ android {
         applicationId = "com.juren233.hyperlyricsenhanced"
         minSdk = 33
         targetSdk = 37
-        versionCode = 251024
-        versionName = ciVersionName ?: "8.5.1"
+        versionCode = 252003
+        versionName = ciVersionName ?: "8.5.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

@@ -47,4 +47,14 @@ internal object NextSongPreviewPolicy {
         }
         return positionMs >= durationMs - previewDurationMs && positionMs < durationMs
     }
+
+    /**
+     * 下一首信息缺失里属于正常业务状态（播放器不支持下一首预告、当前已是队列末尾、队列为空或包名为空）的情况，
+     * 记为 d 级；其余查询异常或会话/队列匹配异常仍保留 w 级以便暴露真实问题。
+     */
+    fun isNormalNoNextTrackReason(reason: String): Boolean =
+        reason == "package_empty" ||
+            reason == "next_track_unsupported" ||
+            reason == "provider_miss_queue_empty" ||
+            reason == "queue_next_missing"
 }

@@ -201,7 +201,7 @@ internal class OfficialProviderHookHost(
                             module.persistentLog(
                                 Log.WARN,
                                 tag,
-                                "官方 Provider 拦截的原方法抛出异常，已原样抛出: " +
+                                "[debug] 官方 Provider 拦截的原方法抛出异常，已原样抛出: " +
                                     "target=$descriptor error=${describeOfficialProviderFailure(error)}",
                             )
                         }

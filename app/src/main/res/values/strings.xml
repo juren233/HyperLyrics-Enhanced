@@ -1460,6 +1460,14 @@
     <string name="log_analysis_feature_aod_focus">息屏的焦点通知样式</string>
     <string name="log_analysis_action_post_notification">开启发送通知</string>
     <string name="log_analysis_action_listener">开启通知使用权</string>
+    <string name="log_analysis_action_autostart">去开启自启动</string>
+    <string name="log_analysis_autostart_title_disabled">应用自启动未开启</string>
+    <string name="log_analysis_autostart_title_check">建议开启应用自启动</string>
+    <string name="log_analysis_autostart_body_disabled">本应用未开启「应用自启动」。后台被清理或重启后，自定义AOD的焦点通知歌曲信息可能无法自动恢复。</string>
+    <string name="log_analysis_autostart_body_disabled_sysui_denied">当前系统无法由系统界面自动授予自启动权限，且本应用未开启「应用自启动」。后台被清理或重启后，自定义AOD的焦点通知歌曲信息可能无法自动恢复。</string>
+    <string name="log_analysis_autostart_body_check">当前系统界面进程缺少自动授予自启动的权限，自定义AOD的焦点通知恢复已改为由应用侧按需重绑。请确认已开启本应用的「应用自启动」，避免后台被清理后歌曲信息无法自动恢复。</string>
+    <string name="log_analysis_autostart_steps">点「去开启自启动」，在列表中找到并开启 HyperLyrics Enhanced 的自启动开关。</string>
+    <string name="log_analysis_evidence_autostart_disabled">检测到本应用的 MIUI「应用自启动」未开启</string>
     <string name="log_analysis_open_settings_failed">打开系统设置失败</string>
 
     <string name="log_analysis_evidence_installed">当前安装的版本：%1$d</string>

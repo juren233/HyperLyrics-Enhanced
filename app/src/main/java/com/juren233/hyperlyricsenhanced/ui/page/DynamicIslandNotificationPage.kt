@@ -447,21 +447,9 @@ fun DynamicIslandNotificationPage() {
                                 prefs.edit { putInt(ServiceConstants.KEY_NOTIFICATION_TITLE_STYLE, it) }
                             },
                             onAutostartClick = {
-                                try {
-                                    val intent = Intent().apply {
-                                        component = android.content.ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
-                                    }
-                                    context.startActivity(intent)
-                                } catch (_: Exception) {
-                                    try {
-                                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                            data = "package:${context.packageName}".toUri()
-                                        }
-                                        context.startActivity(intent)
-                                    } catch (_: Exception) {
-                                        coroutineScope.launch {
-                                            snackbarHostState.showSnackbar(message = msgAutostartFailed, duration = SnackbarDuration.Custom(2000L))
-                                        }
+                                if (!com.juren233.hyperlyricsenhanced.utils.AutoStartSettingsHelper.openAutoStartSettings(context)) {
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar(message = msgAutostartFailed, duration = SnackbarDuration.Custom(2000L))
                                     }
                                 }
                             },

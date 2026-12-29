@@ -4148,7 +4148,7 @@ internal class StandbyOverlay(
             if (BuildConfig.DEBUG) {
                 HookLogger.w(
                     "StandbyChargingDiag",
-                    "chargingLayer ViewTreeObserver 不可用，保持首帧待绘制态",
+                    "[debug] chargingLayer ViewTreeObserver 不可用，保持首帧待绘制态",
                 )
             }
             return

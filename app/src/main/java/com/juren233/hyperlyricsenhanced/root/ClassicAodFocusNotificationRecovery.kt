@@ -42,16 +42,25 @@ internal object ClassicAodFocusNotificationRecovery {
 
     fun ensureListenerCanRecover(app: Application, prefs: SharedPreferences) {
         val requiresAutoStart = ClassicAodFocusNotificationPolicy.requiresAutoStart(
-                aodLyricsEnabled = prefs.getBoolean(
-                    RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS,
-                    RootConstants.DEFAULT_HOOK_ENABLE_AOD_LYRICS
-                ),
-                songInfoDisplayStyle = ClassicAodSongInfoConfig.displayStyle(
-                    prefs
-                )
+            aodLyricsEnabled = prefs.getBoolean(
+                RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS,
+                RootConstants.DEFAULT_HOOK_ENABLE_AOD_LYRICS
+            ),
+            songInfoDisplayStyle = ClassicAodSongInfoConfig.displayStyle(
+                prefs
             )
+        )
         if (!requiresAutoStart) {
             recoveryRequested = false
+            return
+        }
+        if (
+            !ClassicAodFocusNotificationPolicy.shouldAttemptRecovery(
+                aodLyricsEnabled = true,
+                songInfoDisplayStyle = RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION,
+                fullScreenAodActive = FullScreenAodSetting.isActive(app),
+            )
+        ) {
             return
         }
         if (recoveryRequested) return
@@ -260,6 +269,13 @@ internal object ClassicAodFocusNotificationPolicy {
         aodLyricsEnabled &&
             songInfoDisplayStyle ==
                 RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION
+
+    /** 锁屏全屏 AOD 启用时，自定义 AOD 焦点通知被系统隔离停用，不需要触发权限与重绑恢复。 */
+    fun shouldAttemptRecovery(
+        aodLyricsEnabled: Boolean,
+        songInfoDisplayStyle: Int,
+        fullScreenAodActive: Boolean,
+    ): Boolean = requiresAutoStart(aodLyricsEnabled, songInfoDisplayStyle) && !fullScreenAodActive
 
     /** 媒体会话来源必须是 SystemUI 确认的歌词来源播放器；尚未收到同步时不发布。 */
     fun isLyricPlayer(targetPackageName: String, lyricPackageName: String?): Boolean =

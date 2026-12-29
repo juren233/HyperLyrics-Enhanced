@@ -22,8 +22,10 @@ import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.common.coroutines.ModuleDispatchers
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderScopeManager
+import com.juren233.hyperlyricsenhanced.root.FullScreenAodSetting
 import com.juren233.hyperlyricsenhanced.root.RootApplication
 import com.juren233.hyperlyricsenhanced.root.settings.SettingsEntryProfile
+import com.juren233.hyperlyricsenhanced.utils.AutoStartSettingsHelper
 import com.juren233.hyperlyricsenhanced.utils.LogExportEnvironmentCollector
 import com.juren233.hyperlyricsenhanced.utils.LogManager
 import io.github.libxposed.service.HookedTarget
@@ -81,6 +83,31 @@ internal object LogAnalysisRunner {
             emptyList()
         }
         val pidCache = HashMap<String, Set<Int>?>()
+        val activePlayerPackage = runCatching {
+            LogExportEnvironmentCollector.resolveCurrentMusicPackage(
+                context,
+                allowRootFallback = hasRoot,
+            )
+        }.getOrNull()
+        val activePlayerVersionName = activePlayerPackage?.let { playerPkg ->
+            runCatching {
+                context.packageManager.getPackageInfo(playerPkg, 0).versionName
+            }.getOrNull()?.trim()?.takeIf(String::isNotEmpty)
+        }
+        val aodFocusNotificationEnabled = prefs.getBoolean(
+            RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS,
+            RootConstants.DEFAULT_HOOK_ENABLE_AOD_LYRICS,
+        ) && ClassicAodSongInfoConfig.displayStyle(prefs) ==
+            RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION
+        val fullScreenAodActive = runCatching { FullScreenAodSetting.isActive(context) }
+            .getOrDefault(false)
+        val autoStartEnabled = if (aodFocusNotificationEnabled && !fullScreenAodActive) {
+            runCatching {
+                AutoStartSettingsHelper.isAutoStartEnabled(context, allowRootFallback = hasRoot)
+            }.getOrNull()
+        } else {
+            null
+        }
         return LogAnalysisEnvironment(
             installedVersionCode = BuildConfig.VERSION_CODE,
             logSource = logSource,
@@ -95,23 +122,17 @@ internal object LogAnalysisRunner {
             pidsOfProcess = { process ->
                 if (!hasRoot) null else pidCache.getOrPut(process) { pidsOf(process) }
             },
-            activePlayerPackage = runCatching {
-                LogExportEnvironmentCollector.resolveCurrentMusicPackage(
-                    context,
-                    allowRootFallback = hasRoot,
-                )
-            }.getOrNull(),
+            activePlayerPackage = activePlayerPackage,
+            activePlayerVersionName = activePlayerVersionName,
             installedPluginIds = plugins.filter { it.installed }.mapTo(hashSetOf()) { it.catalog.id },
             enabledPluginIds = plugins.filter { it.installed && it.enabled }.mapTo(hashSetOf()) { it.catalog.id },
             dynamicIslandEnabled = prefs.getBoolean(
                 RootConstants.KEY_HOOK_ENABLE_DYNAMIC_ISLAND,
                 RootConstants.DEFAULT_HOOK_ENABLE_DYNAMIC_ISLAND,
             ),
-            aodFocusNotificationEnabled = prefs.getBoolean(
-                RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS,
-                RootConstants.DEFAULT_HOOK_ENABLE_AOD_LYRICS,
-            ) && ClassicAodSongInfoConfig.displayStyle(prefs) ==
-                RootConstants.AOD_SONG_INFO_DISPLAY_STYLE_FOCUS_NOTIFICATION,
+            aodFocusNotificationEnabled = aodFocusNotificationEnabled,
+            fullScreenAodActive = fullScreenAodActive,
+            autoStartEnabled = autoStartEnabled,
             hasPostNotificationPermission = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS,

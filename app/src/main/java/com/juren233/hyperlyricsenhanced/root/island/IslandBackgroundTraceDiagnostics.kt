@@ -102,14 +102,14 @@ internal object IslandBackgroundTraceDiagnostics {
         if (!BuildConfig.DEBUG) return
         val capsuleClass = runCatching { cl.loadClass(BACKGROUND_VIEW_CLASS) }.getOrNull()
         if (capsuleClass == null) {
-            HookLogger.w(TAG, "跳过胶囊绘制追踪: 未找到 $BACKGROUND_VIEW_CLASS")
+            HookLogger.w(TAG, "[debug] 跳过胶囊绘制追踪: 未找到 $BACKGROUND_VIEW_CLASS")
             return
         }
         val methods = capsuleClass.declaredMethods.filter {
             it.name == "onDraw" && it.parameterTypes.contentEquals(arrayOf(android.graphics.Canvas::class.java))
         }
         if (methods.isEmpty()) {
-            HookLogger.w(TAG, "跳过胶囊绘制追踪: 未找到 onDraw(Canvas)")
+            HookLogger.w(TAG, "[debug] 跳过胶囊绘制追踪: 未找到 onDraw(Canvas)")
             return
         }
         methods.forEach { method ->

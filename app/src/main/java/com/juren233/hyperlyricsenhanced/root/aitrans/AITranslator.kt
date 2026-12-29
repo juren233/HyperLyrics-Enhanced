@@ -113,8 +113,12 @@ object AITranslator {
 
         HookLogger.d("AITranslator", "正在请求 AI：本地无记录，准备发起在线翻译")
         val apiResults = scheduler.getOrEnqueue(songContentId, configs, song, originalLines).await()
-        if (apiResults.isNullOrEmpty()) {
+        if (apiResults == null) {
             HookLogger.w("AITranslator", "翻译失败：未能获取到 ${song.name} 的 AI 翻译")
+            return song
+        }
+        if (apiResults.isEmpty()) {
+            HookLogger.d("AITranslator", "跳过应用 AI 翻译：${song.name} 无需要翻译的歌词行")
             return song
         }
         return AITranslationApplicator.apply(song, apiResults, forceOverride)

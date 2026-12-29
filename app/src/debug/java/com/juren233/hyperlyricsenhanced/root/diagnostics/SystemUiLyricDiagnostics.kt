@@ -74,7 +74,7 @@ internal object SystemUiLyricDiagnostics {
                 registeredApp = app
             }
         }.onFailure { error ->
-            runCatching { HookLogger.w(TAG, "注册 SystemUI 诊断 IPC 失败", error) }
+            runCatching { HookLogger.w(TAG, "[debug] 注册 SystemUI 诊断 IPC 失败", error) }
         }
     }
 

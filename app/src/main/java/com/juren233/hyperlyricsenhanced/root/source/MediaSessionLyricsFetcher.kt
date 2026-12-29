@@ -191,7 +191,7 @@ internal class MediaSessionLyricsFetcher(private val context: Context) {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (BuildConfig.DEBUG) HookLogger.w(TAG, "逐字升级搜索源失败: source=$source", failure)
+            if (BuildConfig.DEBUG) HookLogger.w(TAG, "[debug] 逐字升级搜索源失败: source=$source", failure)
             return null
         }
         val wordTimed = !outcome.lines.isNullOrEmpty() && isWordTimedOnlineLyrics(outcome.wordLines)
@@ -278,7 +278,7 @@ internal class MediaSessionLyricsFetcher(private val context: Context) {
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (BuildConfig.DEBUG) HookLogger.w(TAG, "取词失败: pkg=${track.packageName}", failure)
+            if (BuildConfig.DEBUG) HookLogger.w(TAG, "[debug] 取词失败: pkg=${track.packageName}", failure)
             throw failure
         }
         val lines = outcome.lines

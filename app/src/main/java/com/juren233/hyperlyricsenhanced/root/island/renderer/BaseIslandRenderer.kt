@@ -1095,11 +1095,13 @@ object BaseIslandRenderer : IslandRenderer {
                     }
                 }
                 if (shouldLog) {
-                    HookLogger.w(
-                        "BaseIslandRenderer",
-                        "无法显示下首歌曲信息：reason=${nextLookup.reason}, " +
-                            "当前歌曲=${mediaInfo.title}",
-                    )
+                    val message = "无法显示下首歌曲信息：reason=${nextLookup.reason}, " +
+                        "当前歌曲=${mediaInfo.title}"
+                    if (NextSongPreviewPolicy.isNormalNoNextTrackReason(nextLookup.reason)) {
+                        HookLogger.d("BaseIslandRenderer", message)
+                    } else {
+                        HookLogger.w("BaseIslandRenderer", message)
+                    }
                 }
                 return if (clearNextSongPreviewContentMarkers(cv)) {
                     restoreSlotsAfterPreviewRelease(cv, prefs, config, mediaInfo)
