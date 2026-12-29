@@ -283,13 +283,16 @@ Artifacts are written to `app/build/outputs/apk/`, with the version name and `ve
 
 This project is released under the [GNU General Public License v3.0](LICENSE). Copyright, licenses and attribution for upstream code and third-party implementations remain with their respective owners; this fork does not change that ownership.
 
-Thanks to these projects and their contributors:
+Thanks to these projects and their contributors (see **About → Licenses** in the app for the complete list of third-party references):
 
 - [HyperLyric](https://github.com/limczhh/HyperLyric) — The upstream foundation of this project.
 - [Miuix](https://github.com/compose-miuix-ui/miuix) — HyperOS-style Compose components.
-- [Lyricon](https://github.com/tomakino/lyricon) — Lyric subscriptions, data models and the foundation for some lyric animations.
-- [SuperLyric](https://github.com/HChenX/SuperLyric) · [LyricInfo](https://github.com/limczhh/LyricInfo) — Optional lyric integrations.
-- [libxposed](https://github.com/libxposed/api) — The Xposed API.
+- [Lyricon](https://github.com/tomakino/lyricon) · [LyricProvider](https://github.com/tomakino/LyricProvider) — Lyric subscriptions, embedded service, data models, parts of the lyric animations and initial provider implementations (official plugin repository: [HLE-Providers](https://github.com/juren233/HLE-Providers)).
+- [SuperLyric](https://github.com/HChenX/SuperLyric) · [SuperLyricApi](https://github.com/HChenX/SuperLyricApi) · [LyricInfo](https://github.com/limczhh/LyricInfo) — Optional lyric integrations.
+- [libxposed API](https://github.com/libxposed/api) · [libxposed Service](https://github.com/libxposed/service) · [DexKit](https://github.com/LuckyPray/DexKit) · [HiddenApiBypass](https://github.com/LSPosed/AndroidHiddenApiBypass) · [Shizuku](https://github.com/RikkaApps/Shizuku) — Xposed interfaces, DEX analysis and system integration.
+- [OpenCC](https://github.com/BYVoid/OpenCC) · [BudouX](https://github.com/google/budoux) · [jieba](https://github.com/fxsjy/jieba) · [chinese-xinhua](https://github.com/pwxcoo/chinese-xinhua) — Offline Traditional-to-Simplified tables and CJK segmentation/idiom dictionaries and models.
+- [amll-ttml-db](https://github.com/amll-dev/amll-ttml-db) · [ttml-hub (LunaBeat)](https://github.com/2755337087/ttml-hub) — Online word-synced TTML lyric catalogs.
+- [OkHttp](https://github.com/square/okhttp) · [Markwon](https://github.com/noties/Markwon) · [commonmark-java](https://github.com/commonmark/commonmark-java) · [Bouncy Castle](https://github.com/bcgit/bc-java) · [XZ for Java](https://github.com/tukaani-project/xz-java) · [ZXing](https://github.com/zxing/zxing) · [AndroidViewAnimations](https://github.com/daimajia/AndroidViewAnimations) · [AnimationEasingFunctions](https://github.com/daimajia/AnimationEasingFunctions) · [AndroidX](https://github.com/androidx/androidx) · [Material Symbols](https://github.com/google/material-design-icons) — Networking, Markdown rendering, signature verification, XZ decompression, QR code generation, animations and UI foundations.
 
 ---
 

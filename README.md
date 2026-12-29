@@ -283,13 +283,16 @@ bash ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
 
 本项目以 [GNU General Public License v3.0](LICENSE) 发布。原有代码与第三方实现的版权、许可证和署名归各自权利人；二次开发不改变其归属。
 
-感谢以下项目及其贡献者：
+感谢以下项目及其贡献者（完整第三方开源项目引用清单另见应用内「关于 → 引用」）：
 
 - [HyperLyric](https://github.com/limczhh/HyperLyric) — 本项目的上游基础。
 - [Miuix](https://github.com/compose-miuix-ui/miuix) — HyperOS 风格的 Compose 组件库。
-- [Lyricon](https://github.com/tomakino/lyricon) — 歌词订阅、数据模型与部分歌词动画基础。
-- [SuperLyric](https://github.com/HChenX/SuperLyric) · [LyricInfo](https://github.com/limczhh/LyricInfo) — 可选歌词接入方案。
-- [libxposed](https://github.com/libxposed/api) — Xposed API。
+- [Lyricon](https://github.com/tomakino/lyricon) · [LyricProvider](https://github.com/tomakino/LyricProvider) — 歌词订阅、内嵌服务、数据模型、部分歌词动画与首批 Provider 基础实现（官方插件仓库见 [HLE-Providers](https://github.com/juren233/HLE-Providers)）。
+- [SuperLyric](https://github.com/HChenX/SuperLyric) · [SuperLyricApi](https://github.com/HChenX/SuperLyricApi) · [LyricInfo](https://github.com/limczhh/LyricInfo) — 可选歌词接入方案。
+- [libxposed API](https://github.com/libxposed/api) · [libxposed Service](https://github.com/libxposed/service) · [DexKit](https://github.com/LuckyPray/DexKit) · [HiddenApiBypass](https://github.com/LSPosed/AndroidHiddenApiBypass) · [Shizuku](https://github.com/RikkaApps/Shizuku) — Xposed 框架接口、DEX 解析与系统能力支持。
+- [OpenCC](https://github.com/BYVoid/OpenCC) · [BudouX](https://github.com/google/budoux) · [jieba](https://github.com/fxsjy/jieba) · [chinese-xinhua](https://github.com/pwxcoo/chinese-xinhua) — 离线繁简转换词表与 CJK 分词/成语词库及模型。
+- [amll-ttml-db](https://github.com/amll-dev/amll-ttml-db) · [ttml-hub (LunaBeat)](https://github.com/2755337087/ttml-hub) — 在线 TTML 逐字歌词库。
+- [OkHttp](https://github.com/square/okhttp) · [Markwon](https://github.com/noties/Markwon) · [commonmark-java](https://github.com/commonmark/commonmark-java) · [Bouncy Castle](https://github.com/bcgit/bc-java) · [XZ for Java](https://github.com/tukaani-project/xz-java) · [ZXing](https://github.com/zxing/zxing) · [AndroidViewAnimations](https://github.com/daimajia/AndroidViewAnimations) · [AnimationEasingFunctions](https://github.com/daimajia/AnimationEasingFunctions) · [AndroidX](https://github.com/androidx/androidx) · [Material Symbols](https://github.com/google/material-design-icons) — 网络、Markdown 渲染、签名校验、压缩解码、二维码、动效与界面基础组件。
 
 ---
 
