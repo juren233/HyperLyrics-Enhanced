@@ -39,6 +39,7 @@ import com.juren233.hyperlyricsenhanced.lyric.view.yoyo.animateEntrance
 import com.juren233.hyperlyricsenhanced.lyric.view.yoyo.animateUpdate
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.root.LyriconDataBridge
+import com.juren233.hyperlyricsenhanced.root.SystemUiEnhancementGate
 import com.juren233.hyperlyricsenhanced.root.utils.CoverColorHelper
 import com.juren233.hyperlyricsenhanced.root.utils.CoverColorDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.FontHelper
@@ -1372,10 +1373,7 @@ internal object IslandSlotContentAssembler {
     ): Boolean {
         val preferSessionMetadata = shouldPreferMediaSessionMetadata(
             packageName = LyriconDataBridge.currentLyricPackageName,
-            restoreOriginalMetadata = prefs.getBoolean(
-                RootConstants.KEY_HOOK_APPLE_MUSIC_RESTORE_CJK_ORIGINAL_METADATA,
-                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_RESTORE_CJK_ORIGINAL_METADATA,
-            ),
+            prefs = prefs,
         )
         val songName = resolveMetadataSongName(
             lyricSongName = LyriconDataBridge.currentSong?.name,
@@ -1496,6 +1494,18 @@ internal object IslandSlotContentAssembler {
         lyricArtist?.takeIf { it.isNotBlank() }
             ?: mediaArtist
     }
+
+    internal fun shouldPreferMediaSessionMetadata(
+        packageName: String?,
+        prefs: SharedPreferences,
+    ): Boolean = shouldPreferMediaSessionMetadata(
+        packageName = packageName,
+        restoreOriginalMetadata = SystemUiEnhancementGate.isAppleMusicOptimizationEnabled(prefs) &&
+            prefs.getBoolean(
+                RootConstants.KEY_HOOK_APPLE_MUSIC_RESTORE_CJK_ORIGINAL_METADATA,
+                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_RESTORE_CJK_ORIGINAL_METADATA,
+            ),
+    )
 
     internal fun shouldPreferMediaSessionMetadata(
         packageName: String?,

@@ -12,6 +12,8 @@ import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.root.diagnostics.SystemUiLyricDiagnostics
 import com.juren233.hyperlyricsenhanced.root.utils.AppleMetadataFlowDiagnostics
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.root.island.IslandRuntimePreferenceReader
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleOriginalMetadataPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceInfo
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleMissingLyricsSourceMetadata
@@ -226,12 +228,15 @@ class LyriconSource : LyricSource {
     internal var centralAppleProviderActive = false
     @Volatile
     internal var centralAppleSongAvailable = false
+    @Volatile
+    internal var lastAppliedAppleMusicOptimizationEnabled: Boolean? = null
 
 
     override fun isAvailable(): Boolean = true
 
     override fun start(sink: LyricSink) {
         cleanupFailure?.let { throw it }
+        lastAppliedAppleMusicOptimizationEnabled = null
         diagnostic(
             "stage=source_start_requested, appPresent=${app != null}, " +
                 "prefsPresent=${prefs != null}, subscriberPresent=${subscriber != null}, " +
@@ -277,6 +282,7 @@ class LyriconSource : LyricSource {
     override fun stop() {
         // Revoke callback ownership before invoking any external cleanup code.
         centralCallbackGeneration++
+        lastAppliedAppleMusicOptimizationEnabled = null
         val previousSubscriber = subscriber
         val previousBridge = directBridge
         val previousSink = sink
@@ -663,21 +669,38 @@ class LyriconSource : LyricSource {
     internal fun isAppleTranslationEnrichmentEnabled(): Boolean =
         isOnlineTranslationEnabledFor(APPLE_MUSIC_PACKAGE) || isNativeOnlineTranslationEnabled()
 
-    internal fun isNativeOnlineTranslationEnabled(): Boolean = prefs?.getBoolean(
-        RootConstants.KEY_HOOK_APPLE_MUSIC_NATIVE_ONLINE_TRANSLATION,
-        RootConstants.DEFAULT_HOOK_APPLE_MUSIC_NATIVE_ONLINE_TRANSLATION
-    ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_NATIVE_ONLINE_TRANSLATION
+    internal fun isAppleMusicOptimizationEnabled(): Boolean = prefs?.let {
+        IslandRuntimePreferenceReader.getBoolean(
+            it,
+            UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC,
+            true,
+        )
+    } ?: true
 
-    internal fun isFillMissingLyricsEnabled(): Boolean = prefs?.getBoolean(
-        RootConstants.KEY_HOOK_APPLE_MUSIC_FILL_MISSING_LYRICS,
-        RootConstants.DEFAULT_HOOK_APPLE_MUSIC_FILL_MISSING_LYRICS
-    ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_FILL_MISSING_LYRICS
+    internal fun isNativeOnlineTranslationEnabled(): Boolean =
+        isAppleMusicOptimizationEnabled() && (
+            prefs?.getBoolean(
+                RootConstants.KEY_HOOK_APPLE_MUSIC_NATIVE_ONLINE_TRANSLATION,
+                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_NATIVE_ONLINE_TRANSLATION
+            ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_NATIVE_ONLINE_TRANSLATION
+            )
+
+    internal fun isFillMissingLyricsEnabled(): Boolean =
+        isAppleMusicOptimizationEnabled() && (
+            prefs?.getBoolean(
+                RootConstants.KEY_HOOK_APPLE_MUSIC_FILL_MISSING_LYRICS,
+                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_FILL_MISSING_LYRICS
+            ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_FILL_MISSING_LYRICS
+            )
 
     /** 「始终显示切换源按钮」：来源弹窗对每首歌都可用，手动选择不受各自动开关限制。 */
-    internal fun isAlwaysShowSourceSwitchEnabled(): Boolean = prefs?.getBoolean(
-        RootConstants.KEY_HOOK_APPLE_MUSIC_ALWAYS_SHOW_SOURCE_SWITCH,
-        RootConstants.DEFAULT_HOOK_APPLE_MUSIC_ALWAYS_SHOW_SOURCE_SWITCH,
-    ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_ALWAYS_SHOW_SOURCE_SWITCH
+    internal fun isAlwaysShowSourceSwitchEnabled(): Boolean =
+        isAppleMusicOptimizationEnabled() && (
+            prefs?.getBoolean(
+                RootConstants.KEY_HOOK_APPLE_MUSIC_ALWAYS_SHOW_SOURCE_SWITCH,
+                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_ALWAYS_SHOW_SOURCE_SWITCH,
+            ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_ALWAYS_SHOW_SOURCE_SWITCH
+            )
 
     internal fun isSourceSearchOnPlaybackStartEnabled(): Boolean =
         isAlwaysShowSourceSwitchEnabled() && prefs?.getInt(
@@ -720,10 +743,15 @@ class LyriconSource : LyricSource {
                 wantsSourceControlSearch(song, target)
             )
 
-    internal fun lineToWordSourceMode(): Int = prefs?.getInt(
-        RootConstants.KEY_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE,
-        RootConstants.DEFAULT_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE,
-    ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE
+    internal fun lineToWordSourceMode(): Int =
+        if (!isAppleMusicOptimizationEnabled()) {
+            RootConstants.APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE_OFF
+        } else {
+            prefs?.getInt(
+                RootConstants.KEY_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE,
+                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE,
+            ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE
+        }
 
     internal fun isLineToWordLyricsEnabled(): Boolean =
         lineToWordSourceMode() != RootConstants.APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE_OFF
@@ -752,20 +780,29 @@ class LyriconSource : LyricSource {
     internal fun isLineToWordAllSources(): Boolean =
         lineToWordSourceMode() == RootConstants.APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE_ALL
 
-    internal fun isHideMandarinPinyinEnabled(): Boolean = prefs?.getBoolean(
-        RootConstants.KEY_HOOK_APPLE_MUSIC_HIDE_MANDARIN_PINYIN,
-        RootConstants.DEFAULT_HOOK_APPLE_MUSIC_HIDE_MANDARIN_PINYIN,
-    ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_HIDE_MANDARIN_PINYIN
+    internal fun isHideMandarinPinyinEnabled(): Boolean =
+        isAppleMusicOptimizationEnabled() && (
+            prefs?.getBoolean(
+                RootConstants.KEY_HOOK_APPLE_MUSIC_HIDE_MANDARIN_PINYIN,
+                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_HIDE_MANDARIN_PINYIN,
+            ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_HIDE_MANDARIN_PINYIN
+            )
 
-    internal fun shouldPreferAppleOriginalMetadata(): Boolean = prefs?.getBoolean(
-        RootConstants.KEY_HOOK_APPLE_MUSIC_RESTORE_CJK_ORIGINAL_METADATA,
-        RootConstants.DEFAULT_HOOK_APPLE_MUSIC_RESTORE_CJK_ORIGINAL_METADATA,
-    ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_RESTORE_CJK_ORIGINAL_METADATA
+    internal fun shouldPreferAppleOriginalMetadata(): Boolean =
+        isAppleMusicOptimizationEnabled() && (
+            prefs?.getBoolean(
+                RootConstants.KEY_HOOK_APPLE_MUSIC_RESTORE_CJK_ORIGINAL_METADATA,
+                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_RESTORE_CJK_ORIGINAL_METADATA,
+            ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_RESTORE_CJK_ORIGINAL_METADATA
+            )
 
-    private fun isSimplifyTraditionalLyricsEnabled(): Boolean = prefs?.getBoolean(
-        RootConstants.KEY_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
-        RootConstants.DEFAULT_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
-    ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT
+    internal fun isSimplifyTraditionalLyricsEnabled(): Boolean =
+        isAppleMusicOptimizationEnabled() && (
+            prefs?.getBoolean(
+                RootConstants.KEY_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
+                RootConstants.DEFAULT_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
+            ) ?: RootConstants.DEFAULT_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT
+            )
 
     internal fun hasTranslation(song: LocalSong?): Boolean = song?.lyrics?.any {
         OnlineTranslationContentPolicy.isMeaningful(it.translation)

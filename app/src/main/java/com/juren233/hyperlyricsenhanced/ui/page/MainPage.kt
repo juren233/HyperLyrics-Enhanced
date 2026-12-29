@@ -49,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +83,7 @@ import com.juren233.hyperlyricsenhanced.ui.component.EnhancedVersionNotice
 import com.juren233.hyperlyricsenhanced.ui.component.LyricHookPermissionSheet
 import com.juren233.hyperlyricsenhanced.ui.component.SearchStatus
 import com.juren233.hyperlyricsenhanced.ui.component.rememberLyricHookSwitchController
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusConflictStore
 import com.juren233.hyperlyricsenhanced.utils.MigrationData
 import com.juren233.hyperlyricsenhanced.utils.UpdateData
 import com.juren233.hyperlyricsenhanced.update.ModuleBuildVariant
@@ -369,6 +371,11 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
     }
 
     // --- 全局设置搜索 ---
+    LifecycleResumeEffect(Unit) {
+        AmPlusPlusConflictStore.refresh(context)
+        onPauseOrDispose { }
+    }
+    val appleMusicConflictActive = AmPlusPlusConflictStore.state.active
     val settingsLocator = LocalSettingsLocator.current
     val searchLabel = stringResource(R.string.search_settings_placeholder)
     var searchStatus by remember { mutableStateOf(SearchStatus(label = searchLabel)) }
@@ -400,6 +407,7 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
         hyperIslandEntryEnabled,
         aodLyricsEntryEnabled,
         dynamicIslandEntryEnabled,
+        appleMusicConflictActive,
     ) {
         MainPageLayout(
             tabs = mainTabs,
@@ -408,6 +416,7 @@ fun MainPage(outroStage: Int = MAIN_PAGE_OUTRO_STAGES) {
                 if (aodLyricsEntryEnabled) add(HomeTile.AodLyrics)
                 if (dynamicIslandEntryEnabled) add(HomeTile.NotificationIsland)
             },
+            appleMusicConflictActive = appleMusicConflictActive,
         )
     }
     val onSelectSearchResult: (ResolvedSettingsSearchItem) -> Unit = { item ->

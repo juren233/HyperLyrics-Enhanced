@@ -55,12 +55,12 @@ internal fun LyriconSource.applyInAppFallbackResult(
         publishInAppLyricsSourceStatuses(slotSong, outcome)
         return
     }
-    val supplementSong = if (manualLyricsSourceSwitch) {
+    val supplementSong = if (manualLyricsSourceSwitch && isAppleMusicOptimizationEnabled()) {
         buildFallbackSupplement(slotSong, baseSong, outcome).song
     } else {
         null
     }
-    if (supplementSong != null) {
+    if (supplementSong != null && isAppleMusicOptimizationEnabled()) {
         val published = directBridge?.publishMissingLyricsSupplement(supplementSong) == true
         diagnostic(
             "Apple Music 应用内歌词来源切换结果: id=${supplementSong.id}, " +
@@ -88,6 +88,7 @@ private fun LyriconSource.publishInAppLyricsSourceStatuses(
     slotSong: LocalSong,
     outcome: OnlineLyricTargeter.FetchOutcome,
 ) {
+    if (!isAppleMusicOptimizationEnabled()) return
     val encoded = AppleMissingLyricsSourceMetadata.encodeStatuses(outcome.sourceStatuses) ?: return
     val statusSong = slotSong.copy(
         lyrics = emptyList(),

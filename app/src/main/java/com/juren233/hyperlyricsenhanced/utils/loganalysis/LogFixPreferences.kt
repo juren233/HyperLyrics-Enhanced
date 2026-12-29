@@ -11,6 +11,7 @@ import androidx.core.content.edit
 import com.juren233.hyperlyricsenhanced.common.IslandRealRhythmConfig
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.UIConstants
 
 /** 一键处理要改的一项设置，写法与对应设置页完全相同（本地 SharedPreferences + PrefsBridge 同步给系统界面）。 */
 internal sealed interface PrefWrite {
@@ -61,6 +62,9 @@ internal object LogFixPreferences {
         // 与「跟随音乐真实律动」选「不开启」相同。
         LogFixAction.TurnOffRealRhythm -> listOf(
             PrefWrite.IntValue(IslandRealRhythmConfig.KEY_MODE, IslandRealRhythmConfig.MODE_OFF),
+        )
+        LogFixAction.TurnOffAppleMusicOptimization -> listOf(
+            PrefWrite.BoolValue(UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC, false),
         )
         else -> emptyList()
     }

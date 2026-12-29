@@ -29,10 +29,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,6 +80,8 @@ import com.juren233.hyperlyricsenhanced.utils.loganalysis.SystemFeature
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.HookHost
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.RealRhythmProblem
 import com.juren233.hyperlyricsenhanced.common.UIConstants
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusLogParser
+import com.juren233.hyperlyricsenhanced.utils.LsposedManagerLauncher
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.ModuleLogLineParser
 import com.juren233.hyperlyricsenhanced.utils.loganalysis.ModuleLogSourceStatus
 import io.github.libxposed.service.XposedService
@@ -268,7 +273,6 @@ internal fun FindingDetails(
     var showEvidence by remember(finding) { mutableStateOf(initiallyShowEvidence) }
     Column(
         modifier = Modifier.fillMaxWidth().padding(start = startPadding, top = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
             text = text.body,
@@ -277,10 +281,12 @@ internal fun FindingDetails(
             color = MiuixTheme.colorScheme.onSurfaceVariantActions,
         )
         text.steps?.let { steps ->
+            Spacer(Modifier.height(6.dp))
             Text(text = steps, fontSize = 14.sp, lineHeight = 21.sp, color = MiuixTheme.colorScheme.onSurface)
         }
         // 「没认出的报错和警告」只给数量，没有依据可看。
         if (finding.evidence.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = stringResource(if (showEvidence) R.string.log_analysis_hide_evidence else R.string.log_analysis_show_evidence),
                 fontSize = 13.sp,
@@ -288,20 +294,26 @@ internal fun FindingDetails(
                 color = MiuixTheme.colorScheme.primary,
                 modifier = Modifier.clickable { showEvidence = !showEvidence }.padding(vertical = 2.dp),
             )
-        }
-        AnimatedVisibility(visible = showEvidence && finding.evidence.isNotEmpty(), enter = SectionEnter, exit = SectionExit) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                finding.evidence.forEach { evidence -> EvidenceItem(evidence) }
+            // 顶部间距放在 AnimatedVisibility 内部随高度一并收放，避免外层 spacedBy 在收起末帧突然抽掉一段空隙导致下方抖动。
+            AnimatedVisibility(visible = showEvidence, enter = SectionEnter, exit = SectionExit) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .background(MiuixTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    finding.evidence.forEach { evidence -> EvidenceItem(evidence) }
+                }
             }
         }
         if (finding.actions.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 2.dp)) {
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 finding.actions.forEachIndexed { index, action ->
                     FixActionButton(
                         action = action,
@@ -346,6 +358,9 @@ private fun FixActionButton(
         LogFixAction.OpenIssuePage -> stringResource(R.string.log_analysis_action_report_issue)
         LogFixAction.SwitchToDebugBuild -> stringResource(R.string.module_update_switch_to_debug)
         LogFixAction.TurnOffRealRhythm -> stringResource(R.string.log_analysis_action_turn_off)
+        LogFixAction.OpenLsposedManager -> stringResource(R.string.action_open_lsposed_manager)
+        LogFixAction.TurnOffAppleMusicOptimization ->
+            stringResource(R.string.log_analysis_action_turn_off_apple_music_optimization)
     }
     val accent = MiuixTheme.colorScheme.primary
     TextButton(
@@ -378,6 +393,21 @@ private fun FixActionButton(
                 LogFixAction.OpenFontSettings -> navigator.navigate(Route.LyricDisplay)
                 LogFixAction.OpenIssuePage -> feedbackLink(action)?.let(context::openLink)
                 LogFixAction.SwitchToDebugBuild -> debugSwitch.start()
+                LogFixAction.OpenLsposedManager -> {
+                    scope.launch {
+                        val opened = LsposedManagerLauncher.open(context)
+                        if (!opened) {
+                            withContext(Dispatchers.Main.immediate) {
+                                Toast.makeText(
+                                    context,
+                                    R.string.toast_open_lsposed_manager_failed,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    }
+                }
+                LogFixAction.TurnOffAppleMusicOptimization,
                 LogFixAction.TurnOffRealRhythm,
                 LogFixAction.ClearCustomFont,
                 is LogFixAction.SwitchLyricSource,
@@ -725,6 +755,23 @@ internal fun describe(finding: LogFinding): FindingText {
             ),
             steps = stringResource(R.string.log_analysis_autostart_steps),
         )
+        is LogFinding.AmPlusPlusConflict -> FindingText(
+            title = stringResource(R.string.apple_music_am_plus_plus_warning_title),
+            body = stringResource(
+                if (finding.isXiaomiDevice) {
+                    R.string.log_analysis_am_plus_plus_body_xiaomi
+                } else {
+                    R.string.log_analysis_am_plus_plus_body_non_xiaomi
+                },
+            ),
+            steps = stringResource(
+                if (finding.isXiaomiDevice) {
+                    R.string.log_analysis_am_plus_plus_steps_xiaomi
+                } else {
+                    R.string.log_analysis_am_plus_plus_steps_non_xiaomi
+                },
+            ),
+        )
     }
 }
 
@@ -811,22 +858,42 @@ private fun sourceStatusText(status: ModuleLogSourceStatus): String = when (stat
 @Composable
 private fun EvidenceItem(evidence: LogEvidence) {
     val textColor = MiuixTheme.colorScheme.onSecondaryContainer
-    val record = (evidence as? LogEvidence.Line)?.let { ModuleLogLineParser.parse(it.text) }
-    if (record == null) {
-        Text(text = evidenceText(evidence), fontSize = 12.sp, lineHeight = 17.sp, color = textColor)
+    val lineText = (evidence as? LogEvidence.Line)?.text
+    val record = lineText?.let(ModuleLogLineParser::parse)
+    if (record != null) {
+        // 日志原文太长：第一行放时间、进程、pid，第二行放标签和内容，去掉 LSPosed 的模块标识段。
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "${record.time.substringAfter('T')}  ${record.level}  pid\u00A0${record.pid}  ${record.process}",
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                fontFamily = FontFamily.Monospace,
+                color = textColor.copy(alpha = 0.7f),
+            )
+            Text(text = "[${record.tag}] ${record.message}", fontSize = 12.sp, lineHeight = 17.sp, color = textColor)
+        }
         return
     }
-    // 日志原文太长：第一行放时间、进程、pid，第二行放标签和内容，去掉 LSPosed 的模块标识段。
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = "${record.time.substringAfter('T')}  ${record.level}  pid\u00A0${record.pid}  ${record.process}",
-            fontSize = 11.sp,
-            lineHeight = 15.sp,
-            fontFamily = FontFamily.Monospace,
-            color = textColor.copy(alpha = 0.7f),
-        )
-        Text(text = "[${record.tag}] ${record.message}", fontSize = 12.sp, lineHeight = 17.sp, color = textColor)
+    val amRecord = lineText?.let(AmPlusPlusLogParser::parse)
+    if (amRecord != null) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "${amRecord.time.substringAfter('T')}  pid\u00A0${amRecord.pid}  ${amRecord.process}",
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                fontFamily = FontFamily.Monospace,
+                color = textColor.copy(alpha = 0.7f),
+            )
+            Text(
+                text = "[${amRecord.modulePackage}] ${amRecord.message}",
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = textColor,
+            )
+        }
+        return
     }
+    Text(text = evidenceText(evidence), fontSize = 12.sp, lineHeight = 17.sp, color = textColor)
 }
 
 @Composable
@@ -869,6 +936,10 @@ private fun evidenceText(evidence: LogEvidence): String {
         )
         is LogEvidence.PluginFileBroken -> stringResource(R.string.log_analysis_evidence_plugin_broken, evidence.pluginName)
         LogEvidence.AutoStartDisabled -> stringResource(R.string.log_analysis_evidence_autostart_disabled)
+        is LogEvidence.AmPlusPlusEnabled -> stringResource(
+            R.string.log_analysis_evidence_am_plus_plus_enabled,
+            evidence.packages.joinToString(),
+        )
     }
 }
 

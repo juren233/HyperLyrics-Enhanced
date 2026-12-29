@@ -5,13 +5,20 @@ import com.juren233.hyperlyricsenhanced.ui.component.SectionEnter
 import com.juren233.hyperlyricsenhanced.ui.component.SectionExit
 import com.juren233.hyperlyricsenhanced.common.FloatPreferences
 import android.content.SharedPreferences
+import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -24,11 +31,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.juren233.hyperlyricsenhanced.R
+import com.juren233.hyperlyricsenhanced.common.FeatureEntryConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderRepository
@@ -42,6 +54,7 @@ import com.juren233.hyperlyricsenhanced.ui.component.NumberRangeInputDialog
 import com.juren233.hyperlyricsenhanced.ui.component.StatusGlyphs
 import com.juren233.hyperlyricsenhanced.ui.component.SuperSwitchPreference
 import com.juren233.hyperlyricsenhanced.ui.component.SwipeableSegmentedTabs
+import com.juren233.hyperlyricsenhanced.ui.component.WarningStatusGlyph
 import com.juren233.hyperlyricsenhanced.ui.component.pinnedHeader
 import com.juren233.hyperlyricsenhanced.ui.search.PullDownSearchHost
 import com.juren233.hyperlyricsenhanced.ui.component.rememberPinnedHeaderContentMinHeight
@@ -54,13 +67,22 @@ import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.Xpose
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookConfigSaver
 import com.juren233.hyperlyricsenhanced.ui.page.hooksettings.lyrics.common.rememberHookPrefs
 import com.juren233.hyperlyricsenhanced.ui.search.SettingsTabLocateEffect
+import com.juren233.hyperlyricsenhanced.ui.utils.pageScrollModifiers
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusConflictStore
+import com.juren233.hyperlyricsenhanced.utils.LsposedManagerLauncher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Music
 import com.juren233.hyperlyricsenhanced.ui.component.preference.ArrowPreference
@@ -90,11 +112,90 @@ fun AppleMusicOptimizationPage(
     onAppSettingsClick: () -> Unit = {},
     pullDownSearch: PullDownSearchHost? = null,
 ) {
-    val prefs = rememberHookPrefs()
-    val saveConfig = rememberHookConfigSaver(prefs)
     val context = LocalContext.current
     val navigator = LocalNavigator.current
     val coroutineScope = rememberCoroutineScope()
+    val amPlusPlusConflict = AmPlusPlusConflictStore.state.active
+    val isXiaomiDevice = remember { FeatureEntryConfig.isXiaomiOrRedmiDevice() }
+    LifecycleResumeEffect(Unit) {
+        AmPlusPlusConflictStore.refresh(context, force = true)
+        onPauseOrDispose { }
+    }
+    if (amPlusPlusConflict) {
+        val hasTopActions = embeddedInMainPage || showNavigationIcon || showRefreshAction
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            topBar = {
+                if (hasTopActions) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when {
+                            embeddedInMainPage -> AppSettingsIconButton(onClick = onAppSettingsClick)
+                            showNavigationIcon -> IconButton(onClick = { navigator.pop() }) {
+                                Icon(
+                                    imageVector = MiuixIcons.Back,
+                                    contentDescription = stringResource(id = R.string.back),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (showRefreshAction) {
+                            IconButton(onClick = onRefreshClick) {
+                                Icon(
+                                    imageVector = MiuixIcons.Refresh,
+                                    contentDescription = stringResource(R.string.title_one_tap_refresh),
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            val topPadding = if (hasTopActions) {
+                innerPadding.calculateTopPadding() + 12.dp
+            } else {
+                innerPadding.calculateTopPadding() + 36.dp
+            }
+            val bottomPadding = innerPadding.calculateBottomPadding() +
+                outerPadding.calculateBottomPadding() + 24.dp
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pageScrollModifiers(
+                        enableScrollEndHaptic = true,
+                        showTopAppBar = false,
+                        topAppBarScrollBehavior = MiuixScrollBehavior(),
+                    ),
+                contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
+            ) {
+                item(key = "apple_music_am_plus_plus_warning") {
+                    AppleMusicAmPlusPlusWarningContent(
+                        isXiaomiDevice = isXiaomiDevice,
+                        onOpenLsposedClick = {
+                            coroutineScope.launch {
+                                if (!LsposedManagerLauncher.open(context)) {
+                                    Toast.makeText(
+                                        context,
+                                        R.string.toast_open_lsposed_manager_failed,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        return
+    }
+    val prefs = rememberHookPrefs()
+    val saveConfig = rememberHookConfigSaver(prefs)
     var lyricSource by remember {
         mutableStateOf(
             prefs.getString(
@@ -1134,6 +1235,78 @@ fun AppleMusicOptimizationPage(
                     }
                 }
             }
+        }
+    }
+}
+
+/** AM++ 共存启用时 Apple Music 体验优化页的纯警告内容（左对齐大标题 + 无卡片大字正文）。 */
+@Composable
+internal fun AppleMusicAmPlusPlusWarningContent(
+    isXiaomiDevice: Boolean,
+    onOpenLsposedClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.Start,
+    ) {
+        WarningStatusGlyph(size = 56.dp)
+        Spacer(Modifier.height(18.dp))
+        Text(
+            text = stringResource(R.string.apple_music_am_plus_plus_warning_title),
+            fontSize = 30.sp,
+            lineHeight = 38.sp,
+            fontWeight = FontWeight.Bold,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(28.dp))
+        Text(
+            text = stringResource(R.string.apple_music_am_plus_plus_what_happened_title),
+            fontSize = 21.sp,
+            lineHeight = 28.sp,
+            fontWeight = FontWeight.Bold,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.apple_music_am_plus_plus_what_happened_body),
+            fontSize = 16.sp,
+            lineHeight = 26.sp,
+            color = MiuixTheme.colorScheme.onSurfaceSecondary,
+        )
+        Spacer(Modifier.height(26.dp))
+        Text(
+            text = stringResource(R.string.apple_music_am_plus_plus_what_to_do_title),
+            fontSize = 21.sp,
+            lineHeight = 28.sp,
+            fontWeight = FontWeight.Bold,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = stringResource(
+                if (isXiaomiDevice) {
+                    R.string.apple_music_am_plus_plus_what_to_do_body_xiaomi
+                } else {
+                    R.string.apple_music_am_plus_plus_what_to_do_body_non_xiaomi
+                },
+            ),
+            fontSize = 16.sp,
+            lineHeight = 26.sp,
+            color = MiuixTheme.colorScheme.onSurfaceSecondary,
+        )
+        Spacer(Modifier.height(32.dp))
+        Button(
+            onClick = onOpenLsposedClick,
+            colors = ButtonDefaults.buttonColorsPrimary(),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = stringResource(R.string.action_open_lsposed_manager),
+                style = MiuixTheme.textStyles.button.copy(fontSize = 16.sp),
+            )
         }
     }
 }

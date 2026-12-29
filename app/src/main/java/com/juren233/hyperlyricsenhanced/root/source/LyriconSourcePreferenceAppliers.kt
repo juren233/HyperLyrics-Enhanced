@@ -8,6 +8,7 @@ package com.juren233.hyperlyricsenhanced.root.source
 
 import com.juren233.hyperlyricsenhanced.common.MediaSessionOnlineFallbackPreferences
 import com.juren233.hyperlyricsenhanced.common.RootConstants
+import com.juren233.hyperlyricsenhanced.common.UIConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.ApplePronunciationVisibilityPolicy
 import com.juren233.hyperlyricsenhanced.common.lyric.LyricMetadataKeys
 import com.juren233.hyperlyricsenhanced.lyric.model.Song as LocalSong
@@ -47,6 +48,20 @@ internal fun LyriconSource.onPreferenceChanged(key: String?) {
     }
     if (key == RootConstants.KEY_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE) {
         mainHandler.post { applyLineToWordLyricsPreferenceChange() }
+    }
+    if (key == UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC) {
+        mainHandler.post {
+            val enabled = isAppleMusicOptimizationEnabled()
+            if (lastAppliedAppleMusicOptimizationEnabled == enabled) return@post
+            lastAppliedAppleMusicOptimizationEnabled = enabled
+            applySourceControlPreferenceChange()
+            applyLineToWordLyricsPreferenceChange()
+            applyNativeOnlineTranslationPreferenceChange()
+            applyMissingLyricsPreferenceChange()
+            applyMandarinPinyinPreferenceChange()
+            applyOriginalMetadataPreferenceChange()
+            applySimplifiedLyricsPreferenceChange()
+        }
     }
     if (key == RootConstants.KEY_HOOK_APPLE_MUSIC_ALWAYS_SHOW_SOURCE_SWITCH ||
         key == RootConstants.KEY_HOOK_APPLE_MUSIC_SOURCE_SEARCH_TIMING

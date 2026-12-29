@@ -709,11 +709,12 @@ class HookEntry : XposedModule() {
                     prefs,
                     RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
                     RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
-                ) || IslandRuntimePreferenceReader.getBoolean(
-                    prefs,
-                    RootConstants.KEY_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
-                    RootConstants.DEFAULT_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
-                )
+                ) || (SystemUiEnhancementGate.isAppleMusicOptimizationEnabled(prefs) &&
+                    IslandRuntimePreferenceReader.getBoolean(
+                        prefs,
+                        RootConstants.KEY_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
+                        RootConstants.DEFAULT_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
+                    ))
             ) {
                 warmUpTraditionalChineseDictionary(app)
             }
@@ -914,7 +915,8 @@ class HookEntry : XposedModule() {
                     key == RootConstants.KEY_HOOK_APPLE_MUSIC_HIDE_MANDARIN_PINYIN ||
                     key == RootConstants.KEY_HOOK_APPLE_MUSIC_ALWAYS_SHOW_SOURCE_SWITCH ||
                     key == RootConstants.KEY_HOOK_APPLE_MUSIC_SOURCE_SEARCH_TIMING ||
-                    key == RootConstants.KEY_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE
+                    key == RootConstants.KEY_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE ||
+                    key == UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC
                 ) {
                     lyriconSource.onPreferenceChanged(key)
                 }
@@ -950,7 +952,8 @@ class HookEntry : XposedModule() {
                     RootConstants.KEY_HOOK_ENABLE_DYNAMIC_ISLAND,
                     RootConstants.KEY_HOOK_APPLE_MUSIC_NATIVE_ONLINE_TRANSLATION,
                     RootConstants.KEY_HOOK_APPLE_MUSIC_FILL_MISSING_LYRICS,
-                    RootConstants.KEY_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE -> {
+                    RootConstants.KEY_HOOK_APPLE_MUSIC_LINE_TO_WORD_SOURCE_MODE,
+                    UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC -> {
                         if (key == RootConstants.KEY_HOOK_ENABLE_AOD_LYRICS &&
                             shouldWarmUpChineseLyricWordSegmenter() &&
                             !ChineseLyricWordSegmenter.isLoaded
@@ -1055,11 +1058,12 @@ class HookEntry : XposedModule() {
                     prefs,
                     RootConstants.KEY_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
                     RootConstants.DEFAULT_HOOK_SIMPLIFY_TRADITIONAL_LYRICS,
-                ) || IslandRuntimePreferenceReader.getBoolean(
-                    prefs,
-                    RootConstants.KEY_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
-                    RootConstants.DEFAULT_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
-                )
+                ) || (SystemUiEnhancementGate.isAppleMusicOptimizationEnabled(prefs) &&
+                    IslandRuntimePreferenceReader.getBoolean(
+                        prefs,
+                        RootConstants.KEY_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
+                        RootConstants.DEFAULT_HOOK_APPLE_MUSIC_SIMPLIFY_TRADITIONAL_CONTENT,
+                    ))
             ) {
                 warmUpTraditionalChineseDictionary(app)
             }
@@ -1484,6 +1488,10 @@ class HookEntry : XposedModule() {
                     else -> return
                 }
                 IslandRuntimePreferenceOverrides.put(key, value)
+                if (key == UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC) {
+                    lyriconSource.onPreferenceChanged(key)
+                    postRuntimeUpdate { updateFeatureRuntime() }
+                }
                 if (MediaSessionOnlineFallbackPreferences.isPreference(key) ||
                     OnlineTranslationSourcePreferences.isAppPreference(key)
                 ) {

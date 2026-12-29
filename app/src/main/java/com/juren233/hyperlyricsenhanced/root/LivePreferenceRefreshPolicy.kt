@@ -10,6 +10,7 @@ import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.IslandRealRhythmConfig
 import com.juren233.hyperlyricsenhanced.common.IslandTouchConfig
 import com.juren233.hyperlyricsenhanced.common.MediaSessionOnlineFallbackPreferences
+import com.juren233.hyperlyricsenhanced.common.UIConstants
 
 /** Preference keys that require an immediate SystemUI runtime refresh after app-side changes. */
 internal object LivePreferenceRefreshPolicy {
@@ -69,6 +70,7 @@ internal object LivePreferenceRefreshPolicy {
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_STYLE,
         RootConstants.KEY_HOOK_LOCK_SCREEN_AOD_STANDBY_NO_LYRIC_WIDGETS,
         RootConstants.KEY_ACTIVE_MEDIA_SESSION_PACKAGES,
+        UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC,
     )
 
     fun contains(key: String): Boolean = key in keys || key in IslandTouchConfig.preferenceKeys ||

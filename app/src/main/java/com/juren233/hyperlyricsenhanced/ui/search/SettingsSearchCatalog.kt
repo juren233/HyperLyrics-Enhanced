@@ -45,7 +45,11 @@ data class SettingsSearchEntry(
 enum class HomeTile { HyperIsland, AodLyrics, NotificationIsland }
 
 /** 主页面当前显示哪些标签、哪些磁贴。 */
-data class MainPageLayout(val tabs: List<MainTab>, val homeTiles: Set<HomeTile>) {
+data class MainPageLayout(
+    val tabs: List<MainTab>,
+    val homeTiles: Set<HomeTile>,
+    val appleMusicConflictActive: Boolean = false,
+) {
     val homeVisible: Boolean get() = MainTab.Home in tabs
 }
 
@@ -81,6 +85,11 @@ object SettingsSearchCatalog {
             entry.mainTile != null -> entry.takeIf { layout.homeVisible && it.mainTile in layout.homeTiles }
             entry.page == SettingsPage.Home && !layout.homeVisible -> entry.copy(page = SettingsPage.AppSettings)
             !entry.page.isReachableIn(layout) -> null
+            layout.appleMusicConflictActive && (
+                (entry.page == SettingsPage.AppleMusic && !entry.opensPage) ||
+                    entry.page == SettingsPage.LyricsImageBackground ||
+                    entry.page == SettingsPage.LyricsImageBackgroundColor
+                ) -> null
             entry.opensPage && !layout.homeVisible && entry.page.parent == null ->
                 entry.copy(pathOverride = entry.page.entryPath(homeVisible = false))
             else -> entry

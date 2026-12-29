@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
+import com.juren233.hyperlyricsenhanced.common.FeatureEntryConfig
 import com.juren233.hyperlyricsenhanced.common.IslandMusicWaveColorMode
 import com.juren233.hyperlyricsenhanced.common.IslandProgressColorMode
 import com.juren233.hyperlyricsenhanced.common.IslandRealRhythmConfig
@@ -25,6 +26,8 @@ import com.juren233.hyperlyricsenhanced.provider.OfficialProviderScopeManager
 import com.juren233.hyperlyricsenhanced.root.FullScreenAodSetting
 import com.juren233.hyperlyricsenhanced.root.RootApplication
 import com.juren233.hyperlyricsenhanced.root.settings.SettingsEntryProfile
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusConflictDetector
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusConflictStore
 import com.juren233.hyperlyricsenhanced.utils.AutoStartSettingsHelper
 import com.juren233.hyperlyricsenhanced.utils.LogExportEnvironmentCollector
 import com.juren233.hyperlyricsenhanced.utils.LogManager
@@ -39,9 +42,16 @@ internal object LogAnalysisRunner {
 
     suspend fun run(context: Context): LogAnalysisReport = withContext(ModuleDispatchers.IO) {
         val appContext = context.applicationContext
+        val baseConflictVersion = AmPlusPlusConflictStore.currentStateVersion()
         val scan = ModuleLogScan()
         val logSource = LogManager.streamModuleLogLines(scan::acceptLine)
         val environment = collectEnvironment(appContext, logSource)
+        val observedConflict = LogAnalyzer.resolveAmPlusPlusState(scan, environment)
+        AmPlusPlusConflictStore.submitObservedState(
+            context = appContext,
+            observed = observedConflict,
+            expectedVersion = baseConflictVersion,
+        )
         LogAnalyzer.report(scan, environment)
     }
 
@@ -108,6 +118,25 @@ internal object LogAnalysisRunner {
         } else {
             null
         }
+        val amPackageProbe = AmPlusPlusConflictDetector.probeInstalledPackages(context)
+        val installedAmPlusPlus = when (amPackageProbe) {
+            is com.juren233.hyperlyricsenhanced.utils.InstalledPackageProbe.Resolved -> amPackageProbe.packages
+            com.juren233.hyperlyricsenhanced.utils.InstalledPackageProbe.Unknown -> emptyList()
+        }
+        val amPackageProbeFailed =
+            amPackageProbe is com.juren233.hyperlyricsenhanced.utils.InstalledPackageProbe.Unknown
+        val amPlusPlusEnabledInDb = if (hasRoot && installedAmPlusPlus.isNotEmpty()) {
+            AmPlusPlusConflictDetector.queryEnabledInConfigDb(context, installedAmPlusPlus)
+        } else {
+            null
+        }
+        val appleMusicEntryEnabled = if (prefs.contains(UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC)) {
+            prefs.getBoolean(UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC, false)
+        } else {
+            FeatureEntryConfig.isAppleMusicInstalled(context)
+        }
+        val isXiaomiDevice = FeatureEntryConfig.isXiaomiOrRedmiDevice()
+        val currentUserId = AmPlusPlusConflictDetector.currentUserId()
         return LogAnalysisEnvironment(
             installedVersionCode = BuildConfig.VERSION_CODE,
             logSource = logSource,
@@ -158,6 +187,12 @@ internal object LogAnalysisRunner {
             recentCrashes = recentCrashes,
             installedAtMillis = installedAtMillis,
             nowMillis = nowMillis,
+            appleMusicEntryEnabled = appleMusicEntryEnabled,
+            installedAmPlusPlusPackages = installedAmPlusPlus,
+            amPlusPlusPackageProbeFailed = amPackageProbeFailed,
+            amPlusPlusEnabledInConfigDb = amPlusPlusEnabledInDb,
+            isXiaomiDevice = isXiaomiDevice,
+            currentUserId = currentUserId,
         )
     }
 

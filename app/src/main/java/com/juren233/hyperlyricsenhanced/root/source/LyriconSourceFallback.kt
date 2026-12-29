@@ -764,7 +764,8 @@ internal fun LyriconSource.applyFallbackResult(
                     selection.source == LyriconSource.APPLE_NATIVE_LYRICS_SOURCE
             } == true,
         )
-    val islandOnly = untimedNativeFallback && !untimedNativeReplacedInApp
+    val appleMusicOptimizationEnabled = isAppleMusicOptimizationEnabled()
+    val islandOnly = !appleMusicOptimizationEnabled || (untimedNativeFallback && !untimedNativeReplacedInApp)
     val pendingSourceRequest = manualSourceRequests.lyricsRequestToComplete(requestedSource)
     val manualLyricsSourceSwitch = requestedSource != null &&
         pendingSourceRequest?.songId == baseSong.id
@@ -831,18 +832,20 @@ internal fun LyriconSource.applyFallbackResult(
             val ttmlSelected = outcome.selectedSource?.takeIf { source ->
                 source.isTtmlCatalog || (lineToWordUpgrade && isLineToWordUpgradeSource(source, baseSong))
             }
-            if (untimedNativeReplacedInApp) {
-                // 确认来源并记下被替换的原生歌曲：同曲原生重发由此保留补充（见 mergeMissingLyricsSupplementMetadata）。
-                publication.confirmLyricsSource(ConfirmedLyricsSourceSelection(
-                    songId = baseSong.id.orEmpty(),
-                    source = requireNotNull(outcome.selectedSource).name,
-                    replacedUntimedNative = nativeSong,
-                ))
-            } else if (!untimedNativeFallback && ttmlSelected != null) {
-                publication.confirmLyricsSource(ConfirmedLyricsSourceSelection(
-                    songId = baseSong.id.orEmpty(),
-                    source = ttmlSelected.name,
-                ))
+            if (!islandOnly) {
+                if (untimedNativeReplacedInApp) {
+                    // 确认来源并记下被替换的原生歌曲：同曲原生重发由此保留补充（见 mergeMissingLyricsSupplementMetadata）。
+                    publication.confirmLyricsSource(ConfirmedLyricsSourceSelection(
+                        songId = baseSong.id.orEmpty(),
+                        source = requireNotNull(outcome.selectedSource).name,
+                        replacedUntimedNative = nativeSong,
+                    ))
+                } else if (!untimedNativeFallback && ttmlSelected != null) {
+                    publication.confirmLyricsSource(ConfirmedLyricsSourceSelection(
+                        songId = baseSong.id.orEmpty(),
+                        source = ttmlSelected.name,
+                    ))
+                }
             }
             val publishStartedAtNanos = SystemClock.elapsedRealtimeNanos()
             val published = !islandOnly &&
@@ -867,7 +870,7 @@ internal fun LyriconSource.applyFallbackResult(
             if (!islandOnly) {
                 publication.acceptAppleInput(supplementSong, false)
             }
-        } else if (requestedSource == null && !lineToWordUpgrade) {
+        } else if (!islandOnly && requestedSource == null && !lineToWordUpgrade) {
             directBridge?.clearMissingLyricsSupplement(baseSong.id)
             diagnostic("Apple Music 无歌词补充未命中: title=${baseSong.name}")
         } else {

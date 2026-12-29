@@ -19,6 +19,7 @@ import com.juren233.hyperlyricsenhanced.provider.OfficialProviderScopeManager
 import com.juren233.hyperlyricsenhanced.root.utils.RuntimePerfDiagnostics
 import com.juren233.hyperlyricsenhanced.ui.utils.AppUtils
 import com.juren233.hyperlyricsenhanced.ui.utils.LocaleUtils
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusConflictStore
 import com.juren233.hyperlyricsenhanced.utils.LogManager
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 class RootApplication : Application() {
 
@@ -49,17 +51,17 @@ class RootApplication : Application() {
 
         XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
             override fun onServiceBind(service: XposedService) {
-                xposedService = service
-                xposedServiceState.value = service
+                val generation = onXposedServiceBound(service)
                 LogManager.i("PrefsBridge", "xposed_service_bound")
-                syncAllPreferences(this@RootApplication)
+                // 先同步除 Apple Music 总入口外的全部偏好；总入口交由冲突状态机串行对账，避免冷启动检测未决前抢先解禁。
+                syncAllPreferences(this@RootApplication, skipAppleMusicEntry = true)
+                AmPlusPlusConflictStore.onServiceBound(this@RootApplication, generation)
                 OfficialProviderScopeManager.requestConfiguredScopes(service)
                 // 模块装好或升级后首次拿到服务：把随 APK 内置的插件转存为已安装插件。
                 BundledProviderInstall.syncInBackground(this@RootApplication)
             }
             override fun onServiceDied(service: XposedService) {
-                xposedService = null
-                xposedServiceState.value = null
+                onXposedServiceDied()
                 LogManager.w("PrefsBridge", "xposed_service_died")
                 OfficialProviderScopeManager.onServiceDied()
             }
@@ -112,6 +114,46 @@ class RootApplication : Application() {
             private set
 
         private val xposedServiceState = MutableStateFlow<XposedService?>(null)
+        private val xposedServiceGeneration = AtomicLong(0L)
+        private val appleMusicSyncLock = Any()
+        private var lastSyncedAppleMusicEntryGeneration: Long = -1L
+        private var lastSyncedAppleMusicEntryValue: Boolean? = null
+
+        @Volatile
+        internal var remotePreferencesProviderForTest: ((String) -> android.content.SharedPreferences?)? = null
+
+        internal fun currentServiceGeneration(): Long = xposedServiceGeneration.get()
+
+        internal fun onXposedServiceBound(service: XposedService): Long {
+            val generation = synchronized(appleMusicSyncLock) {
+                xposedService = service
+                lastSyncedAppleMusicEntryGeneration = -1L
+                lastSyncedAppleMusicEntryValue = null
+                xposedServiceGeneration.incrementAndGet()
+            }
+            xposedServiceState.value = service
+            return generation
+        }
+
+        internal fun onXposedServiceDied() {
+            synchronized(appleMusicSyncLock) {
+                xposedService = null
+                remotePreferencesProviderForTest = null
+                lastSyncedAppleMusicEntryGeneration = -1L
+                lastSyncedAppleMusicEntryValue = null
+                xposedServiceGeneration.incrementAndGet()
+            }
+            xposedServiceState.value = null
+        }
+
+        internal fun simulateServiceBoundForTest(
+            provider: (String) -> android.content.SharedPreferences?,
+        ): Long = synchronized(appleMusicSyncLock) {
+            remotePreferencesProviderForTest = provider
+            lastSyncedAppleMusicEntryGeneration = -1L
+            lastSyncedAppleMusicEntryValue = null
+            xposedServiceGeneration.incrementAndGet()
+        }
 
         internal suspend fun awaitXposedService(timeoutMs: Long): XposedService? {
             xposedService?.let { return it }
@@ -121,43 +163,155 @@ class RootApplication : Application() {
         }
 
         internal fun setXposedServiceForTest(service: XposedService?) {
-            xposedService = service
-            xposedServiceState.value = service
+            if (service != null) {
+                onXposedServiceBound(service)
+            } else {
+                onXposedServiceDied()
+            }
+        }
+
+        internal fun effectiveRemotePreferenceValue(
+            key: String,
+            value: Any?,
+            amPlusPlusConflictActive: Boolean = AmPlusPlusConflictStore.isActive,
+        ): Any? {
+            if (key == UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC && value is Boolean) {
+                return value && !amPlusPlusConflictActive
+            }
+            return value
+        }
+
+        internal fun readLocalAppleMusicFeatureEntry(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(UIConstants.PREF_NAME, MODE_PRIVATE)
+            // 仅在本地缺键时查 PackageManager，避免已有键值时产生无谓的跨进程 IPC。
+            return if (prefs.contains(UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC)) {
+                prefs.getBoolean(UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC, false)
+            } else {
+                FeatureEntryConfig.isAppleMusicInstalled(context)
+            }
+        }
+
+        /**
+         * 在同一串行锁内按当前服务代次与本地值对账 Apple Music 总入口的远端有效值：
+         * - 服务换代后旧结果直接失效；
+         * - 远端已成功写入相同有效值时跳过重复写入与广播；
+         * - 远端不可用或写入失败时不记录已同步，保留后续自动重试。
+         */
+        internal fun reconcileAppleMusicFeatureEntry(
+            context: Context,
+            conflictActive: Boolean,
+            expectedGeneration: Long? = null,
+        ): Boolean = synchronized(appleMusicSyncLock) {
+            val currentGen = xposedServiceGeneration.get()
+            if (expectedGeneration != null && expectedGeneration != currentGen) {
+                return false
+            }
+            if (xposedService == null && remotePreferencesProviderForTest == null) {
+                return false
+            }
+            val localValue = readLocalAppleMusicFeatureEntry(context)
+            val desiredEffective = localValue && !conflictActive
+            if (lastSyncedAppleMusicEntryGeneration == currentGen &&
+                lastSyncedAppleMusicEntryValue == desiredEffective
+            ) {
+                return true
+            }
+            syncPreferenceLocked(
+                group = UIConstants.PREF_NAME,
+                key = UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC,
+                value = localValue,
+                effectiveValue = desiredEffective,
+                serviceGeneration = currentGen,
+            )
+        }
+
+        @JvmStatic
+        fun syncAppleMusicFeatureEntry(context: Context) {
+            reconcileAppleMusicFeatureEntry(
+                context = context,
+                conflictActive = AmPlusPlusConflictStore.isActive,
+                expectedGeneration = null,
+            )
         }
 
         @JvmStatic
         fun syncPreference(group: String, key: String, value: Any?) {
+            if (group == UIConstants.PREF_NAME && key == UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC) {
+                synchronized(appleMusicSyncLock) {
+                    val effectiveValue = effectiveRemotePreferenceValue(key, value)
+                    syncPreferenceLocked(
+                        group = group,
+                        key = key,
+                        value = value,
+                        effectiveValue = effectiveValue,
+                        serviceGeneration = xposedServiceGeneration.get(),
+                    )
+                }
+                return
+            }
+            val effectiveValue = effectiveRemotePreferenceValue(key, value)
+            syncPreferenceUnchecked(group, key, effectiveValue)
+        }
+
+        private fun syncPreferenceLocked(
+            group: String,
+            key: String,
+            value: Any?,
+            effectiveValue: Any?,
+            serviceGeneration: Long,
+        ): Boolean {
+            if (serviceGeneration != xposedServiceGeneration.get()) return false
+            val committed = syncPreferenceUnchecked(group, key, effectiveValue)
+            if (committed &&
+                group == UIConstants.PREF_NAME &&
+                key == UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC &&
+                effectiveValue is Boolean
+            ) {
+                lastSyncedAppleMusicEntryGeneration = serviceGeneration
+                lastSyncedAppleMusicEntryValue = effectiveValue
+            }
+            return committed
+        }
+
+        private fun syncPreferenceUnchecked(group: String, key: String, effectiveValue: Any?): Boolean {
             if (BuildConfig.DEBUG) {
                 LogManager.i(
                     "PrefsBridge",
                     "sync_request group=$group key=$key " +
-                        "type=${PreferenceDiagnostics.typeName(value)} " +
-                        "value=${PreferenceDiagnostics.formatValue(key, value)}",
+                        "type=${PreferenceDiagnostics.typeName(effectiveValue)} " +
+                        "value=${PreferenceDiagnostics.formatValue(key, effectiveValue)}",
                 )
             }
             val remotePrefs = try {
-                xposedService?.getRemotePreferences(group)
+                remotePreferencesProviderForTest?.invoke(group) ?: xposedService?.getRemotePreferences(group)
             } catch (error: Exception) {
                 LogManager.w("PrefsBridge", "remote_preferences_failed group=$group", error)
                 null
             }
             if (remotePrefs == null) {
                 LogManager.w("PrefsBridge", "sync_skipped reason=remote_unavailable group=$group key=$key")
-                return
+                return false
             }
 
-            remotePrefs.edit().apply {
-                when (value) {
-                    null -> remove(key)
-                    is Boolean -> putBoolean(key, value)
-                    is Int -> putInt(key, value)
-                    is String -> putString(key, value)
-                    is Long -> putLong(key, value)
-                    is Float -> putFloat(key, value)
-                    is Set<*> -> @Suppress("UNCHECKED_CAST") putStringSet(key, value as Set<String>)
+            val writeOk = try {
+                remotePrefs.edit().apply {
+                    when (effectiveValue) {
+                        null -> remove(key)
+                        is Boolean -> putBoolean(key, effectiveValue)
+                        is Int -> putInt(key, effectiveValue)
+                        is String -> putString(key, effectiveValue)
+                        is Long -> putLong(key, effectiveValue)
+                        is Float -> putFloat(key, effectiveValue)
+                        is Set<*> -> @Suppress("UNCHECKED_CAST") putStringSet(key, effectiveValue as Set<String>)
+                    }
+                    apply()
                 }
-                apply()
+                true
+            } catch (error: Exception) {
+                LogManager.w("PrefsBridge", "remote_preferences_write_failed group=$group key=$key", error)
+                false
             }
+            if (!writeOk) return false
             if (BuildConfig.DEBUG) {
                 val readBack = runCatching { remotePrefs.all[key] }
                     .getOrElse { error -> "<readback_failed:${error.javaClass.simpleName}>" }
@@ -167,7 +321,8 @@ class RootApplication : Application() {
                         "remote_readback=${PreferenceDiagnostics.formatValue(key, readBack)}",
                 )
             }
-            broadcastPreferenceChange(group, key, value)
+            broadcastPreferenceChange(group, key, effectiveValue)
+            return true
         }
 
         private fun broadcastPreferenceChange(group: String, key: String, value: Any?) {
@@ -210,17 +365,24 @@ class RootApplication : Application() {
         }
 
         @JvmStatic
-        private fun syncAllPreferences(context: Context) {
+        internal fun syncAllPreferences(context: Context, skipAppleMusicEntry: Boolean = false) {
             val prefs = context.getSharedPreferences(UIConstants.PREF_NAME, MODE_PRIVATE)
             val allEntries = prefs.all
             LogManager.i("PrefsBridge", "sync_all_begin count=${allEntries.size}")
-            if (allEntries.isEmpty()) {
-                LogManager.i("PrefsBridge", "sync_all_end count=0")
-                return
-            }
-
             allEntries.forEach { (key, value) ->
+                if (key == UIConstants.KEY_FEATURE_ENTRY_APPLE_MUSIC) return@forEach
                 syncPreference(UIConstants.PREF_NAME, key, value)
+            }
+            if (!skipAppleMusicEntry) {
+                if (AmPlusPlusConflictStore.isKnown) {
+                    reconcileAppleMusicFeatureEntry(
+                        context = context,
+                        conflictActive = AmPlusPlusConflictStore.isActive,
+                        expectedGeneration = currentServiceGeneration(),
+                    )
+                } else {
+                    AmPlusPlusConflictStore.refresh(context, force = true)
+                }
             }
             LogManager.i("PrefsBridge", "sync_all_end count=${allEntries.size}")
         }

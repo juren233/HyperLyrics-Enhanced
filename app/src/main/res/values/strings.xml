@@ -1581,4 +1581,18 @@
     <string name="log_analysis_crash_group_format">%1$s %2$d 次</string>
     <string name="log_analysis_other_crash_body_named">可能是「%1$s」模块或 App 造成的（近 24 小时 %2$d 次）。</string>
     <string name="log_analysis_other_crash_body_unknown">可能是其他模块或 App 造成的（近 24 小时 %1$d 次）。</string>
+    <string name="apple_music_am_plus_plus_warning_title">检测到 AM++ 已启用</string>
+    <string name="apple_music_am_plus_plus_what_happened_title">发生什么了？</string>
+    <string name="apple_music_am_plus_plus_what_happened_body">检测到您的设备存在 AM++ 模块并处于启用状态，当前 HyperLyrics Enhanced 的「Apple Music 体验优化」功能将无法正常运作，这并不是 HLE 的问题，也不是你的问题。</string>
+    <string name="apple_music_am_plus_plus_what_to_do_title">我应该怎么做？</string>
+    <string name="apple_music_am_plus_plus_what_to_do_body_xiaomi">请根据您的自身需求，抉择需要使用的模块，如您仍需使用 AM++ 且不愿意丢弃 HyperLyrics Enhanced 的米系超级岛/AOD歌词功能，则只需前往应用设置关闭「Apple Music 体验优化」入口即可，关闭期间将与当前禁用状态保持一致；如您选择继续使用 HLE 的「Apple Music 体验优化」，请前往 LSPosed 管理器停用 AM++ 模块。不便之处，敬请谅解！</string>
+    <string name="apple_music_am_plus_plus_what_to_do_body_non_xiaomi">请根据您的自身需求，抉择需要使用的模块。如您选择继续使用 HLE 的「Apple Music 体验优化」，请前往 LSPosed 管理器停用 AM++ 模块。不便之处，敬请谅解！</string>
+    <string name="action_open_lsposed_manager">前往 LSPosed 管理器</string>
+    <string name="toast_open_lsposed_manager_failed">无法直接打开 LSPosed 管理器，请手动前往</string>
+    <string name="log_analysis_action_turn_off_apple_music_optimization">关闭 Apple Music 体验优化</string>
+    <string name="log_analysis_am_plus_plus_body_xiaomi">检测到您的设备已对 Apple Music 启用 AM++，当前 HyperLyrics Enhanced 的 Apple Music 体验优化功能已自动禁用（米系超级岛/AOD歌词功能不受影响）。</string>
+    <string name="log_analysis_am_plus_plus_body_non_xiaomi">检测到您的设备已对 Apple Music 启用 AM++，当前 HyperLyrics Enhanced 的 Apple Music 体验优化功能已自动禁用。</string>
+    <string name="log_analysis_am_plus_plus_steps_xiaomi">如需继续使用 HLE 的「Apple Music 体验优化」，请前往 LSPosed 管理器停用 AM++；如需保留 AM++ 并继续使用米系超级岛/AOD歌词功能，可点击下方按钮关闭「Apple Music 体验优化」入口。</string>
+    <string name="log_analysis_am_plus_plus_steps_non_xiaomi">如需继续使用 HLE 的「Apple Music 体验优化」，请前往 LSPosed 管理器停用 AM++ 模块。</string>
+    <string name="log_analysis_evidence_am_plus_plus_enabled">LSPosed 配置中已对 Apple Music 启用 AM++（%1$s）</string>
 </resources>

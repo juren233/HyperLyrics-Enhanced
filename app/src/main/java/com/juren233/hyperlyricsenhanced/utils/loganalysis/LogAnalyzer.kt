@@ -7,6 +7,10 @@
 package com.juren233.hyperlyricsenhanced.utils.loganalysis
 
 import com.juren233.hyperlyricsenhanced.provider.OfficialProviderCatalog
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusConflictSource
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusConflictState
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusLogParser
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusLogRecord
 
 /** 读取 LSPosed 模块日志的结果，与日志页的读取逻辑共用同一套判断。 */
 internal sealed interface ModuleLogSourceStatus {
@@ -76,6 +80,18 @@ internal data class LogAnalysisEnvironment(
     val installedAtMillis: Long? = null,
     /** 分析时刻（毫秒），便于单测固定时间窗口。 */
     val nowMillis: Long = System.currentTimeMillis(),
+    /** 用户是否开启了「Apple Music 体验优化」入口。 */
+    val appleMusicEntryEnabled: Boolean = true,
+    /** 设备已安装的 AM++ 包名列表。 */
+    val installedAmPlusPlusPackages: List<String> = emptyList(),
+    /** PackageManager 探测 AM++/Apple Music 安装状态时发生非 NameNotFoundException 异常。 */
+    val amPlusPlusPackageProbeFailed: Boolean = false,
+    /** LSPosed 配置库中对 Apple Music 启用的 AM++ 包名列表；非 null 为权威结果，null 表示 DB 不可读。 */
+    val amPlusPlusEnabledInConfigDb: List<String>? = null,
+    /** 当前是否为小米/红米设备。 */
+    val isXiaomiDevice: Boolean = true,
+    /** 当前 Android 用户 ID（uid / 100000），用于过滤跨用户日志。 */
+    val currentUserId: Int = 0,
 )
 
 internal data class AiTranslationSettings(val apiKeyBlank: Boolean, val targetLanguageBlank: Boolean)
@@ -177,6 +193,7 @@ internal sealed interface LogEvidence {
     data class SuperLyricServiceCheck(val found: Boolean) : LogEvidence
     data class PluginFileBroken(val pluginName: String) : LogEvidence
     data object AutoStartDisabled : LogEvidence
+    data class AmPlusPlusEnabled(val packages: List<String>) : LogEvidence
 }
 
 /** 卡片上的一键处理。 */
@@ -205,6 +222,10 @@ internal sealed interface LogFixAction {
     data object SwitchToDebugBuild : LogFixAction
     /** 「跟随音乐真实律动」设为「不开启」。 */
     data object TurnOffRealRhythm : LogFixAction
+    /** 打开 LSPosed / Vector 管理器。 */
+    data object OpenLsposedManager : LogFixAction
+    /** 关闭「Apple Music 体验优化」入口。 */
+    data object TurnOffAppleMusicOptimization : LogFixAction
 
     companion object {
         /** 需要开发者排查的问题：debug 包直接去反馈，release 包先切换至 Debug 包。 */
@@ -453,6 +474,20 @@ internal sealed interface LogFinding {
         override val severity = LogFindingSeverity.WARNING
         override val actions = listOf<LogFixAction>(LogFixAction.OpenAutoStartSettings)
     }
+
+    /** 检测到 AM++ 模块对 Apple Music 启用，与 HLE 的 Apple Music 体验优化冲突。 */
+    data class AmPlusPlusConflict(
+        val packages: List<String>,
+        val standalonePlayerDetected: Boolean,
+        val isXiaomiDevice: Boolean,
+        override val evidence: List<LogEvidence>,
+    ) : LogFinding {
+        override val severity = LogFindingSeverity.WARNING
+        override val actions = buildList {
+            add(LogFixAction.OpenLsposedManager)
+            if (isXiaomiDevice) add(LogFixAction.TurnOffAppleMusicOptimization)
+        }
+    }
 }
 
 /**
@@ -497,6 +532,7 @@ internal object LogAnalyzer {
         realRhythmNoSpectrum(scan, env)?.let(::add)
         translationCacheFailing(scan, env)?.let(::add)
         autoStartMissing(scan, env)?.let(::add)
+        amPlusPlusConflict(scan, env)?.let(::add)
         notificationAccessMissing(env)?.let(::add)
         unrecognizedProblems(scan, env)?.let(::add)
     }.sortedBy { it.severity.ordinal }
@@ -580,7 +616,7 @@ internal object LogAnalyzer {
                             it is LogFinding.AiTranslationFailing || it is LogFinding.CustomFontUnreadable ||
                                 it is LogFinding.SuperLyricUnavailable || it is LogFinding.FeatureUnsupported ||
                                 it is LogFinding.RealRhythmNoSpectrum || it is LogFinding.TranslationCacheFailing ||
-                                it is LogFinding.AutoStartMissing
+                                it is LogFinding.AutoStartMissing || it is LogFinding.AmPlusPlusConflict
                         },
                         when {
                             inactive -> LogCheckSkipReason.MODULE_INACTIVE
@@ -1163,6 +1199,115 @@ internal object LogAnalyzer {
         return LogFinding.AutoStartMissing(
             confirmedDisabled = confirmedDisabled,
             sysUiPermissionDenied = sysUiDenied != null,
+            evidence = evidence,
+        )
+    }
+
+    internal data class AmPlusPlusLogMatch(
+        val packages: List<String>,
+        val latestStandalone: AmPlusPlusLogRecord?,
+        val latestLog: AmPlusPlusLogRecord?,
+    )
+
+    internal fun collectAmPlusPlusLogMatch(
+        scan: ModuleLogScan,
+        env: LogAnalysisEnvironment,
+        allowedPackages: Set<String> = env.installedAmPlusPlusPackages.toSet(),
+    ): AmPlusPlusLogMatch {
+        if (allowedPackages.isEmpty()) return AmPlusPlusLogMatch(emptyList(), null, null)
+        val appleMusicPkg = AmPlusPlusLogParser.APPLE_MUSIC_PACKAGE
+        val targetPids: Set<Int> = env.runningTargets
+            ?.filter { it.processName.substringBefore(':') == appleMusicPkg }
+            ?.mapTo(hashSetOf()) { it.pid }
+            ?.takeIf { it.isNotEmpty() }
+            ?: env.pidsOfProcess(appleMusicPkg)?.takeIf { it.isNotEmpty() }
+            ?: setOfNotNull(scan.latestAppleMusicPid(env.currentUserId))
+        if (targetPids.isEmpty()) return AmPlusPlusLogMatch(emptyList(), null, null)
+        val matchedPackages = LinkedHashSet<String>()
+        var latestStandalone: AmPlusPlusLogRecord? = null
+        var latestLog: AmPlusPlusLogRecord? = null
+        for (pid in targetPids) {
+            val pidScan = scan.amPlusPlusRecordsInPid(pid, env.currentUserId) ?: continue
+            for (pkg in pidScan.packages) {
+                if (pkg !in allowedPackages) continue
+                matchedPackages += pkg
+                pidScan.latestByPackage[pkg]?.let { candidate ->
+                    if (latestLog == null || latestLog.time <= candidate.time) latestLog = candidate
+                }
+                pidScan.latestStandaloneByPackage[pkg]?.let { candidate ->
+                    if (latestStandalone == null || latestStandalone.time <= candidate.time) {
+                        latestStandalone = candidate
+                    }
+                }
+            }
+        }
+        return AmPlusPlusLogMatch(
+            packages = matchedPackages.toList().sorted(),
+            latestStandalone = latestStandalone,
+            latestLog = latestLog,
+        )
+    }
+
+    internal fun resolveAmPlusPlusState(
+        scan: ModuleLogScan,
+        env: LogAnalysisEnvironment,
+    ): AmPlusPlusConflictState {
+        if (env.amPlusPlusPackageProbeFailed) return AmPlusPlusConflictState.unknown()
+        if (env.installedAmPlusPlusPackages.isEmpty()) return AmPlusPlusConflictState.disabled()
+        val dbEnabled = env.amPlusPlusEnabledInConfigDb
+        if (dbEnabled != null) {
+            if (dbEnabled.isEmpty()) {
+                return AmPlusPlusConflictState.disabled(source = AmPlusPlusConflictSource.LSPOSED_CONFIG_DB)
+            }
+            val normalizedDb = dbEnabled.distinct().sorted()
+            // DB 有明确命中包时，仅附交集包的日志作为辅助依据，避免把未启用 debug 包的旧日志串到 release 包上。
+            val logMatch = collectAmPlusPlusLogMatch(scan, env, allowedPackages = normalizedDb.toSet())
+            return AmPlusPlusConflictState.enabled(
+                matchedPackages = normalizedDb,
+                source = AmPlusPlusConflictSource.LSPOSED_CONFIG_DB,
+                evidenceLine = (logMatch.latestStandalone ?: logMatch.latestLog)?.raw,
+                standalonePlayerDetected = logMatch.latestStandalone != null,
+            )
+        }
+        if (env.logSource == ModuleLogSourceStatus.Ok) {
+            val logMatch = collectAmPlusPlusLogMatch(scan, env)
+            if (logMatch.packages.isNotEmpty()) {
+                return AmPlusPlusConflictState.enabled(
+                    matchedPackages = logMatch.packages,
+                    source = AmPlusPlusConflictSource.LSPOSED_MODULE_LOG,
+                    evidenceLine = (logMatch.latestStandalone ?: logMatch.latestLog)?.raw,
+                    standalonePlayerDetected = logMatch.latestStandalone != null,
+                )
+            }
+            val appleMusicPkg = AmPlusPlusLogParser.APPLE_MUSIC_PACKAGE
+            val livePids = env.runningTargets
+                ?.filter { it.processName.substringBefore(':') == appleMusicPkg }
+                ?.mapTo(hashSetOf()) { it.pid }
+                ?.takeIf { it.isNotEmpty() }
+                ?: env.pidsOfProcess(appleMusicPkg).orEmpty()
+            return if (livePids.isNotEmpty() && livePids.any { scan.hasOwnAppleMusicRecordInPid(it, env.currentUserId) }) {
+                AmPlusPlusConflictState.disabled(source = AmPlusPlusConflictSource.LSPOSED_MODULE_LOG)
+            } else {
+                AmPlusPlusConflictState.unknown()
+            }
+        }
+        return AmPlusPlusConflictState.unknown()
+    }
+
+    private fun amPlusPlusConflict(scan: ModuleLogScan, env: LogAnalysisEnvironment): LogFinding? {
+        if (!env.appleMusicEntryEnabled || env.installedAmPlusPlusPackages.isEmpty()) return null
+        val state = resolveAmPlusPlusState(scan, env)
+        if (!state.active) return null
+        val evidence = buildList<LogEvidence> {
+            if (state.source == AmPlusPlusConflictSource.LSPOSED_CONFIG_DB) {
+                add(LogEvidence.AmPlusPlusEnabled(state.matchedPackages))
+            }
+            state.evidenceLine?.let { add(LogEvidence.Line(it)) }
+        }
+        return LogFinding.AmPlusPlusConflict(
+            packages = state.matchedPackages,
+            standalonePlayerDetected = state.standalonePlayerDetected,
+            isXiaomiDevice = env.isXiaomiDevice,
             evidence = evidence,
         )
     }

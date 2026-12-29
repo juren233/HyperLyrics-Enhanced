@@ -1595,4 +1595,18 @@
     <string name="log_analysis_crash_group_format">%1$s ×%2$d</string>
     <string name="log_analysis_other_crash_body_named">May be caused by the \"%1$s\" module or app (%2$d times in the last 24 hours).</string>
     <string name="log_analysis_other_crash_body_unknown">May be caused by another module or app (%1$d times in the last 24 hours).</string>
+    <string name="apple_music_am_plus_plus_warning_title">AM++ Detected as Enabled</string>
+    <string name="apple_music_am_plus_plus_what_happened_title">What Happened?</string>
+    <string name="apple_music_am_plus_plus_what_happened_body">The AM++ module was detected as enabled on your device. \"Apple Music Optimizations\" in HyperLyrics Enhanced will not work properly. This is neither HLE\'s fault nor yours.</string>
+    <string name="apple_music_am_plus_plus_what_to_do_title">What Should I Do?</string>
+    <string name="apple_music_am_plus_plus_what_to_do_body_xiaomi">Please decide which module to use based on your needs. If you still want to use AM++ without giving up HyperIsland/AOD lyrics in HyperLyrics Enhanced, simply go to App Settings and turn off the \"Apple Music Optimizations\" entry. While turned off, it behaves the same as being disabled here. If you prefer to continue using \"Apple Music Optimizations\" in HLE, please go to LSPosed Manager and disable the AM++ module. We apologize for the inconvenience!</string>
+    <string name="apple_music_am_plus_plus_what_to_do_body_non_xiaomi">Please decide which module to use based on your needs. If you prefer to continue using \"Apple Music Optimizations\" in HLE, please go to LSPosed Manager and disable the AM++ module. We apologize for the inconvenience!</string>
+    <string name="action_open_lsposed_manager">Open LSPosed Manager</string>
+    <string name="toast_open_lsposed_manager_failed">Unable to open LSPosed Manager directly. Please open it manually</string>
+    <string name="log_analysis_action_turn_off_apple_music_optimization">Turn Off Apple Music Optimizations</string>
+    <string name="log_analysis_am_plus_plus_body_xiaomi">AM++ was detected as enabled for Apple Music on your device. HyperLyrics Enhanced has automatically disabled Apple Music Optimizations (HyperIsland/AOD lyrics are not affected).</string>
+    <string name="log_analysis_am_plus_plus_body_non_xiaomi">AM++ was detected as enabled for Apple Music on your device. HyperLyrics Enhanced has automatically disabled Apple Music Optimizations.</string>
+    <string name="log_analysis_am_plus_plus_steps_xiaomi">To continue using \"Apple Music Optimizations\" in HLE, open LSPosed Manager and disable AM++. To keep AM++ while still using HyperIsland/AOD lyrics, tap the button below to turn off the \"Apple Music Optimizations\" entry.</string>
+    <string name="log_analysis_am_plus_plus_steps_non_xiaomi">To continue using \"Apple Music Optimizations\" in HLE, open LSPosed Manager and disable the AM++ module.</string>
+    <string name="log_analysis_evidence_am_plus_plus_enabled">AM++ is enabled for Apple Music in LSPosed configuration (%1$s)</string>
 </resources>

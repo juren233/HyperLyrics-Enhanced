@@ -6,6 +6,9 @@
 
 package com.juren233.hyperlyricsenhanced.utils.loganalysis
 
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusLogParser
+import com.juren233.hyperlyricsenhanced.utils.AmPlusPlusLogRecord
+
 /**
  * LSPosed（Vector）modules*.log 里一条本模块日志的首行。
  *
@@ -73,6 +76,53 @@ internal class ModuleLogScan {
     /** HookEntry 在 onModuleLoaded 里打的「模块加载完成，当前应用版本<name>-<code>」。 */
     data class ModuleLoad(val record: ModuleLogRecord, val versionName: String, val versionCode: Int)
 
+    /** 单个 Apple Music 进程内识别到的 AM++ 日志记录汇总。 */
+    data class AmPlusPlusPidScan(
+        val packages: Set<String>,
+        val latest: AmPlusPlusLogRecord,
+        val latestStandalone: AmPlusPlusLogRecord? = null,
+        internal val latestByPackage: Map<String, AmPlusPlusLogRecord> = mapOf(latest.modulePackage to latest),
+        internal val latestStandaloneByPackage: Map<String, AmPlusPlusLogRecord> =
+            latestStandalone?.let { mapOf(it.modulePackage to it) }.orEmpty(),
+    )
+
+    private class MutableAmPlusPlusPidScan {
+        val packages = LinkedHashSet<String>()
+        var latest: AmPlusPlusLogRecord? = null
+        var latestStandalone: AmPlusPlusLogRecord? = null
+        val latestByPackage = HashMap<String, AmPlusPlusLogRecord>()
+        val latestStandaloneByPackage = HashMap<String, AmPlusPlusLogRecord>()
+
+        fun accept(record: AmPlusPlusLogRecord) {
+            packages += record.modulePackage
+            if (latest == null || latest!!.time <= record.time) latest = record
+            val prevByPkg = latestByPackage[record.modulePackage]
+            if (prevByPkg == null || prevByPkg.time <= record.time) {
+                latestByPackage[record.modulePackage] = record
+            }
+            if (record.isStandalonePlayerActive) {
+                if (latestStandalone == null || latestStandalone!!.time <= record.time) {
+                    latestStandalone = record
+                }
+                val prevStandaloneByPkg = latestStandaloneByPackage[record.modulePackage]
+                if (prevStandaloneByPkg == null || prevStandaloneByPkg.time <= record.time) {
+                    latestStandaloneByPackage[record.modulePackage] = record
+                }
+            }
+        }
+
+        fun toSnapshot(): AmPlusPlusPidScan? {
+            val latestRecord = latest ?: return null
+            return AmPlusPlusPidScan(
+                packages = packages.toSet(),
+                latest = latestRecord,
+                latestStandalone = latestStandalone,
+                latestByPackage = latestByPackage.toMap(),
+                latestStandaloneByPackage = latestStandaloneByPackage.toMap(),
+            )
+        }
+    }
+
     var recordCount = 0
         private set
 
@@ -87,11 +137,27 @@ internal class ModuleLogScan {
     private val customFontFailuresByPid = HashMap<Int, MutableList<ModuleLogRecord>>()
     private val unrecognizedByPid = HashMap<Int, MutableList<UnrecognizedProblem>>()
     private val processByPid = HashMap<Int, String>()
+    private val amPlusPlusByPidAndUser = HashMap<Pair<Int, Int>, MutableAmPlusPlusPidScan>()
+    private val latestAppleMusicPidTimeByUser = HashMap<Int, MutableMap<Int, String>>()
+    private val ownAppleMusicPidsByUser = HashMap<Int, MutableSet<Int>>()
 
     /** 没有任何规则认得的一条报错（E）或警告（W），只记时间和级别。 */
     data class UnrecognizedProblem(val time: String, val isError: Boolean)
 
     fun acceptLine(line: String) {
+        val amRecord = AmPlusPlusLogParser.parse(line)
+        if (amRecord != null) {
+            val userId = amRecord.userId
+            amPlusPlusByPidAndUser
+                .getOrPut(amRecord.pid to userId) { MutableAmPlusPlusPidScan() }
+                .accept(amRecord)
+            keepLatestTime(
+                latestAppleMusicPidTimeByUser.getOrPut(userId) { HashMap() },
+                amRecord.pid,
+                amRecord.time,
+            )
+            return
+        }
         val record = ModuleLogLineParser.parse(line) ?: return
         accept(record)
     }
@@ -99,6 +165,15 @@ internal class ModuleLogScan {
     fun accept(record: ModuleLogRecord) {
         recordCount++
         latestRecordByProcess.keepLatest(record.process, record)
+        if (record.packageName == AmPlusPlusLogParser.APPLE_MUSIC_PACKAGE) {
+            val userId = record.uid / AmPlusPlusLogParser.USER_ID_RANGE
+            ownAppleMusicPidsByUser.getOrPut(userId) { HashSet() }.add(record.pid)
+            keepLatestTime(
+                latestAppleMusicPidTimeByUser.getOrPut(userId) { HashMap() },
+                record.pid,
+                record.time,
+            )
+        }
         val signal = LogSignal.of(record)
         if (signal != null) {
             latestSignalByPid.keepLatest(signal to record.pid, record)
@@ -179,6 +254,18 @@ internal class ModuleLogScan {
 
     fun hasRecordsFrom(process: String): Boolean = process in latestRecordByProcess
 
+    /** 某个 pid 在指定 Android 用户下识别到的 AM++ 日志记录汇总。 */
+    fun amPlusPlusRecordsInPid(pid: Int, userId: Int = 0): AmPlusPlusPidScan? =
+        amPlusPlusByPidAndUser[pid to userId]?.toSnapshot()
+
+    /** 指定用户下该 Apple Music 进程在本次日志尾段中是否有本模块记录。 */
+    fun hasOwnAppleMusicRecordInPid(pid: Int, userId: Int = 0): Boolean =
+        ownAppleMusicPidsByUser[userId]?.contains(pid) == true
+
+    /** 按最新活动时间返回指定用户最近一次 Apple Music 进程的 PID。 */
+    fun latestAppleMusicPid(userId: Int = 0): Int? =
+        latestAppleMusicPidTimeByUser[userId]?.maxByOrNull { it.value }?.key
+
     /** 最近一条「收到配置广播…key_active_media_session_packages」，用来佐证正在播放的 App。 */
     fun activeSessionBroadcast(): ModuleLogRecord? = latestActiveSessionBroadcast
 
@@ -204,6 +291,11 @@ internal class ModuleLogScan {
     private fun <K> HashMap<K, ModuleLogRecord>.keepLatest(key: K, record: ModuleLogRecord) {
         val previous = this[key]
         if (previous == null || previous.time <= record.time) this[key] = record
+    }
+
+    private fun keepLatestTime(map: MutableMap<Int, String>, pid: Int, time: String) {
+        val previous = map[pid]
+        if (previous == null || previous <= time) map[pid] = time
     }
 
     internal companion object {
