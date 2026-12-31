@@ -353,6 +353,9 @@ class LocalTimelineDriver(
 
     override fun onStop() {
         runOnMain {
+            if (pendingContent?.sourceId == activeSourceId) {
+                pendingContent = null
+            }
             if (displayedContent?.sourceId != MediaSessionOnlineFallbackPolicy.SOURCE_ID) {
                 clearTimeline(showTrackFallback = true)
             }

@@ -1548,6 +1548,8 @@
     <string name="log_analysis_evidence_ai_config_incomplete">API Key or target language is empty in settings</string>
     <string name="log_analysis_evidence_superlyric_found">service check super_lyric: found</string>
     <string name="log_analysis_evidence_superlyric_not_found">service check super_lyric: not found</string>
+    <string name="log_analysis_evidence_superlyric_probe_found">%1$s: found</string>
+    <string name="log_analysis_evidence_superlyric_probe_not_found">%1$s: not found</string>
     <string name="log_analysis_evidence_plugin_broken">%1$s: installed, marked Needs repair on the plugin page (file missing or damaged)</string>
     <string name="log_analysis_export_steps">How to export: App Settings → \"Logs\" section, set Log Level to Debug, reproduce the problem, then tap Export All Logs</string>
     <string name="log_analysis_feature_body_narrow_font_debug">Narrow Latin &amp; Digits failed to take effect. If you still need it, open an issue in the GitHub repository with the full debug logs from the debug build.</string>

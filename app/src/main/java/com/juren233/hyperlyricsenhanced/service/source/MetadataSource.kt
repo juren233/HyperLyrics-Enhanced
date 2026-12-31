@@ -11,6 +11,7 @@ import android.os.SystemClock
 import com.juren233.hyperlyricsenhanced.common.PrefsBridge
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.image.AlbumImageHelper
+import com.juren233.hyperlyricsenhanced.common.lyric.LyricInfoParser
 import com.juren233.hyperlyricsenhanced.lyric.DynamicLyricData
 import com.juren233.hyperlyricsenhanced.root.ClassicAodFocusNotificationPolicy
 import com.juren233.hyperlyricsenhanced.root.source.ActiveMediaSessionSnapshot
@@ -345,14 +346,7 @@ class MetadataSource(
         val position = playbackState.position
         val isPlaying = playbackState.state == PlaybackState.STATE_PLAYING
 
-        val lyricInfoRaw = try {
-            metadata.description.extras?.getString("lyricInfo")
-                ?: metadata.description.extras?.getString("lyricinfo")
-                ?: metadata.getString("lyricInfo")
-                ?: metadata.getString("lyricinfo")
-        } catch (_: Exception) {
-            null
-        }
+        val lyricInfoRaw = LyricInfoParser.extractRaw(metadata)
         val lyricRaw = try { metadata.getString("android.media.metadata.LYRIC") } catch (_: Exception) { null }
 
         val newIdentifier = MediaSongIdentity.build(

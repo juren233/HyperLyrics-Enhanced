@@ -47,7 +47,7 @@ internal class SuperLyricContentAdapter(
         }
         if (full != null) {
             metadata = Metadata.from(full).merge(metadata)
-            val current = full.currentLyric
+            val current = full.resolveCurrentLyric()
             fullSong = Song(
                 lyrics = full.allLyrics.orEmpty().filterNotNull().map { line ->
                     convertLine(
@@ -95,7 +95,7 @@ internal class SuperLyricContentAdapter(
 
         // Older publishers still send a current line (or plain text) without allLyrics.
         sink.onMetadata(metadata.title, metadata.artist, metadata.album, publisher)
-        val line = incoming.currentLyric ?: return
+        val line = incoming.resolveCurrentLyric() ?: return
         val rich = convertLine(line, incoming.translation, incoming.secondary)
         if (line.startTime != 0L || line.endTime != 0L) {
             sink.onLyricLine(rich)
@@ -129,7 +129,7 @@ internal class SuperLyricContentAdapter(
     }
 
     private fun updateCurrentLine(lines: List<RichLyricLine>, data: SuperLyricData): List<RichLyricLine> {
-        val incoming = data.currentLyric
+        val incoming = data.resolveCurrentLyric()
         val index = if (data.hasCurrentLyricIndex()) data.currentLyricIndex else {
             lines.indexOfFirst {
                 incoming != null && it.text == incoming.text &&
@@ -155,6 +155,13 @@ internal class SuperLyricContentAdapter(
         if (update == previous) return lines
         return lines.toMutableList().apply { set(index, update) }
     }
+
+    private fun SuperLyricData.resolveCurrentLyric(): SuperLyricLine? =
+        lyric ?: if (hasAllLyrics() && hasCurrentLyricIndex()) {
+            allLyrics?.getOrNull(currentLyricIndex)
+        } else {
+            null
+        }
 
     private fun convertLine(
         line: SuperLyricLine,

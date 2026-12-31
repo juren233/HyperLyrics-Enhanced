@@ -12,7 +12,15 @@ class LyricInfoLyricSource : ServiceLyricSource {
         if (lyricInfo.isNullOrBlank()) return null
         return try {
             val song = LyricInfoParser.parse(lyricInfo, data.identityTitle, data.identityArtist)
-            song?.lyrics?.map { LrcLine(it.begin, it.text ?: "") }
+            song?.lyrics?.map {
+                LrcLine(
+                    startTimeMs = it.begin,
+                    content = it.text ?: "",
+                    translation = it.translation,
+                    romanization = it.roma,
+                    endTimeMs = it.end.takeIf { end -> end > it.begin },
+                )
+            }
         } catch (_: Exception) {
             null
         }

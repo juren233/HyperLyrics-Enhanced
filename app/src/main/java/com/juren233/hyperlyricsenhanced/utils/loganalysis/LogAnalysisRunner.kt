@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.hchen.superlyricapi.SuperLyric
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.ClassicAodSongInfoConfig
 import com.juren233.hyperlyricsenhanced.common.FeatureEntryConfig
@@ -135,6 +136,13 @@ internal object LogAnalysisRunner {
         } else {
             FeatureEntryConfig.isAppleMusicInstalled(context)
         }
+        val superLyricProbe = if (
+            prefs.getString(RootConstants.KEY_HOOK_LYRIC_SOURCE, null) == LogAnalyzer.SUPER_LYRIC_SOURCE
+        ) {
+            superLyricServiceProbe(allowRootFallback = hasRoot)
+        } else {
+            null
+        }
         val isXiaomiDevice = FeatureEntryConfig.isXiaomiOrRedmiDevice()
         val currentUserId = AmPlusPlusConflictDetector.currentUserId()
         return LogAnalysisEnvironment(
@@ -173,13 +181,8 @@ internal object LogAnalysisRunner {
                 ?.trim()?.takeIf(String::isNotEmpty),
             lyricSource = prefs.getString(RootConstants.KEY_HOOK_LYRIC_SOURCE, RootConstants.DEFAULT_HOOK_LYRIC_SOURCE)
                 ?: RootConstants.DEFAULT_HOOK_LYRIC_SOURCE,
-            superLyricServiceAvailable = if (
-                hasRoot && prefs.getString(RootConstants.KEY_HOOK_LYRIC_SOURCE, null) == LogAnalyzer.SUPER_LYRIC_SOURCE
-            ) {
-                superLyricServiceFound()
-            } else {
-                null
-            },
+            superLyricServiceAvailable = superLyricProbe?.available,
+            superLyricServiceProbe = superLyricProbe,
             featureSwitches = featureSwitches(prefs),
             pluginsNeedingRepair = plugins.filter { it.installed && it.needsRepair }
                 .map { RepairablePlugin(it.catalog.id, it.catalog.displayName) },
@@ -302,20 +305,59 @@ internal object LogAnalysisRunner {
     }
 
     /**
-     * 与 SuperLyricHelper.isAvailable 判定一致（ServiceManager.getService("super_lyric") 不为空），
-     * 应用进程没权限直接查，用 root 跑 `service check super_lyric`。查询失败返回 null。
+     * SuperLyric 4.2 通过 AMS 按进程下发 `super_lyric` / `super_lyric.v4` 到进程本地缓存：
+     * - 进程内 `SuperLyric.status()` 返回 `V5/V4/LEGACY` 确认在线；
+     * - `DENIED` 表示端点存在但本应用未获授权，不能证明 SystemUI 不可用，返回 `available = null` 且不回退 `service check`；
+     * - `UNAVAILABLE` 或异常时，无 root 返回 `null`；有 root 回退双服务 `service check`，
+     *   仅当进程内明确为 `UNAVAILABLE`（非异常）且两条均明确返回 `not found` 时才判 `available = false`。
      */
-    private fun superLyricServiceFound(): Boolean? = runCatching {
-        val shell = ProcessBuilder("su", "-c", "service check super_lyric")
-            .redirectErrorStream(true)
-            .start()
-        try {
-            if (!shell.waitFor(10, TimeUnit.SECONDS)) return null
-            SuperLyricServiceCheck.parse(shell.inputStream.bufferedReader().readText())
-        } finally {
-            shell.destroy()
+    private fun superLyricServiceProbe(allowRootFallback: Boolean): SuperLyricServiceProbe {
+        val status = runCatching { SuperLyric.status() }.getOrNull()
+        return resolveSuperLyricServiceProbe(status, allowRootFallback) {
+            runCatching {
+                val shell = ProcessBuilder("su", "-c", "service check super_lyric.v4; service check super_lyric")
+                    .redirectErrorStream(true)
+                    .start()
+                try {
+                    if (!shell.waitFor(10, TimeUnit.SECONDS)) {
+                        return@runCatching SuperLyricServiceProbe(available = null)
+                    }
+                    SuperLyricServiceCheck.parseDual(shell.inputStream.bufferedReader().readText())
+                } finally {
+                    shell.destroy()
+                }
+            }.getOrDefault(SuperLyricServiceProbe(available = null))
         }
-    }.getOrNull()
+    }
+
+    @VisibleForTesting
+    internal fun resolveSuperLyricServiceProbe(
+        inProcessStatus: SuperLyric.ServiceStatus?,
+        allowRootFallback: Boolean,
+        rootProbe: () -> SuperLyricServiceProbe,
+    ): SuperLyricServiceProbe = when (inProcessStatus) {
+        SuperLyric.ServiceStatus.V5,
+        SuperLyric.ServiceStatus.V4,
+        SuperLyric.ServiceStatus.LEGACY -> SuperLyricServiceProbe(
+            available = true,
+            evidenceTarget = "SuperLyric.status() (${inProcessStatus.name})",
+        )
+        SuperLyric.ServiceStatus.DENIED -> SuperLyricServiceProbe(
+            available = null,
+            evidenceTarget = "SuperLyric.status() (DENIED)",
+        )
+        SuperLyric.ServiceStatus.UNAVAILABLE -> {
+            if (allowRootFallback) rootProbe() else SuperLyricServiceProbe(available = null)
+        }
+        null -> {
+            if (!allowRootFallback) {
+                SuperLyricServiceProbe(available = null)
+            } else {
+                val fallback = rootProbe()
+                if (fallback.available == true) fallback else SuperLyricServiceProbe(available = null)
+            }
+        }
+    }
 
     /**
      * API 102 才有 getRunningTargets；框架低于 102 或查询失败时返回 null，退回日志 + pidof 判断。
@@ -367,15 +409,41 @@ internal object LogAnalysisRunner {
     }
 }
 
-/** `service check super_lyric` 的输出：「Service super_lyric: found」或「Service super_lyric: not found」。 */
+/** `service check super_lyric.v4; service check super_lyric` 的输出解析（兼容单行旧输出）。 */
 internal object SuperLyricServiceCheck {
+    private const val V4_PREFIX = "Service super_lyric.v4:"
+    private const val LEGACY_PREFIX = "Service super_lyric:"
+
     fun parse(output: String): Boolean? {
-        val line = output.lineSequence().map(String::trim).firstOrNull { it.startsWith("Service super_lyric:") }
+        val line = output.lineSequence().map(String::trim).firstOrNull { it.startsWith(LEGACY_PREFIX) }
             ?: return null
-        return when (line.substringAfter(':').trim()) {
-            "found" -> true
-            "not found" -> false
-            else -> null
+        return parseState(line.substringAfter(':').trim())
+    }
+
+    fun parseDual(output: String): SuperLyricServiceProbe {
+        var v4: Boolean? = null
+        var legacy: Boolean? = null
+        for (rawLine in output.lineSequence()) {
+            val line = rawLine.trim()
+            when {
+                line.startsWith(V4_PREFIX) -> v4 = parseState(line.substringAfter(':').trim())
+                line.startsWith(LEGACY_PREFIX) -> legacy = parseState(line.substringAfter(':').trim())
+            }
         }
+        return when {
+            v4 == true -> SuperLyricServiceProbe(available = true, evidenceTarget = "service check super_lyric.v4")
+            legacy == true -> SuperLyricServiceProbe(available = true, evidenceTarget = "service check super_lyric")
+            v4 == false && legacy == false -> SuperLyricServiceProbe(
+                available = false,
+                evidenceTarget = "service check super_lyric.v4 / super_lyric",
+            )
+            else -> SuperLyricServiceProbe(available = null, evidenceTarget = null)
+        }
+    }
+
+    private fun parseState(value: String): Boolean? = when (value) {
+        "found" -> true
+        "not found" -> false
+        else -> null
     }
 }

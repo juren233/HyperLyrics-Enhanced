@@ -931,9 +931,21 @@ private fun evidenceText(evidence: LogEvidence): String {
         ).joinToString("\n")
         is LogEvidence.SourceError -> sourceStatusText(evidence.status)
         LogEvidence.AiTranslationConfigIncomplete -> stringResource(R.string.log_analysis_evidence_ai_config_incomplete)
-        is LogEvidence.SuperLyricServiceCheck -> stringResource(
-            if (evidence.found) R.string.log_analysis_evidence_superlyric_found else R.string.log_analysis_evidence_superlyric_not_found,
-        )
+        is LogEvidence.SuperLyricServiceCheck -> {
+            val target = evidence.probeTarget
+            if (target != null) {
+                stringResource(
+                    if (evidence.found) R.string.log_analysis_evidence_superlyric_probe_found
+                    else R.string.log_analysis_evidence_superlyric_probe_not_found,
+                    target,
+                )
+            } else {
+                stringResource(
+                    if (evidence.found) R.string.log_analysis_evidence_superlyric_found
+                    else R.string.log_analysis_evidence_superlyric_not_found,
+                )
+            }
+        }
         is LogEvidence.PluginFileBroken -> stringResource(R.string.log_analysis_evidence_plugin_broken, evidence.pluginName)
         LogEvidence.AutoStartDisabled -> stringResource(R.string.log_analysis_evidence_autostart_disabled)
         is LogEvidence.AmPlusPlusEnabled -> stringResource(

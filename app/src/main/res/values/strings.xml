@@ -1534,6 +1534,8 @@
     <string name="log_analysis_evidence_ai_config_incomplete">设置里「API Key」或「目标语言」为空</string>
     <string name="log_analysis_evidence_superlyric_found">service check super_lyric：找到服务</string>
     <string name="log_analysis_evidence_superlyric_not_found">service check super_lyric：找不到服务</string>
+    <string name="log_analysis_evidence_superlyric_probe_found">%1$s：找到服务</string>
+    <string name="log_analysis_evidence_superlyric_probe_not_found">%1$s：找不到服务</string>
     <string name="log_analysis_evidence_plugin_broken">%1$s：已安装，插件页标着「需修复」（文件缺失或损坏）</string>
     <string name="log_analysis_export_steps">导出方法：应用设置 →「日志」一栏，把 日志输出等级 设为 调试日志，复现问题后点 导出全部日志</string>
     <string name="log_analysis_feature_body_narrow_font_debug">英数窄字体生效失败，如果你仍对此有需求，可以请在 GitHub 仓库发起 issue 反馈，附上 debug 包的完整调试日志。</string>

@@ -35,6 +35,11 @@ internal data class RunningHookTarget(
  * 分析时的现场状态。日志只能说明「过去发生了什么」，这些状态用来确认问题此刻仍然存在，
  * 避免把已经解决的旧问题报出来。
  */
+internal data class SuperLyricServiceProbe(
+    val available: Boolean?,
+    val evidenceTarget: String? = null,
+)
+
 internal data class LogAnalysisEnvironment(
     val installedVersionCode: Int,
     val logSource: ModuleLogSourceStatus,
@@ -67,8 +72,10 @@ internal data class LogAnalysisEnvironment(
     val customFontPath: String? = null,
     /** 「歌词设置 → 获取来源 → 歌词源」选的源 id（lyricon / superlyric / lyricinfo）。 */
     val lyricSource: String? = null,
-    /** root 执行 `service check super_lyric` 的结果；没有 root 或查询失败时为 null。 */
+    /** 兼容旧字段：SuperLyric 服务探测结果（true 在线 / false 明确缺失 / null 未知）。 */
     val superLyricServiceAvailable: Boolean? = null,
+    /** 结构化 SuperLyric 服务探测结果及实际命中的探测入口名称。 */
+    val superLyricServiceProbe: SuperLyricServiceProbe? = null,
     val featureSwitches: FeatureSwitches = FeatureSwitches(),
     /** 已安装但文件缺失或损坏、插件页标着「需修复」的插件。 */
     val pluginsNeedingRepair: List<RepairablePlugin> = emptyList(),
@@ -190,7 +197,10 @@ internal sealed interface LogEvidence {
     data class PermissionMissing(val postNotification: Boolean, val notificationListener: Boolean) : LogEvidence
     data class SourceError(val status: ModuleLogSourceStatus) : LogEvidence
     data object AiTranslationConfigIncomplete : LogEvidence
-    data class SuperLyricServiceCheck(val found: Boolean) : LogEvidence
+    data class SuperLyricServiceCheck(
+        val found: Boolean,
+        val probeTarget: String? = null,
+    ) : LogEvidence
     data class PluginFileBroken(val pluginName: String) : LogEvidence
     data object AutoStartDisabled : LogEvidence
     data class AmPlusPlusEnabled(val packages: List<String>) : LogEvidence
@@ -983,37 +993,51 @@ internal object LogAnalyzer {
     /** 规则 4：选了 SuperLyric，但服务不在、启动时已回退，或注册接收端失败。 */
     private fun superLyricUnavailable(scan: ModuleLogScan, env: LogAnalysisEnvironment): LogFinding? {
         if (env.lyricSource != SUPER_LYRIC_SOURCE) return null
-        val service = env.superLyricServiceAvailable
+        val probe = env.superLyricServiceProbe
+            ?: env.superLyricServiceAvailable?.let { SuperLyricServiceProbe(available = it) }
+        val service = probe?.available
+        val evidenceTarget = probe?.evidenceTarget
+
+        if (env.logSource == ModuleLogSourceStatus.Ok) {
+            val pids = currentSystemUiPids(scan, env)
+            val selected = currentSignal(scan, pids, LogSignal.LYRIC_SOURCE_SELECTED)
+            val registerFailed = currentSignal(scan, pids, LogSignal.SUPER_LYRIC_REGISTER_FAILED)
+            val selectedName = selected?.message?.let(::selectedSourceName)
+            val hasRegisterFailed =
+                registerFailed != null && (selected == null || registerFailed.time >= selected.time)
+            val hasFellBack =
+                !hasRegisterFailed && selected != null && selectedName != SUPER_LYRIC_DISPLAY_NAME
+
+            // 当前 SystemUI 日志已确认正常启动 SuperLyric 且无后续注册失败时，即使 App 侧探测为 false 也不误报。
+            if (!hasRegisterFailed && !hasFellBack && selectedName == SUPER_LYRIC_DISPLAY_NAME) {
+                return null
+            }
+
+            if (hasRegisterFailed || hasFellBack) {
+                val problem = if (hasRegisterFailed) SuperLyricProblem.REGISTER_FAILED else SuperLyricProblem.FELL_BACK
+                val evidence = buildList {
+                    selected?.let { add(LogEvidence.Line(it.raw)) }
+                    registerFailed?.takeIf { problem == SuperLyricProblem.REGISTER_FAILED }?.let { add(LogEvidence.Line(it.raw)) }
+                    service?.let { add(LogEvidence.SuperLyricServiceCheck(found = it, probeTarget = evidenceTarget)) }
+                }
+                return LogFinding.SuperLyricUnavailable(
+                    problem = problem,
+                    fellBackTo = selectedName?.takeIf { problem == SuperLyricProblem.FELL_BACK },
+                    serviceNowAvailable = service == true,
+                    evidence = evidence,
+                )
+            }
+        }
+
         if (service == false) {
             return LogFinding.SuperLyricUnavailable(
                 problem = SuperLyricProblem.SERVICE_MISSING,
                 fellBackTo = null,
                 serviceNowAvailable = false,
-                evidence = listOf(LogEvidence.SuperLyricServiceCheck(found = false)),
+                evidence = listOf(LogEvidence.SuperLyricServiceCheck(found = false, probeTarget = evidenceTarget)),
             )
         }
-        if (env.logSource != ModuleLogSourceStatus.Ok) return null
-        val pids = currentSystemUiPids(scan, env)
-        val selected = currentSignal(scan, pids, LogSignal.LYRIC_SOURCE_SELECTED)
-        val registerFailed = currentSignal(scan, pids, LogSignal.SUPER_LYRIC_REGISTER_FAILED)
-        val selectedName = selected?.message?.let(::selectedSourceName)
-        val problem = when {
-            registerFailed != null && (selected == null || registerFailed.time >= selected.time) ->
-                SuperLyricProblem.REGISTER_FAILED
-            selected != null && selectedName != SUPER_LYRIC_DISPLAY_NAME -> SuperLyricProblem.FELL_BACK
-            else -> return null
-        }
-        val evidence = buildList {
-            selected?.let { add(LogEvidence.Line(it.raw)) }
-            registerFailed?.takeIf { problem == SuperLyricProblem.REGISTER_FAILED }?.let { add(LogEvidence.Line(it.raw)) }
-            service?.let { add(LogEvidence.SuperLyricServiceCheck(found = it)) }
-        }
-        return LogFinding.SuperLyricUnavailable(
-            problem = problem,
-            fellBackTo = selectedName?.takeIf { problem == SuperLyricProblem.FELL_BACK },
-            serviceNowAvailable = service == true,
-            evidence = evidence,
-        )
+        return null
     }
 
     /** 「启动歌词源: SuperLyric」→ SuperLyric；没选到源时为 null。 */

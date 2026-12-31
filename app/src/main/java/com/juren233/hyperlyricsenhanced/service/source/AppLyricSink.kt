@@ -38,7 +38,7 @@ class AppLyricSink(
     @Volatile
     private var cachedLyricLines: List<LrcLine>? = null
     @Volatile
-    private var cachedLyricHash: Int = 0
+    private var cachedLyricKey: AppLyricRawKey? = null
 
     private val sourceManager = ServiceSourceManager(context)
     private val lyricScheduler = LyricScheduler(context, scope, this)
@@ -93,7 +93,7 @@ class AppLyricSink(
         currentSongIdentifier = ""
         isCurrentlyPlaying = false
         cachedLyricLines = null
-        cachedLyricHash = 0
+        cachedLyricKey = null
         lastDispatchedLrc = ""
         lastDispatchedTargetText = null
         lastDispatchedHasScrollLyrics = false
@@ -178,7 +178,7 @@ class AppLyricSink(
             fetchJob?.cancel()
             fetchJob = null
             cachedLyricLines = null
-            cachedLyricHash = 0
+            cachedLyricKey = null
             currentSongIdentifier = data.identifier
             lyricScheduler.stop()
 
@@ -201,16 +201,14 @@ class AppLyricSink(
 
         // 2. 本地元数据与在线歌词获取和解析（如果在歌曲生命周期中延迟到达或需要重新解析）
         val source = sourceManager.getSource(lyricSource)
-        val currentRawLyric = when (lyricSource) {
-            ServiceConstants.LYRIC_SOURCE_AUTO -> data.lyricInfoRaw ?: data.lyricRaw
-            ServiceConstants.LYRIC_SOURCE_LYRIC_INFO -> data.lyricInfoRaw
-            ServiceConstants.LYRIC_SOURCE_LRC -> data.lyricRaw
-            else -> null
-        }
-        val currentRawHash = currentRawLyric?.hashCode() ?: 0
+        val currentRawKey = AppLyricRawKey.forSource(lyricSource, data.lyricInfoRaw, data.lyricRaw)
 
-        val needFetchLyrics = (cachedLyricLines == null && fetchJob == null) ||
-                              (currentRawLyric != null && currentRawHash != cachedLyricHash)
+        val needFetchLyrics = AppLyricRawKey.shouldRefetch(
+            cachedLines = cachedLyricLines,
+            fetchInFlight = fetchJob != null,
+            cachedKey = cachedLyricKey,
+            currentKey = currentRawKey,
+        )
 
         if (needFetchLyrics && lyricSource != ServiceConstants.LYRIC_SOURCE_TITLE) {
             fetchJob?.cancel()
@@ -232,7 +230,7 @@ class AppLyricSink(
                 if (currentSongIdentifier == data.identifier && fetchGeneration.get() == generation) {
                     if (!rawLines.isNullOrEmpty()) {
                         cachedLyricLines = rawLines
-                        cachedLyricHash = currentRawHash
+                        cachedLyricKey = currentRawKey
                         lastDispatchedLrc = ""
                         lyricScheduler.updateLyrics(rawLines, isSongChanged)
                         lyricScheduler.updateSyncData(data)
@@ -241,7 +239,7 @@ class AppLyricSink(
                     } else {
                         // 歌词拉取完成但为空，代表“歌词源无数据”静态状态
                         cachedLyricLines = emptyList()
-                        cachedLyricHash = currentRawHash
+                        cachedLyricKey = currentRawKey
                         lyricScheduler.updateLyrics(null, isSongChanged)
 
                         val noLyricText = context.getString(com.juren233.hyperlyricsenhanced.R.string.no_lyric_data)
@@ -317,5 +315,30 @@ class AppLyricSink(
 
     override fun onProgressTick(progressPercent: Float) {
         DynamicLyricData.emitProgress(progressPercent)
+    }
+}
+
+internal data class AppLyricRawKey(
+    val lyricInfoRaw: String?,
+    val lyricRaw: String?,
+) {
+    val hasAnyContent: Boolean
+        get() = !lyricInfoRaw.isNullOrBlank() || !lyricRaw.isNullOrBlank()
+
+    companion object {
+        fun forSource(lyricSource: Int, lyricInfoRaw: String?, lyricRaw: String?): AppLyricRawKey = when (lyricSource) {
+            ServiceConstants.LYRIC_SOURCE_AUTO -> AppLyricRawKey(lyricInfoRaw, lyricRaw)
+            ServiceConstants.LYRIC_SOURCE_LYRIC_INFO -> AppLyricRawKey(lyricInfoRaw, null)
+            ServiceConstants.LYRIC_SOURCE_LRC -> AppLyricRawKey(null, lyricRaw)
+            else -> AppLyricRawKey(null, null)
+        }
+
+        fun shouldRefetch(
+            cachedLines: List<LrcLine>?,
+            fetchInFlight: Boolean,
+            cachedKey: AppLyricRawKey?,
+            currentKey: AppLyricRawKey,
+        ): Boolean = (cachedLines == null && !fetchInFlight) ||
+            (currentKey.hasAnyContent && currentKey != cachedKey)
     }
 }

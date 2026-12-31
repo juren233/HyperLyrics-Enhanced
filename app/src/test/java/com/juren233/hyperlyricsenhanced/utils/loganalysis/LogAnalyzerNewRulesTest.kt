@@ -298,10 +298,38 @@ class LogAnalyzerNewRulesTest {
 
     @Test
     fun superLyric_serviceMissing_fromRootCheck() {
-        val finding = analyze(healthyBoot, superLyricEnv.copy(superLyricServiceAvailable = false)).single<LogFinding.SuperLyricUnavailable>()
+        val lines = listOf(sysUiRestartedLoad)
+        val probe = SuperLyricServiceProbe(available = false, evidenceTarget = "service check super_lyric.v4 / super_lyric")
+        val finding = analyze(lines, superLyricEnv.copy(superLyricServiceAvailable = false, superLyricServiceProbe = probe))
+            .single<LogFinding.SuperLyricUnavailable>()
         assertEquals(SuperLyricProblem.SERVICE_MISSING, finding.problem)
         assertEquals(listOf<LogFixAction>(LogFixAction.SwitchLyricSource("lyricon")), finding.actions)
-        assertEquals(listOf<LogEvidence>(LogEvidence.SuperLyricServiceCheck(found = false)), finding.evidence)
+        assertEquals(
+            listOf<LogEvidence>(LogEvidence.SuperLyricServiceCheck(found = false, probeTarget = "service check super_lyric.v4 / super_lyric")),
+            finding.evidence,
+        )
+    }
+
+    @Test
+    fun superLyric_serviceProbeFalseIgnoredWhenSystemUiStartedNormally() {
+        val lines = listOf(sysUiRestartedLoad, startedSuperLyric)
+        val env = superLyricEnv.copy(
+            superLyricServiceAvailable = false,
+            superLyricServiceProbe = SuperLyricServiceProbe(available = false, evidenceTarget = "service check super_lyric.v4 / super_lyric"),
+        )
+        assertTrue(analyze(lines, env).noneOf<LogFinding.SuperLyricUnavailable>())
+    }
+
+    @Test
+    fun superLyric_deniedWithSystemUiRegisterFailureReportsRegisterFailed() {
+        val lines = listOf(sysUiRestartedLoad, startedSuperLyric, sysUi("09:52:01.700", 'E', "SuperLyricSource", "注册接收端失败"))
+        val env = superLyricEnv.copy(
+            superLyricServiceAvailable = null,
+            superLyricServiceProbe = SuperLyricServiceProbe(available = null, evidenceTarget = "SuperLyric.status() (DENIED)"),
+        )
+        val finding = analyze(lines, env).single<LogFinding.SuperLyricUnavailable>()
+        assertEquals(SuperLyricProblem.REGISTER_FAILED, finding.problem)
+        assertTrue(finding.evidence.none { it is LogEvidence.SuperLyricServiceCheck })
     }
 
     @Test
@@ -369,6 +397,88 @@ class LogAnalyzerNewRulesTest {
         assertEquals(false, SuperLyricServiceCheck.parse("Service super_lyric: not found\n"))
         assertNull(SuperLyricServiceCheck.parse(""))
         assertNull(SuperLyricServiceCheck.parse("/system/bin/sh: service: not found"))
+
+        assertEquals(
+            SuperLyricServiceProbe(available = true, evidenceTarget = "service check super_lyric.v4"),
+            SuperLyricServiceCheck.parseDual("Service super_lyric.v4: found\nService super_lyric: not found\n"),
+        )
+        assertEquals(
+            SuperLyricServiceProbe(available = true, evidenceTarget = "service check super_lyric"),
+            SuperLyricServiceCheck.parseDual("Service super_lyric.v4: not found\nService super_lyric: found\n"),
+        )
+        assertEquals(
+            SuperLyricServiceProbe(available = false, evidenceTarget = "service check super_lyric.v4 / super_lyric"),
+            SuperLyricServiceCheck.parseDual("Service super_lyric.v4: not found\nService super_lyric: not found\n"),
+        )
+        // 只收到一条 not found 时输出不完整，必须返回 null
+        assertEquals(
+            SuperLyricServiceProbe(available = null, evidenceTarget = null),
+            SuperLyricServiceCheck.parseDual("Service super_lyric: not found\n"),
+        )
+    }
+
+    @Test
+    fun resolveSuperLyricServiceProbe_handlesStatusAndRootFallbackMatrix() {
+        var rootCalls = 0
+        val noRootFail = { rootCalls++; error("root fallback must not run") }
+        listOf(
+            com.hchen.superlyricapi.SuperLyric.ServiceStatus.V5,
+            com.hchen.superlyricapi.SuperLyric.ServiceStatus.V4,
+            com.hchen.superlyricapi.SuperLyric.ServiceStatus.LEGACY,
+        ).forEach { status ->
+            val expected = SuperLyricServiceProbe(available = true, evidenceTarget = "SuperLyric.status() (${status.name})")
+            assertEquals(expected, LogAnalysisRunner.resolveSuperLyricServiceProbe(status, true, noRootFail))
+            assertEquals(expected, LogAnalysisRunner.resolveSuperLyricServiceProbe(status, false, noRootFail))
+        }
+
+        // DENIED 表示端点存在但本应用未授权：不判 true 也不判 false，且不回退 service check
+        val deniedExpected = SuperLyricServiceProbe(available = null, evidenceTarget = "SuperLyric.status() (DENIED)")
+        assertEquals(deniedExpected, LogAnalysisRunner.resolveSuperLyricServiceProbe(com.hchen.superlyricapi.SuperLyric.ServiceStatus.DENIED, true, noRootFail))
+        assertEquals(deniedExpected, LogAnalysisRunner.resolveSuperLyricServiceProbe(com.hchen.superlyricapi.SuperLyric.ServiceStatus.DENIED, false, noRootFail))
+        assertEquals(0, rootCalls)
+
+        // 无 root 下 UNAVAILABLE 或异常均返回 null
+        assertEquals(
+            SuperLyricServiceProbe(available = null, evidenceTarget = null),
+            LogAnalysisRunner.resolveSuperLyricServiceProbe(com.hchen.superlyricapi.SuperLyric.ServiceStatus.UNAVAILABLE, false, noRootFail),
+        )
+        assertEquals(
+            SuperLyricServiceProbe(available = null, evidenceTarget = null),
+            LogAnalysisRunner.resolveSuperLyricServiceProbe(null, false, noRootFail),
+        )
+
+        // 有 root + 明确 UNAVAILABLE + 双查均 not found -> 才返回 false
+        val dualMissing = SuperLyricServiceProbe(available = false, evidenceTarget = "service check super_lyric.v4 / super_lyric")
+        assertEquals(
+            dualMissing,
+            LogAnalysisRunner.resolveSuperLyricServiceProbe(
+                com.hchen.superlyricapi.SuperLyric.ServiceStatus.UNAVAILABLE,
+                allowRootFallback = true,
+                rootProbe = { rootCalls++; dualMissing },
+            ),
+        )
+
+        // 进程内异常（null）+ 双查 not found -> 仍返回 null，不误报 SERVICE_MISSING
+        assertEquals(
+            SuperLyricServiceProbe(available = null, evidenceTarget = null),
+            LogAnalysisRunner.resolveSuperLyricServiceProbe(
+                inProcessStatus = null,
+                allowRootFallback = true,
+                rootProbe = { rootCalls++; dualMissing },
+            ),
+        )
+
+        // 进程内异常（null）+ 双查命中 found -> 允许返回 true
+        val dualFound = SuperLyricServiceProbe(available = true, evidenceTarget = "service check super_lyric.v4")
+        assertEquals(
+            dualFound,
+            LogAnalysisRunner.resolveSuperLyricServiceProbe(
+                inProcessStatus = null,
+                allowRootFallback = true,
+                rootProbe = { rootCalls++; dualFound },
+            ),
+        )
+        assertEquals(3, rootCalls)
     }
 
     // ---------------- 规则 5：系统不支持的功能 ----------------
